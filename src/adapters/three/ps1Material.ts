@@ -98,6 +98,7 @@ export function createRetroCharacterMaterial(
 
   const material = new THREE.MeshStandardMaterial({
     map,
+    vertexColors: true,
     roughness: 0.88,
     metalness: 0.04,
     envMapIntensity: 0.3,

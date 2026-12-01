@@ -4,6 +4,16 @@ import { evaluateProceduralPose } from './animation/locomotion';
 import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './domain/presets';
 import { createSeededStream } from './domain/prng';
 import { randomizeCharacter } from './domain/randomize';
+import type {
+  BackpackStyle,
+  BottomGarment,
+  ClothPattern,
+  EyewearStyle,
+  HairStyle,
+  HeadFamily,
+  HelmetStyle,
+  TopGarment,
+} from './domain/types';
 import { hasExtraArmPair, toggleExtraArmPair, toggleHornPair } from './morphology/graph';
 import { buildCharacter } from './pipeline/buildCharacter';
 
@@ -18,7 +28,8 @@ test('PRNG streams are strictly deterministic and namespace-isolated', () => {
   assert.notEqual(a1.seedInt, b.seedInt, 'Different stableNodeId must yield distinct stream');
 });
 
-test('All curated presets build cleanly with zero errors, valid normals, acyclic rig, and normalized LBS weights', () => {
+test('All 10 curated presets build cleanly with zero errors, valid normals, acyclic rig, and normalized LBS weights', () => {
+  assert.ok(CHARACTER_PRESETS.length >= 10, 'Expected at least 10 curated presets');
   for (const preset of CHARACTER_PRESETS) {
     const def = preset.create();
     const asset = buildCharacter(def);
@@ -30,16 +41,12 @@ test('All curated presets build cleanly with zero errors, valid normals, acyclic
     assert.ok(v.passed, `${preset.id}: validation must pass`);
     assert.ok(v.maxSkinWeightError < 1e-4, `${preset.id}: skin weights must sum to 1 ± 1e-4`);
     assert.ok(v.maxBoneInfluences <= 4, `${preset.id}: max 4 bone influences per vertex`);
-    assert.ok(asset.mesh.triangleCount > 150, `${preset.id}: mesh should have meaningful geometry`);
+    assert.ok(asset.mesh.triangleCount > 300, `${preset.id}: mesh should have sculpted geometry`);
     assert.ok(asset.skeleton.bones.length >= 12, `${preset.id}: skeleton should have full bone hierarchy`);
-
-    // Verify canonical PS1 Authentic preset respects <= 950 triangle ceiling
-    if (preset.id === 'humanoid-ps1') {
-      assert.ok(
-        asset.mesh.triangleCount <= 950,
-        `humanoid-ps1 exceeded PS1 authentic 950 tri budget: got ${asset.mesh.triangleCount}`,
-      );
-    }
+    assert.ok(
+      asset.mesh.triangleCount <= asset.profile.triangleBudgetMax,
+      `${preset.id}: exceeded profile budget (${asset.mesh.triangleCount} > ${asset.profile.triangleBudgetMax})`,
+    );
 
     // Verify unit-length normals
     for (let i = 0; i < asset.mesh.normals.length; i += 3) {
@@ -53,7 +60,101 @@ test('All curated presets build cleanly with zero errors, valid normals, acyclic
   }
 });
 
-test('Determinism & subgraph stability: identical builds match hashes, palette/accessory edits keep body hashes unchanged', () => {
+test('All 23 sculpted hairstyles build cleanly with zero errors and distinct geometry', () => {
+  const styles: HairStyle[] = [
+    'none',
+    'buzz_cut',
+    'short_crop',
+    'messy_shag',
+    'spiky_jrpg',
+    'anime_swept',
+    'curtain_part',
+    'slick_back',
+    'pompadour',
+    'bob_cut',
+    'layered_shoulder',
+    'long_straight',
+    'long_wavy',
+    'ponytail_high',
+    'ponytail_low',
+    'twin_tails',
+    'top_bun',
+    'double_buns',
+    'braid_back',
+    'mohawk',
+    'afro_puff',
+    'dreadlocks',
+    'long_mane',
+  ];
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 64; // fast unit sweep
+  const hashes = new Set<string>();
+
+  for (const hs of styles) {
+    const def = cloneCharacterDefinition(base);
+    def.facial.hairStyle = hs;
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `hairStyle=${hs}: build errors`);
+    assert.equal(asset.validation.nonFiniteValues, 0, `hairStyle=${hs}: non-finite values`);
+    assert.equal(asset.validation.degenerateTriangles, 0, `hairStyle=${hs}: degenerate triangles`);
+    hashes.add(asset.geometryHash);
+  }
+  assert.ok(hashes.size >= 20, `Expected distinct hair meshes across 23 styles, got ${hashes.size}`);
+});
+
+test('All head families, garments, eyewear, back items, and cloth patterns build without errors', () => {
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 64;
+
+  const families: HeadFamily[] = ['human', 'elf', 'orc', 'bovine', 'feline', 'reptilian', 'skeletal', 'mechanical'];
+  for (const fam of families) {
+    const def = cloneCharacterDefinition(base);
+    def.facial.headFamily = fam;
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `headFamily=${fam}`);
+    assert.equal(asset.validation.degenerateTriangles, 0, `headFamily=${fam} degenerate`);
+  }
+
+  const tops: TopGarment[] = [
+    'none', 'tshirt', 'tunic', 'shirt_collar', 'vest', 'jacket',
+    'hoodie', 'trench_coat', 'armor_cuirass', 'chainmail', 'robe', 'crop_top',
+  ];
+  const bottoms: BottomGarment[] = [
+    'none', 'pants', 'cargo_pants', 'baggy_pants', 'shorts',
+    'skirt_short', 'skirt_long', 'kilt', 'armor_greaves', 'loincloth',
+  ];
+  const helmets: HelmetStyle[] = [
+    'none', 'knight_helm', 'open_helm', 'hood', 'wizard_hat',
+    'beanie', 'bandana', 'cap', 'crown', 'visor',
+  ];
+  const eyewear: EyewearStyle[] = [
+    'none', 'glasses_round', 'glasses_rect', 'sunglasses', 'eyepatch', 'monocle', 'face_mask',
+  ];
+  const backs: BackpackStyle[] = [
+    'none', 'adventurer_pack', 'quiver', 'shield_back', 'sword_back', 'wings_bat', 'wings_angel',
+  ];
+  const patterns: ClothPattern[] = [
+    'solid_shaded', 'woven_linen', 'quilted', 'striped', 'plaid',
+    'ornate_trim', 'camo', 'chainmail', 'worn_leather', 'scales',
+  ];
+
+  const maxLen = Math.max(tops.length, bottoms.length, helmets.length, eyewear.length, backs.length, patterns.length);
+  for (let i = 0; i < maxLen; i++) {
+    const def = cloneCharacterDefinition(base);
+    def.style.top = tops[i % tops.length];
+    def.style.bottom = bottoms[i % bottoms.length];
+    def.style.helmet = helmets[i % helmets.length];
+    def.style.eyewear = eyewear[i % eyewear.length];
+    def.style.backpack = backs[i % backs.length];
+    def.visual.clothPattern = patterns[i % patterns.length];
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `wardrobe combo #${i}`);
+    assert.equal(asset.validation.nonFiniteValues, 0, `wardrobe combo #${i} non-finite`);
+    assert.equal(asset.validation.degenerateTriangles, 0, `wardrobe combo #${i} degenerate`);
+  }
+});
+
+test('Determinism & subgraph stability: facial/palette/accessory edits keep body hashes unchanged', () => {
   const baseDef = getPresetById('humanoid-ps1').create();
   const buildA = buildCharacter(baseDef);
   const buildB = buildCharacter(cloneCharacterDefinition(baseDef));
@@ -61,10 +162,13 @@ test('Determinism & subgraph stability: identical builds match hashes, palette/a
   assert.equal(buildA.geometryHash, buildB.geometryHash, 'Identical definitions must hash identically');
   assert.equal(buildA.atlas.hash, buildB.atlas.hash, 'Identical definitions must yield identical atlas');
 
-  // Mutate eye color and backpack: body torso & arm limb geometry hashes must remain untouched
+  // Mutate facial expression, eye shape, scar, and backpack: body torso & arm limb geometry hashes must remain untouched
   const edited = cloneCharacterDefinition(baseDef);
   edited.visual.palette.eye = '#ff2244';
-  edited.style.backpack = 'adventurer_pack';
+  edited.facial.eyeShape = 'cat';
+  edited.facial.mouthStyle = 'fangs';
+  edited.facial.scar = 'eye_slash';
+  edited.style.backpack = 'wings_angel';
   const buildC = buildCharacter(edited);
 
   assert.equal(buildA.partHashes['body_torso'], buildC.partHashes['body_torso']);
@@ -79,14 +183,12 @@ test('ADR-01 & ADR-04: Four-arms creature creates 4 arm chains, 4 adapted sleeve
   const asset = buildCharacter(def);
   assert.equal(asset.morphology.capabilities.armChainCount, 4);
 
-  // Verify 4 distinct arm bone chains exist
   for (const armId of ['arm_upper_l', 'arm_upper_r', 'arm_lower_l', 'arm_lower_r']) {
     assert.ok(`${armId}/upper_arm` in asset.skeleton.idToIndex, `Missing ${armId}/upper_arm bone`);
     assert.ok(`${armId}/forearm` in asset.skeleton.idToIndex, `Missing ${armId}/forearm bone`);
     assert.ok(`${armId}/hand` in asset.skeleton.idToIndex, `Missing ${armId}/hand bone`);
   }
 
-  // Verify zero cross-arm weight bleed: vertices of arm_lower_l only reference arm_lower_l bones
   const lowerLeftPart = asset.mesh.parts.find((p) => p.id === 'limb_arm_lower_l');
   assert.ok(lowerLeftPart, 'limb_arm_lower_l part must exist');
   if (!lowerLeftPart) return;
@@ -105,7 +207,6 @@ test('ADR-01 & ADR-04: Four-arms creature creates 4 arm chains, 4 adapted sleeve
     }
   }
 
-  // Verify garment auto-branching diagnostic fired
   assert.ok(
     asset.morphology.occupancyDiagnostics.some((d) => d.code === 'GARMENT_AUTO_BRANCHED'),
     'Four-arm tunic should report automatic garment sleeve branching',
@@ -124,7 +225,6 @@ test('Occupancy conflict diagnostics trigger cleanly for helmet+horns and backpa
   assert.ok(codes.has('OCCUPANCY_HELMET_HORNS'), 'Should detect helmet + horns conflict');
   assert.ok(codes.has('OCCUPANCY_BACK_OVERLAP'), 'Should detect backpack + cape conflict');
 
-  // Toggle extra arm pair off and on dynamically
   const with4 = toggleExtraArmPair(def.nodes, true);
   assert.equal(with4.filter((n) => n.family === 'arm').length, 4);
   const backTo2 = toggleExtraArmPair(with4, false);

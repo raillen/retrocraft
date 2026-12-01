@@ -160,7 +160,7 @@ export class StudioViewport {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
     this.controls.dampingFactor = 0.08;
-    this.controls.minDistance = 0.9;
+    this.controls.minDistance = 0.55;
     this.controls.maxDistance = 9.0;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.target.set(0, 0.94, 0);
@@ -361,9 +361,9 @@ export class StudioViewport {
         break;
       case 'face': {
         const headY = this.currentAsset?.morphology.metrics.headCenterY ?? totalH * 0.84;
-        const headR = this.currentAsset?.morphology.metrics.headRadiusY ?? 0.2;
-        this.controls.target.set(0, headY, 0.04);
-        this.camera.position.set(headR * 1.4, headY + headR * 0.15, Math.max(0.95, headR * 5.2));
+        const headR = this.currentAsset?.morphology.metrics.headRadiusY ?? 0.18;
+        this.controls.target.set(0, headY + headR * 0.04, 0.04);
+        this.camera.position.set(headR * 0.72, headY + headR * 0.1, Math.max(0.68, headR * 4.2));
         break;
       }
       case 'three_quarter':

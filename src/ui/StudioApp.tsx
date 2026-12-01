@@ -45,16 +45,18 @@ import { buildCharacter } from '../pipeline/buildCharacter';
 import { AboutDialog } from './dialogs/AboutDialog';
 import { ExportDialog } from './dialogs/ExportDialog';
 import { AnatomyTab } from './tabs/AnatomyTab';
+import { FaceTab } from './tabs/FaceTab';
 import { ModelsTab } from './tabs/ModelsTab';
 import { StyleTab } from './tabs/StyleTab';
 import { VisualTab } from './tabs/VisualTab';
 
-type InspectorTabId = 'models' | 'anatomy' | 'style' | 'visual';
+type InspectorTabId = 'models' | 'anatomy' | 'face' | 'style' | 'visual';
 
 const TABS: Array<{ id: InspectorTabId; label: string }> = [
   { id: 'models', label: 'Modelos' },
-  { id: 'anatomy', label: 'Anatomia' },
-  { id: 'style', label: 'Estilo' },
+  { id: 'anatomy', label: 'Corpo' },
+  { id: 'face', label: 'Rosto' },
+  { id: 'style', label: 'Roupas' },
   { id: 'visual', label: 'Visual' },
 ];
 
@@ -641,7 +643,7 @@ export const StudioApp: React.FC = () => {
               </button>
             </div>
 
-            <div className="pointer-events-auto hidden 2xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+            <div className="pointer-events-auto hidden xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
               <label htmlFor="camera-preset-select" className="sr-only">
                 Ângulo de câmera
               </label>
@@ -800,11 +802,11 @@ export const StudioApp: React.FC = () => {
           </div>
         </header>
 
-        {/* Accessible Tablist (4 Underlined Studio Tabs) */}
+        {/* Accessible Tablist (5 Underlined Studio Tabs) */}
         <div
           role="tablist"
           aria-label="Seções de personalização"
-          className="grid grid-cols-4 border-b border-[#e2e8f0] dark:border-[#242e40] px-2 shrink-0 bg-[#fafcfe] dark:bg-[#141a24]"
+          className="grid grid-cols-5 border-b border-[#e2e8f0] dark:border-[#242e40] px-1.5 shrink-0 bg-[#fafcfe] dark:bg-[#141a24]"
         >
           {TABS.map((tab, idx) => {
             const active = activeTab === tab.id;
@@ -865,6 +867,16 @@ export const StudioApp: React.FC = () => {
               lockedKeys={lockedKeys}
               onToggleLock={handleToggleLock}
               onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
+            />
+          )}
+
+          {activeTab === 'face' && (
+            <FaceTab
+              asset={asset}
+              lockedKeys={lockedKeys}
+              onToggleLock={handleToggleLock}
+              onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
+              onCameraPreset={handleCameraPreset}
             />
           )}
 

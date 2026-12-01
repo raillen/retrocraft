@@ -3,6 +3,7 @@ import { Lock, Unlock } from 'lucide-react';
 import type {
   BuiltCharacterAsset,
   CharacterDefinition,
+  ClothPattern,
   ColorPalette,
   TopologyDetailLevel,
 } from '../../domain/types';
@@ -24,14 +25,27 @@ interface VisualTabProps {
 const ATLAS_SIZES: Array<{ value: '64' | '128' | '256' | '512'; label: string }> = [
   { value: '64', label: '64 × 64 (PS1 Ultra Low)' },
   { value: '128', label: '128 × 128 (PS1 Autêntico)' },
-  { value: '256', label: '256 × 256 (PS1 Estilizado / PC)' },
+  { value: '256', label: '256 × 256 (PS1 Detalhado)' },
   { value: '512', label: '512 × 512 (Retrô HD)' },
 ];
 
 const TOPOLOGY_LEVELS: Array<{ value: TopologyDetailLevel; label: string }> = [
-  { value: 'low', label: 'Baixa — PS1 Autêntico (≤950 tris)' },
-  { value: 'medium', label: 'Média — Estilizado / PC 1995' },
+  { value: 'low', label: 'Baixa — PS1 Autêntico' },
+  { value: 'medium', label: 'Média — PS1 Estilizado / PC' },
   { value: 'high', label: 'Alta — Retrô Aprimorado' },
+];
+
+const CLOTH_PATTERNS: Array<{ value: ClothPattern; label: string }> = [
+  { value: 'solid_shaded', label: 'Liso com dobras pintadas' },
+  { value: 'woven_linen', label: 'Linho trançado artesanal' },
+  { value: 'quilted', label: 'Acolchoado em losangos (Gambeson)' },
+  { value: 'striped', label: 'Listrado clássico' },
+  { value: 'plaid', label: 'Xadrez escocês (Tartan)' },
+  { value: 'ornate_trim', label: 'Brocado com bordado dourado' },
+  { value: 'camo', label: 'Camuflagem tática' },
+  { value: 'chainmail', label: 'Cota de malha metálica' },
+  { value: 'worn_leather', label: 'Couro curtido granulado' },
+  { value: 'scales', label: 'Escamas dracônicas' },
 ];
 
 const PALETTE_FIELDS: Array<{ key: keyof ColorPalette; label: string }> = [
@@ -39,10 +53,85 @@ const PALETTE_FIELDS: Array<{ key: keyof ColorPalette; label: string }> = [
   { key: 'skinShadow', label: 'Sombra Pele' },
   { key: 'primaryCloth', label: 'Tecido Princ.' },
   { key: 'secondaryCloth', label: 'Tecido Sec.' },
+  { key: 'clothTrim', label: 'Bordado / Trim' },
   { key: 'hair', label: 'Cabelo / Crina' },
-  { key: 'eye', label: 'Olhos / Sensor' },
+  { key: 'eyebrow', label: 'Sobrancelha' },
+  { key: 'eye', label: 'Íris Esq.' },
+  { key: 'eyeSecondary', label: 'Íris Dir.' },
+  { key: 'sclera', label: 'Esclera' },
+  { key: 'lip', label: 'Lábios' },
+  { key: 'makeup', label: 'Pintura / Runas' },
   { key: 'metal', label: 'Metal / Placa' },
   { key: 'accent', label: 'Couro / Chifre' },
+];
+
+const QUICK_PALETTES: Array<{ name: string; swatch: string; colors: Partial<ColorPalette> }> = [
+  {
+    name: 'JRPG Real',
+    swatch: '#2a5a7c',
+    colors: {
+      primaryCloth: '#2a5a7c',
+      secondaryCloth: '#2c3242',
+      clothTrim: '#dfb868',
+      metal: '#b4c4d4',
+      accent: '#7c4c2e',
+    },
+  },
+  {
+    name: 'Floresta',
+    swatch: '#3a6845',
+    colors: {
+      primaryCloth: '#3a6845',
+      secondaryCloth: '#483b2c',
+      clothTrim: '#c8a662',
+      metal: '#96a298',
+      accent: '#6b4226',
+    },
+  },
+  {
+    name: 'Carmesim',
+    swatch: '#8c2834',
+    colors: {
+      primaryCloth: '#8c2834',
+      secondaryCloth: '#26242c',
+      clothTrim: '#e0b868',
+      metal: '#aab0bc',
+      accent: '#4a2824',
+    },
+  },
+  {
+    name: 'Arcano',
+    swatch: '#383072',
+    colors: {
+      primaryCloth: '#383072',
+      secondaryCloth: '#221e38',
+      clothTrim: '#e2bc64',
+      metal: '#b8aec8',
+      accent: '#5c3c28',
+    },
+  },
+  {
+    name: 'Noir 90s',
+    swatch: '#2d333c',
+    colors: {
+      primaryCloth: '#2d333c',
+      secondaryCloth: '#1c2026',
+      clothTrim: '#8b96a6',
+      metal: '#8894a4',
+      accent: '#543c2c',
+    },
+  },
+  {
+    name: 'Valquíria',
+    swatch: '#d6d4de',
+    colors: {
+      primaryCloth: '#d6d4de',
+      secondaryCloth: '#2a3454',
+      clothTrim: '#e5be62',
+      metal: '#cdd6e4',
+      accent: '#6c4836',
+    },
+  },
 ];
 
 export const VisualTab: React.FC<VisualTabProps> = ({
@@ -57,10 +146,66 @@ export const VisualTab: React.FC<VisualTabProps> = ({
 
   return (
     <div className="space-y-1">
-      {/* Live Texture Atlas & Resolution */}
-      <SectionGroup title="Atlas Procedural e Topologia" defaultOpen={true}>
+      {/* 1. Live Texture Atlas, Pattern & Material Detail */}
+      <SectionGroup title="Atlas Procedural e Materiais" defaultOpen={true}>
         <div className="mt-1 space-y-2">
           <AtlasPreviewCanvas atlas={asset.atlas} />
+
+          <SelectControl
+            label="Padrão de tecido / armadura"
+            value={vis.clothPattern}
+            options={CLOTH_PATTERNS}
+            lockKey="visual.clothPattern"
+            locked={lockedKeys.has('visual.clothPattern')}
+            onToggleLock={onToggleLock}
+            onChange={(val) =>
+              onUpdateDefinition((draft) => {
+                draft.visual.clothPattern = val;
+              }, 'Padrão de tecido')
+            }
+          />
+
+          <SliderControl
+            label="Detalhe da trama / textura"
+            value={vis.fabricDetail}
+            min={0}
+            max={1}
+            step={0.05}
+            defaultValue={0.65}
+            onChange={(val) =>
+              onUpdateDefinition((draft) => {
+                draft.visual.fabricDetail = val;
+              }, 'Detalhe da trama')
+            }
+          />
+
+          <SliderControl
+            label="Desgaste e sujeira (Weathering)"
+            value={vis.weathering}
+            min={0}
+            max={1}
+            step={0.05}
+            defaultValue={0.18}
+            onChange={(val) =>
+              onUpdateDefinition((draft) => {
+                draft.visual.weathering = val;
+              }, 'Desgaste e sujeira')
+            }
+          />
+
+          <SliderControl
+            label="Grão e textura de pele"
+            value={vis.skinDetail}
+            min={0}
+            max={1}
+            step={0.05}
+            defaultValue={0.45}
+            onChange={(val) =>
+              onUpdateDefinition((draft) => {
+                draft.visual.skinDetail = val;
+              }, 'Detalhe de pele')
+            }
+          />
 
           <SelectControl
             label="Resolução do atlas"
@@ -86,11 +231,11 @@ export const VisualTab: React.FC<VisualTabProps> = ({
         </div>
       </SectionGroup>
 
-      {/* Palette Pickers */}
-      <SectionGroup title="Paleta de Cores" defaultOpen={true}>
+      {/* 2. Full 14-Color Semantic Palette + Quick Themes */}
+      <SectionGroup title="Paleta Semântica (14 cores)" defaultOpen={true}>
         <div className="flex items-center justify-between mb-2">
           <span className="text-[11px] text-[#53667a] dark:text-[#8f9fb3]">
-            Pintura semântica no atlas
+            Pintura por região no atlas
           </span>
           <button
             type="button"
@@ -107,7 +252,30 @@ export const VisualTab: React.FC<VisualTabProps> = ({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        {/* Quick Cloth Theme Chips */}
+        <div className="grid grid-cols-3 gap-1.5 mb-2.5">
+          {QUICK_PALETTES.map((theme) => (
+            <button
+              key={theme.name}
+              type="button"
+              disabled={paletteLocked}
+              onClick={() =>
+                onUpdateDefinition((draft) => {
+                  Object.assign(draft.visual.palette, theme.colors);
+                }, `Tema de cor: ${theme.name}`)
+              }
+              className="h-7 px-1.5 rounded border border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1b2230] text-[10px] font-medium text-[#2c3b4a] dark:text-[#cbd5e1] flex items-center gap-1.5 hover:border-[#0f6858] dark:hover:border-[#14967f] disabled:opacity-45 transition-colors"
+            >
+              <span
+                className="w-3 h-3 rounded-sm shrink-0 border border-black/20"
+                style={{ backgroundColor: theme.swatch }}
+              />
+              <span className="truncate">{theme.name}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
           {PALETTE_FIELDS.map((field) => (
             <label
               key={field.key}
@@ -125,7 +293,7 @@ export const VisualTab: React.FC<VisualTabProps> = ({
                     draft.visual.palette[field.key] = nextColor;
                   }, `Cor de ${field.label}`);
                 }}
-                className="w-6 h-6 rounded border-0 bg-transparent shrink-0"
+                className="w-5 h-5 rounded border-0 bg-transparent shrink-0"
               />
               <span className="min-w-0">
                 <span className="block text-[11px] font-medium text-[#17212b] dark:text-[#e6edf5] truncate">
@@ -140,11 +308,11 @@ export const VisualTab: React.FC<VisualTabProps> = ({
         </div>
       </SectionGroup>
 
-      {/* Independent Retro Pipeline (ADR-03) */}
+      {/* 3. Independent Retro Pipeline (ADR-03) */}
       <SectionGroup
         title="Pipeline Retrô (ADR-03)"
         subtitle={shader.enabled ? 'Camadas independentes ativas' : 'Desativado — modo Gate limpo'}
-        defaultOpen={true}
+        defaultOpen={false}
       >
         <ToggleControl
           label="Ativar efeitos de hardware retrô"

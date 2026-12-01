@@ -1,4 +1,3 @@
-import { createSeededStream } from '../domain/prng';
 import type {
   CharacterDefinition,
   CompiledSkeleton,
@@ -7,12 +6,16 @@ import type {
 } from '../domain/types';
 import { ATLAS_REGIONS } from '../textures/atlasLayout';
 import { getDetailSegments } from './body';
+import { buildHairGeometry } from './hair';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
 import { clamp, lerp } from './math';
 
 /**
- * Generates parametric head families (human, bovine, elf_orc, skeletal, mechanical),
- * ears, sculpted nose/snout, and scalp-anchored hair masses (docs/05-face-hair.md).
+ * Generates anatomically sculpted parametric heads across 8 head families
+ * (human, elf, orc, bovine, feline, reptilian, skeletal, mechanical),
+ * with recessed eye sockets, zygomatic cheekbones, brow ridges,
+ * integrated 3D sculpted noses (zero boxes!), contoured ears (9 styles),
+ * orc tusks, 3D sculpted beards/facial hair, and delegates 23 hairstyles to hair.ts.
  */
 export function buildHeadAndHairGeometry(
   builder: ProceduralMeshBuilder,
@@ -34,91 +37,154 @@ export function buildHeadAndHairGeometry(
   const ry = morph.metrics.headRadiusY;
   const rz = morph.metrics.headRadiusZ;
 
-  // --- 1. CRANIUM & FACE PROFILE ---
+  // --- 1. 10-RING SCULPTED ANATOMICAL CRANIUM ---
+  const family = f.headFamily;
   const familyExp =
-    f.headFamily === 'mechanical'
+    family === 'mechanical'
       ? 0.62
-      : f.headFamily === 'bovine'
-        ? 0.82
-        : f.headFamily === 'skeletal'
+      : family === 'bovine' || family === 'orc'
+        ? 0.84
+        : family === 'skeletal' || family === 'reptilian'
           ? 0.88
           : 0.96;
 
-  const jawScale = clamp(f.jawWidth, 0.6, 1.5);
+  const jawScale = clamp(f.jawWidth, 0.6, 1.45);
+  const chinScale = clamp(f.chinLength ?? 1.0, 0.65, 1.4);
+  const cheek = clamp(f.cheekboneProminence ?? 0.38, 0, 1);
   const brow = clamp(f.browRidge, 0, 1);
+  const isNarrowChin = family === 'elf' || family === 'feline' || family === 'skeletal';
+  const chinW = (isNarrowChin ? 0.32 : family === 'orc' ? 0.5 : 0.39) * jawScale;
+
+  // Helper: subtle recessed eye sockets + sculpted face planes on middle rings
+  const makeFaceMod = (
+    orbitDepth: number,
+    cheekLift: number,
+    browBoost: number,
+    jawFlare: number,
+  ) => {
+    return (theta: number) => {
+      const front = Math.max(0, Math.cos(theta));
+      const absSin = Math.abs(Math.sin(theta));
+      // Orbit hollows sit around ±28 degrees from front center
+      const eyeRegion = Math.exp(-Math.pow((absSin - 0.44) / 0.22, 2)) * front;
+      // Zygomatic cheekbones sit around ±52 degrees
+      const cheekRegion = Math.exp(-Math.pow((absSin - 0.72) / 0.24, 2)) * Math.pow(front, 0.6);
+      // Occipital curve at back of skull
+      const back = Math.max(0, -Math.cos(theta));
+      return (
+        1 -
+        eyeRegion * orbitDepth +
+        cheekRegion * cheekLift +
+        Math.pow(front, 2) * browBoost +
+        absSin * jawFlare +
+        back * 0.04
+      );
+    };
+  };
 
   const rings: LoftRing[] = [
-    // Chin / Jaw base
+    // 0: Chin tip (tapered forward & shaped by chinLength)
     {
-      center: [cx, cy - ry * 0.96, cz + rz * (f.headFamily === 'bovine' ? 0.18 : 0.08)],
-      rx: rx * 0.42 * jawScale,
-      rz: rz * 0.46,
+      center: [
+        cx,
+        cy - ry * (0.94 + (chinScale - 1) * 0.2),
+        cz + rz * (family === 'bovine' ? 0.2 : 0.14),
+      ],
+      rx: rx * chinW * 0.78,
+      rz: rz * 0.42,
       exponent: familyExp,
       twist: Math.PI,
       vCoord: 0.04,
       influences: headInf,
     },
-    // Jawline / Mouth plane
+    // 1: Lower jaw / chin plane
     {
-      center: [cx, cy - ry * 0.56, cz + rz * (f.headFamily === 'bovine' ? 0.14 : 0.05)],
-      rx: rx * (f.headFamily === 'skeletal' ? 0.66 : 0.78) * (0.72 + jawScale * 0.28),
-      rz: rz * 0.82,
+      center: [cx, cy - ry * 0.74, cz + rz * (family === 'bovine' ? 0.18 : 0.1)],
+      rx: rx * (isNarrowChin ? 0.58 : 0.68) * (0.72 + jawScale * 0.28),
+      rz: rz * 0.68,
       exponent: familyExp,
       twist: Math.PI,
-      vCoord: 0.24,
-      profileMod: (theta) => {
-        const front = Math.max(0, Math.cos(theta));
-        return 1 + front * (f.headFamily === 'skeletal' ? 0.1 : 0.06);
-      },
+      vCoord: 0.14,
+      profileMod: makeFaceMod(0, 0.02, 0.04, 0.04),
       influences: headInf,
     },
-    // Cheekbones / Nose base
+    // 2: Mouth & mandibular corner
     {
-      center: [cx, cy - ry * 0.12, cz + rz * 0.02],
-      rx: rx * (f.headFamily === 'skeletal' ? 0.94 : 0.96),
-      rz: rz * 0.98,
+      center: [cx, cy - ry * 0.46, cz + rz * (family === 'bovine' ? 0.14 : 0.07)],
+      rx: rx * (family === 'skeletal' ? 0.66 : 0.8) * (0.74 + jawScale * 0.26),
+      rz: rz * 0.84,
       exponent: familyExp,
       twist: Math.PI,
-      vCoord: 0.46,
-      profileMod: (theta) => {
-        const front = Math.max(0, Math.cos(theta));
-        const cheek = Math.pow(Math.abs(Math.sin(theta)), 2) * Math.max(0, Math.cos(theta));
-        return 1 + front * 0.06 + cheek * (f.headFamily === 'skeletal' ? 0.12 : 0.04);
-      },
+      vCoord: 0.27,
+      profileMod: makeFaceMod(0, 0.03 + cheek * 0.04, 0.06, 0.03),
       influences: headInf,
     },
-    // Eye orbit / Brow ridge
+    // 3: Cheekbones & upper lip / sub-nasal plane
     {
-      center: [cx, cy + ry * 0.24, cz],
-      rx: rx * 1.02,
+      center: [cx, cy - ry * 0.18, cz + rz * 0.04],
+      rx: rx * (family === 'skeletal' ? 0.92 : 0.94),
+      rz: rz * 0.94,
+      exponent: familyExp,
+      twist: Math.PI,
+      vCoord: 0.41,
+      profileMod: makeFaceMod(0.02, 0.05 + cheek * 0.13, 0.05, 0),
+      influences: headInf,
+    },
+    // 4: Eye socket / orbital plane (recessed orbits make painted eyes look truly 3D!)
+    {
+      center: [cx, cy + ry * 0.06, cz + rz * 0.01],
+      rx: rx * 0.98,
+      rz: rz * 0.97,
+      exponent: familyExp,
+      twist: Math.PI,
+      vCoord: 0.54,
+      profileMod: makeFaceMod(
+        family === 'skeletal' ? 0.16 : 0.065,
+        0.04 + cheek * 0.08,
+        0.03,
+        0,
+      ),
+      influences: headInf,
+    },
+    // 5: Brow ridge & temple plane
+    {
+      center: [cx, cy + ry * 0.28, cz],
+      rx: rx * 1.01,
       rz: rz * 1.0,
       exponent: familyExp,
       twist: Math.PI,
       vCoord: 0.66,
-      profileMod: (theta) => {
-        const front = Math.max(0, Math.cos(theta));
-        return 1 + front * (0.04 + brow * 0.14);
-      },
+      profileMod: makeFaceMod(0.01, 0.02, 0.05 + brow * 0.15, 0),
       influences: headInf,
     },
-    // Forehead / Upper cranium
+    // 6: Forehead slope
     {
-      center: [cx, cy + ry * 0.66, cz - rz * 0.03],
-      rx: rx * 0.94,
-      rz: rz * 0.94,
+      center: [cx, cy + ry * 0.54, cz - rz * 0.02],
+      rx: rx * 0.98,
+      rz: rz * 0.98,
       exponent: familyExp,
       twist: Math.PI,
-      vCoord: 0.84,
+      vCoord: 0.78,
       influences: headInf,
     },
-    // Crown top
+    // 7: Upper cranium dome
     {
-      center: [cx, cy + ry * 0.98, cz - rz * 0.05],
-      rx: rx * 0.46,
-      rz: rz * 0.48,
+      center: [cx, cy + ry * 0.8, cz - rz * 0.04],
+      rx: rx * 0.84,
+      rz: rz * 0.86,
       exponent: familyExp,
       twist: Math.PI,
-      vCoord: 0.98,
+      vCoord: 0.9,
+      influences: headInf,
+    },
+    // 8: Crown apex
+    {
+      center: [cx, cy + ry * 0.99, cz - rz * 0.05],
+      rx: rx * 0.42,
+      rz: rz * 0.44,
+      exponent: familyExp,
+      twist: Math.PI,
+      vCoord: 0.99,
       influences: headInf,
     },
   ];
@@ -134,37 +200,53 @@ export function buildHeadAndHairGeometry(
     fallbackBoneIndex: headBoneIndex,
   });
 
-  // --- 2. SNOUT / MUZZLE OR SCULPTED NOSE ---
-  if (f.headFamily === 'bovine' || f.snoutLength > 0.2) {
-    const snoutLen = rz * (f.headFamily === 'bovine' ? 0.68 + f.snoutLength * 0.48 : f.snoutLength * 0.55);
-    const snoutY = cy - ry * (f.headFamily === 'bovine' ? 0.34 : 0.22);
-    const snoutBaseZ = cz + rz * 0.62;
-    const snoutW = rx * (f.headFamily === 'bovine' ? 0.62 : 0.44);
-    const snoutH = ry * (f.headFamily === 'bovine' ? 0.38 : 0.26);
+  // --- 2. INTEGRATED 3D SCULPTED SNOUT OR NOSE (ZERO BOXES!) ---
+  const hasSnout =
+    family === 'bovine' ||
+    family === 'feline' ||
+    family === 'reptilian' ||
+    f.noseStyle === 'snout' ||
+    f.snoutLength > 0.22;
+
+  if (hasSnout && family !== 'mechanical' && family !== 'skeletal') {
+    const snoutLen =
+      rz *
+      (family === 'bovine'
+        ? 0.64 + f.snoutLength * 0.44
+        : family === 'reptilian'
+          ? 0.72 + f.snoutLength * 0.52
+          : family === 'feline'
+            ? 0.34 + f.snoutLength * 0.32
+            : f.snoutLength * 0.52);
+    const snoutY = cy - ry * (family === 'bovine' ? 0.32 : family === 'feline' ? 0.24 : 0.26);
+    const snoutBaseZ = cz + rz * 0.6;
+    const snoutW =
+      rx * (family === 'bovine' ? 0.58 : family === 'feline' ? 0.4 : 0.46) * clamp(f.noseWidth ?? 1, 0.6, 1.5);
+    const snoutH = ry * (family === 'bovine' ? 0.34 : family === 'feline' ? 0.24 : 0.26);
 
     const snoutRings: LoftRing[] = [
       {
         center: [cx, snoutY + snoutH * 0.12, snoutBaseZ],
         rx: snoutW,
         rz: snoutH,
-        exponent: 0.78,
-        vCoord: 0.15,
+        exponent: 0.82,
+        vCoord: 0.14,
         influences: headInf,
       },
       {
-        center: [cx, snoutY - snoutH * 0.04, snoutBaseZ + snoutLen * 0.6],
-        rx: snoutW * 0.88,
-        rz: snoutH * 0.86,
+        center: [cx, snoutY - snoutH * 0.04, snoutBaseZ + snoutLen * 0.55],
+        rx: snoutW * (family === 'reptilian' ? 0.74 : 0.88),
+        rz: snoutH * 0.84,
+        exponent: 0.76,
+        vCoord: 0.5,
+        influences: headInf,
+      },
+      {
+        center: [cx, snoutY - snoutH * 0.1, snoutBaseZ + snoutLen],
+        rx: snoutW * (family === 'reptilian' ? 0.5 : 0.76),
+        rz: snoutH * (family === 'feline' ? 0.6 : 0.72),
         exponent: 0.72,
-        vCoord: 0.48,
-        influences: headInf,
-      },
-      {
-        center: [cx, snoutY - snoutH * 0.12, snoutBaseZ + snoutLen],
-        rx: snoutW * 0.76,
-        rz: snoutH * 0.74,
-        exponent: 0.66,
-        vCoord: 0.85,
+        vCoord: 0.88,
         influences: headInf,
       },
     ];
@@ -177,214 +259,278 @@ export function buildHeadAndHairGeometry(
       hintNormal: [0, 1, 0],
       fallbackBoneIndex: headBoneIndex,
     });
-  } else if (f.headFamily === 'human' || f.headFamily === 'elf_orc') {
-    // Subtle stylized PS1 nose bridge aligned cleanly with face plane
-    const noseY = cy - ry * 0.1;
-    const noseZ = cz + rz * 0.96;
-    const noseW = rx * 0.11;
-    const noseH = ry * 0.14;
-    const noseD = rz * 0.14;
-    builder.addBox(
-      [cx, noseY, noseZ + noseD * 0.14],
-      [noseW * 0.65, noseH * 0.65, noseD * 0.55],
-      ATLAS_REGIONS.skin.uv,
-      headInf,
-      headBoneIndex,
-    );
+  } else if (family !== 'mechanical' && family !== 'skeletal' && f.noseStyle !== 'flat') {
+    // Sculpted 4-station triangular/bridged anatomical nose (embedded seamlessly into face!)
+    const nW = clamp(f.noseWidth ?? 1, 0.6, 1.5);
+    const nL = clamp(f.noseLength ?? 1, 0.65, 1.45);
+    const nP = clamp(f.noseProjection ?? 1, 0.5, 1.6);
+
+    const isAquiline = f.noseStyle === 'aquiline';
+    const isButton = f.noseStyle === 'button' || f.noseStyle === 'snub';
+    const isBroad = f.noseStyle === 'broad';
+    const isLong = f.noseStyle === 'long';
+
+    const bridgeTopY = cy + ry * 0.08;
+    const tipY = cy - ry * ((isLong ? 0.24 : isButton ? 0.14 : 0.19) * nL);
+    const baseZ = cz + rz * 0.9;
+    const proj = rz * (isButton ? 0.13 : isAquiline ? 0.2 : 0.16) * nP;
+    const widthBase = rx * (isBroad ? 0.17 : isButton ? 0.11 : 0.13) * nW;
+
+    const faceUv = ATLAS_REGIONS.face.uv;
+    const fw = faceUv.u1 - faceUv.u0;
+    const fh = faceUv.v1 - faceUv.v0;
+    const noseUv = {
+      u0: faceUv.u0 + fw * 0.475,
+      u1: faceUv.u0 + fw * 0.525,
+      v0: faceUv.v0 + fh * 0.38,
+      v1: faceUv.v0 + fh * 0.53,
+    };
+
+    const noseRings: LoftRing[] = [
+      // Root between eyes (embedded cleanly into brow)
+      {
+        center: [cx, bridgeTopY, baseZ - rz * 0.04],
+        rx: widthBase * 0.42,
+        rz: rz * 0.055,
+        exponent: 0.85,
+        vCoord: 1.0,
+        influences: headInf,
+      },
+      // Nasal bridge (hump if aquiline, gentle scoop if button/snub)
+      {
+        center: [
+          cx,
+          lerp(bridgeTopY, tipY, 0.48),
+          baseZ + proj * (isAquiline ? 0.82 : isButton ? 0.42 : 0.58),
+        ],
+        rx: widthBase * 0.62,
+        rz: rz * 0.075 * nP,
+        exponent: 0.78,
+        vCoord: 0.62,
+        influences: headInf,
+      },
+      // Nasal tip & alar wings
+      {
+        center: [cx, tipY + (isButton ? ry * 0.02 : 0), baseZ + proj * 0.92],
+        rx: widthBase * (isBroad ? 1.12 : 0.9),
+        rz: rz * 0.075 * nP,
+        exponent: 0.78,
+        vCoord: 0.25,
+        influences: headInf,
+      },
+      // Columella tuck under tip into philtrum
+      {
+        center: [cx, tipY - ry * 0.05, baseZ + proj * 0.14],
+        rx: widthBase * 0.58,
+        rz: rz * 0.045,
+        exponent: 0.85,
+        vCoord: 0.0,
+        influences: headInf,
+      },
+    ];
+    builder.addLoft({
+      rings: noseRings,
+      radialSegments: 6,
+      uvRect: noseUv,
+      capStart: false,
+      capEnd: true,
+      hintNormal: [0, 0, 1],
+      fallbackBoneIndex: headBoneIndex,
+    });
   }
 
-  // --- 3. EARS (human, pointed, bovine, mechanical) ---
+  // Orc / Monster sculpted lower tusks
+  if (family === 'orc' || f.mouthStyle === 'fangs') {
+    for (const s of [-1, 1]) {
+      const tBase: Vec3 = [cx + s * rx * 0.24, cy - ry * 0.54, cz + rz * 0.78];
+      const tTip: Vec3 = [cx + s * rx * 0.28, cy - ry * 0.34, cz + rz * 0.94];
+      builder.addLoft({
+        rings: [
+          { center: tBase, rx: rx * 0.065, rz: rx * 0.065, vCoord: 0, influences: headInf },
+          { center: tTip, rx: rx * 0.015, rz: rx * 0.015, vCoord: 1, influences: headInf },
+        ],
+        radialSegments: 4,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+    }
+  }
+
+  // --- 3. SCULPTED CONTOURED EARS (9 STYLES, ZERO BOXES!) ---
   if (f.earStyle !== 'none') {
+    const eScale = clamp(f.earScale ?? 1.0, 0.6, 1.5);
     for (const side of ['left', 'right'] as const) {
       const sign = side === 'left' ? 1 : -1;
       const sock = morph.socketMap[`head_primary:ear_${side === 'left' ? 'l' : 'r'}`];
-      const basePos: Vec3 = sock
-        ? sock.position
-        : [cx + sign * rx * 0.95, cy, cz - rz * 0.08];
+      const basePos: Vec3 = sock ? sock.position : [cx + sign * rx * 0.95, cy, cz - rz * 0.08];
 
-      if (f.earStyle === 'pointed' || f.earStyle === 'bovine') {
-        const earLen = rx * (f.earStyle === 'bovine' ? 0.75 : 0.62);
-        const earLift = f.earStyle === 'bovine' ? -0.15 * earLen : 0.26 * earLen;
-        const earR = ry * (f.earStyle === 'bovine' ? 0.17 : 0.13);
-        const earRings: LoftRing[] = [
-          {
-            center: basePos,
-            rx: earR * 0.65,
-            rz: earR * 1.0,
-            exponent: 0.85,
-            vCoord: 0.0,
-            influences: headInf,
-          },
-          {
-            center: [basePos[0] + sign * earLen * 0.55, basePos[1] + earLift * 0.5, basePos[2] - earLen * 0.15],
-            rx: earR * 0.52,
-            rz: earR * 0.82,
-            exponent: 0.88,
-            vCoord: 0.55,
-            influences: headInf,
-          },
-          {
-            center: [basePos[0] + sign * earLen, basePos[1] + earLift, basePos[2] - earLen * 0.28],
-            rx: earR * 0.15,
-            rz: earR * 0.22,
-            exponent: 0.95,
-            vCoord: 1.0,
-            influences: headInf,
-          },
-        ];
+      if (f.earStyle === 'feline') {
+        // Pointed cat ears perched high on top-sides of cranium!
+        const cBase: Vec3 = [cx + sign * rx * 0.58, cy + ry * 0.74, cz - rz * 0.02];
+        const cMid: Vec3 = [cx + sign * rx * (0.76 * eScale), cy + ry * (1.16 * eScale), cz + rz * 0.04];
+        const cTip: Vec3 = [cx + sign * rx * (0.86 * eScale), cy + ry * (1.42 * eScale), cz + rz * 0.06];
         builder.addLoft({
-          rings: earRings,
+          rings: [
+            { center: cBase, rx: rx * 0.24 * eScale, rz: rz * 0.16 * eScale, exponent: 0.78, vCoord: 0, influences: headInf },
+            { center: cMid, rx: rx * 0.16 * eScale, rz: rz * 0.1 * eScale, exponent: 0.78, vCoord: 0.55, influences: headInf },
+            { center: cTip, rx: rx * 0.03, rz: rz * 0.025, exponent: 0.9, vCoord: 1, influences: headInf },
+          ],
           radialSegments: 5,
-          uvRect: ATLAS_REGIONS.skin.uv,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 0, 1],
+          fallbackBoneIndex: headBoneIndex,
+        });
+      } else if (
+        f.earStyle === 'pointed' ||
+        f.earStyle === 'long_elf' ||
+        f.earStyle === 'goblin' ||
+        f.earStyle === 'bovine' ||
+        f.earStyle === 'fin'
+      ) {
+        const lenMult =
+          f.earStyle === 'long_elf'
+            ? 0.95
+            : f.earStyle === 'goblin'
+              ? 0.85
+              : f.earStyle === 'bovine'
+                ? 0.76
+                : 0.58;
+        const earLen = rx * lenMult * eScale;
+        const earLift =
+          f.earStyle === 'bovine'
+            ? -0.18 * earLen
+            : f.earStyle === 'goblin'
+              ? -0.04 * earLen
+              : 0.28 * earLen;
+        const earR = ry * (f.earStyle === 'fin' ? 0.24 : f.earStyle === 'bovine' ? 0.17 : 0.13) * eScale;
+        builder.addLoft({
+          rings: [
+            { center: basePos, rx: earR * 0.55, rz: earR * 1.0, exponent: 0.82, vCoord: 0.0, influences: headInf },
+            {
+              center: [
+                basePos[0] + sign * earLen * 0.52,
+                basePos[1] + earLift * 0.52,
+                basePos[2] - earLen * 0.22,
+              ],
+              rx: earR * 0.44,
+              rz: earR * (f.earStyle === 'fin' ? 1.2 : 0.82),
+              exponent: 0.84,
+              vCoord: 0.55,
+              influences: headInf,
+            },
+            {
+              center: [
+                basePos[0] + sign * earLen,
+                basePos[1] + earLift,
+                basePos[2] - earLen * 0.42,
+              ],
+              rx: earR * 0.12,
+              rz: earR * 0.18,
+              exponent: 0.92,
+              vCoord: 1.0,
+              influences: headInf,
+            },
+          ],
+          radialSegments: 6,
+          uvRect: f.earStyle === 'fin' ? ATLAS_REGIONS.accent.uv : ATLAS_REGIONS.skin.uv,
           capStart: false,
           capEnd: true,
           hintNormal: [0, 1, 0],
           fallbackBoneIndex: headBoneIndex,
         });
       } else if (f.earStyle === 'mechanical') {
-        // Sensor dish / antenna pod on side of head
-        builder.addBox(
-          [basePos[0] + sign * rx * 0.14, basePos[1], basePos[2]],
-          [rx * 0.14, ry * 0.2, rz * 0.2],
-          ATLAS_REGIONS.metal.uv,
-          headInf,
-          headBoneIndex,
-        );
+        // Tapered cylindrical audio/sensor pod + upright antenna
+        const podR = ry * 0.2 * eScale;
+        builder.addLoft({
+          rings: [
+            { center: basePos, rx: podR, rz: podR, exponent: 0.78, vCoord: 0, influences: headInf },
+            { center: [basePos[0] + sign * rx * 0.22 * eScale, basePos[1], basePos[2]], rx: podR * 0.82, rz: podR * 0.82, exponent: 0.78, vCoord: 1, influences: headInf },
+          ],
+          radialSegments: 6,
+          uvRect: ATLAS_REGIONS.metal.uv,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBoneIndex,
+        });
+        builder.addLoft({
+          rings: [
+            { center: [basePos[0] + sign * rx * 0.14 * eScale, basePos[1] + podR * 0.6, basePos[2]], rx: rx * 0.04, rz: rx * 0.04, vCoord: 0, influences: headInf },
+            { center: [basePos[0] + sign * rx * 0.18 * eScale, basePos[1] + ry * 0.72 * eScale, basePos[2] - rz * 0.14], rx: rx * 0.02, rz: rx * 0.02, vCoord: 1, influences: headInf },
+          ],
+          radialSegments: 4,
+          uvRect: ATLAS_REGIONS.accent.uv,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 0, 1],
+          fallbackBoneIndex: headBoneIndex,
+        });
       } else {
-        // Subtle stylized human ear
-        builder.addBox(
-          [basePos[0] + sign * rx * 0.08, basePos[1] - ry * 0.04, basePos[2]],
-          [rx * 0.09, ry * 0.16, rz * 0.11],
-          ATLAS_REGIONS.skin.uv,
-          headInf,
-          headBoneIndex,
-        );
+        // Contoured curved human ear pinna (zero rectangular boxes!)
+        const eH = ry * 0.22 * eScale;
+        const eW = rx * 0.14 * eScale;
+        builder.addLoft({
+          rings: [
+            { center: [basePos[0] - sign * rx * 0.03, basePos[1] - eH * 0.6, basePos[2]], rx: eW * 0.4, rz: eH * 0.26, exponent: 0.85, vCoord: 0.0, influences: headInf },
+            { center: [basePos[0] + sign * eW * 0.75, basePos[1] - eH * 0.18, basePos[2] - rz * 0.08], rx: eW * 0.56, rz: eH * 0.48, exponent: 0.85, vCoord: 0.4, influences: headInf },
+            { center: [basePos[0] + sign * eW * 0.82, basePos[1] + eH * 0.36, basePos[2] - rz * 0.12], rx: eW * 0.52, rz: eH * 0.5, exponent: 0.85, vCoord: 0.76, influences: headInf },
+            { center: [basePos[0] + sign * eW * 0.12, basePos[1] + eH * 0.68, basePos[2] - rz * 0.04], rx: eW * 0.28, rz: eH * 0.22, exponent: 0.9, vCoord: 1.0, influences: headInf },
+          ],
+          radialSegments: 5,
+          uvRect: ATLAS_REGIONS.skin.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 0, 1],
+          fallbackBoneIndex: headBoneIndex,
+        });
       }
     }
   }
   builder.endPart();
 
-  // --- 4. SCALP-ANCHORED HAIR MASSES (suppressed when enclosed knight_helm or hood is worn) ---
-  const hairSuppressed = def.style.helmet === 'knight_helm' || def.style.helmet === 'hood';
-  if (f.hairStyle !== 'none' && !hairSuppressed) {
-    buildHairGeometry(builder, def, morph, headBoneIndex, [cx, cy, cz], [rx, ry, rz], seg.headRadial);
+  // --- 4. 3D SCULPTED FACIAL HAIR / BEARD ---
+  if (
+    f.facialHair !== 'none' &&
+    f.facialHair !== 'stubble' &&
+    f.facialHair !== 'sideburns' &&
+    def.style.helmet !== 'knight_helm'
+  ) {
+    buildFacialHairGeometry(builder, f.facialHair, cx, cy, cz, rx, ry, rz, jawScale, headBoneIndex);
   }
+
+  // --- 5. SCALP-ANCHORED HAIR (23 HAIRSTYLES + 7 BANGS) ---
+  buildHairGeometry(builder, def, morph, headBoneIndex, [cx, cy, cz], [rx, ry, rz], seg.headRadial);
 }
 
-function buildHairGeometry(
+function buildFacialHairGeometry(
   builder: ProceduralMeshBuilder,
-  def: CharacterDefinition,
-  morph: ResolvedMorphology,
+  style: CharacterDefinition['facial']['facialHair'],
+  cx: number,
+  cy: number,
+  cz: number,
+  rx: number,
+  ry: number,
+  rz: number,
+  jawScale: number,
   headBoneIndex: number,
-  headCenter: Vec3,
-  headR: Vec3,
-  limbRadial: number,
 ): void {
-  const [cx, cy, cz] = headCenter;
-  const [rx, ry, rz] = headR;
-  const style = def.facial.hairStyle;
   const headInf = [{ boneIndex: headBoneIndex, weight: 1 }];
-  const rng = createSeededStream(def.seed, 'hair', 'head_primary', style);
+  builder.beginPart(`facial_hair_${style}`, 'Barba', 'head_primary', 'hair');
 
-  builder.beginPart(`hair_${style}`, 'Cabelo', 'head_primary', 'hair');
-
-  // Scalp shell base for cropped / bob / spiky / ponytail styles
-  if (style === 'short_crop' || style === 'bob' || style === 'spiky' || style === 'ponytail') {
-    const backDrop = style === 'bob' ? -ry * 0.56 : style === 'short_crop' ? ry * 0.1 : ry * 0.02;
-    const capRings: LoftRing[] = [
-      {
-        center: [cx, cy + backDrop, cz - rz * 0.16],
-        rx: rx * (style === 'bob' ? 1.2 : 1.15),
-        rz: rz * (style === 'bob' ? 1.1 : 1.04),
-        exponent: 0.88,
-        twist: Math.PI,
-        vCoord: 0.0,
-        profileMod: (theta) => {
-          // Open front face so eyes & nose are never occluded!
-          const front = Math.max(0, Math.cos(theta));
-          return 1 - front * (style === 'bob' ? 0.3 : 0.24);
-        },
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * 0.48, cz - rz * 0.03],
-        rx: rx * 1.15,
-        rz: rz * 1.1,
-        exponent: 0.88,
-        twist: Math.PI,
-        vCoord: 0.48,
-        profileMod: (theta) => {
-          const front = Math.max(0, Math.cos(theta));
-          return 1 - front * 0.02;
-        },
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * 0.88, cz - rz * 0.03],
-        rx: rx * 1.08,
-        rz: rz * 1.08,
-        exponent: 0.86,
-        twist: Math.PI,
-        vCoord: 0.82,
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * 1.16, cz - rz * 0.04],
-        rx: rx * 0.48,
-        rz: rz * 0.5,
-        exponent: 0.92,
-        twist: Math.PI,
-        vCoord: 1.0,
-        influences: headInf,
-      },
-    ];
-    builder.addLoft({
-      rings: capRings,
-      radialSegments: Math.max(6, limbRadial + 1),
-      uvRect: ATLAS_REGIONS.hair.uv,
-      capStart: false,
-      capEnd: true,
-      hintNormal: [0, 0, 1],
-      fallbackBoneIndex: headBoneIndex,
-    });
-
-    // Stylized front hair bangs/fringe tuft on forehead (gives crisp PS1 JRPG hero read!)
-    if (style === 'short_crop' || style === 'bob') {
-      builder.addBox(
-        [cx, cy + ry * 0.62, cz + rz * 0.88],
-        [rx * 0.68, ry * 0.16, rz * 0.24],
-        ATLAS_REGIONS.hair.uv,
-        headInf,
-        headBoneIndex,
-      );
-    }
-  }
-
-  if (style === 'spiky') {
-    // Stylized PS1 JRPG hair spikes radiating from crown
-    const spikeCount = def.visual.topologyDetail === 'low' ? 5 : 7;
-    for (let i = 0; i < spikeCount; i++) {
-      const frac = i / Math.max(1, spikeCount - 1);
-      const angle = lerp(-1.1, 1.1, frac) + rng.signed() * 0.08;
-      const pitch = lerp(0.25, 0.95, Math.abs(frac - 0.5) * 1.4);
-      const spikeLen = ry * (0.58 + rng.next() * 0.25);
-      const base: Vec3 = [
-        cx + Math.sin(angle) * rx * 0.72,
-        cy + ry * (0.62 + (1 - Math.abs(frac - 0.5)) * 0.28),
-        cz + Math.cos(angle) * rz * 0.25 - rz * 0.1,
-      ];
-      const tip: Vec3 = [
-        base[0] + Math.sin(angle) * spikeLen * 0.72,
-        base[1] + spikeLen * (0.65 - pitch * 0.3),
-        base[2] - spikeLen * 0.25,
-      ];
-      const r = rx * 0.22;
+  if (style === 'mustache' || style === 'full_beard' || style === 'wizard_beard') {
+    for (const s of [-1, 1]) {
       builder.addLoft({
         rings: [
-          { center: base, rx: r, rz: r * 0.8, vCoord: 0, influences: headInf },
-          { center: tip, rx: r * 0.14, rz: r * 0.14, vCoord: 1, influences: headInf },
+          { center: [cx, cy - ry * 0.34, cz + rz * 0.9], rx: rx * 0.09, rz: ry * 0.08, vCoord: 0, influences: headInf },
+          { center: [cx + s * rx * 0.26, cy - ry * 0.38, cz + rz * 0.86], rx: rx * 0.1, rz: ry * 0.085, vCoord: 0.55, influences: headInf },
+          { center: [cx + s * rx * 0.44, cy - ry * 0.48, cz + rz * 0.7], rx: rx * 0.04, rz: ry * 0.04, vCoord: 1, influences: headInf },
         ],
-        radialSegments: 4,
+        radialSegments: 5,
         uvRect: ATLAS_REGIONS.hair.uv,
         capStart: false,
         capEnd: true,
@@ -392,78 +538,79 @@ function buildHairGeometry(
         fallbackBoneIndex: headBoneIndex,
       });
     }
-  } else if (style === 'mohawk' || style === 'long_mane') {
-    const isMane = style === 'long_mane';
-    const crestRings: LoftRing[] = [
-      {
-        center: [cx, cy + ry * 0.55, cz + rz * 0.56],
-        rx: rx * (isMane ? 0.34 : 0.2),
-        rz: ry * (isMane ? 0.26 : 0.22),
-        exponent: 0.75,
-        vCoord: 0.0,
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * (isMane ? 1.16 : 1.32), cz + rz * 0.08],
-        rx: rx * (isMane ? 0.46 : 0.22),
-        rz: ry * (isMane ? 0.34 : 0.38),
-        exponent: 0.75,
-        vCoord: 0.35,
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * 0.62, cz - rz * 0.94],
-        rx: rx * (isMane ? 0.56 : 0.24),
-        rz: ry * (isMane ? 0.38 : 0.28),
-        exponent: 0.8,
-        vCoord: 0.7,
-        influences: headInf,
-      },
-      {
-        center: [cx, cy - ry * (isMane ? 0.85 : 0.15), cz - rz * (isMane ? 1.05 : 0.92)],
-        rx: rx * (isMane ? 0.62 : 0.14),
-        rz: ry * (isMane ? 0.28 : 0.16),
-        exponent: 0.85,
-        vCoord: 1.0,
-        influences: headInf,
-      },
-    ];
+  }
+
+  if (style === 'goatee') {
     builder.addLoft({
-      rings: crestRings,
+      rings: [
+        { center: [cx, cy - ry * 0.62, cz + rz * 0.72], rx: rx * 0.24, rz: rz * 0.2, exponent: 0.82, vCoord: 0, influences: headInf },
+        { center: [cx, cy - ry * 0.98, cz + rz * 0.62], rx: rx * 0.2, rz: rz * 0.18, exponent: 0.82, vCoord: 0.55, influences: headInf },
+        { center: [cx, cy - ry * 1.24, cz + rz * 0.52], rx: rx * 0.08, rz: rz * 0.08, exponent: 0.9, vCoord: 1, influences: headInf },
+      ],
       radialSegments: 6,
       uvRect: ATLAS_REGIONS.hair.uv,
       capStart: true,
       capEnd: true,
-      hintNormal: [0, 1, 0],
+      hintNormal: [0, 0, 1],
       fallbackBoneIndex: headBoneIndex,
     });
-  } else if (style === 'ponytail') {
-    const tailLen = ry * 1.45;
-    const base: Vec3 = [cx, cy + ry * 0.24, cz - rz * 0.96];
-    const tailRings: LoftRing[] = [
-      { center: base, rx: rx * 0.2, rz: rx * 0.2, vCoord: 0.0, influences: headInf },
+  } else if (style === 'short_beard' || style === 'full_beard' || style === 'wizard_beard' || style === 'braided_beard') {
+    const drop =
+      style === 'wizard_beard'
+        ? ry * 2.45
+        : style === 'braided_beard'
+          ? ry * 1.85
+          : style === 'full_beard'
+            ? ry * 1.38
+            : ry * 1.04;
+    const widthM = style === 'short_beard' ? 0.84 : 0.92;
+    const beardRings: LoftRing[] = [
       {
-        center: [cx, base[1] - tailLen * 0.35, base[2] - rz * 0.38],
-        rx: rx * 0.3,
-        rz: rx * 0.28,
-        vCoord: 0.42,
+        center: [cx, cy - ry * 0.36, cz + rz * 0.26],
+        rx: rx * widthM * jawScale,
+        rz: rz * 0.74,
+        exponent: 0.84,
+        twist: Math.PI,
+        vCoord: 0.0,
+        profileMod: (th) => 0.4 + 0.72 * Math.max(0, Math.cos(th)),
         influences: headInf,
       },
       {
-        center: [cx, base[1] - tailLen, base[2] - rz * 0.45],
-        rx: rx * 0.12,
-        rz: rx * 0.12,
+        center: [cx, cy - ry * 0.86, cz + rz * 0.42],
+        rx: rx * (style === 'short_beard' ? 0.62 : 0.76) * jawScale,
+        rz: rz * 0.62,
+        exponent: 0.82,
+        twist: Math.PI,
+        vCoord: 0.36,
+        profileMod: (th) => 0.48 + 0.62 * Math.max(0, Math.cos(th)),
+        influences: headInf,
+      },
+      {
+        center: [cx, cy - drop * 0.72, cz + rz * 0.5],
+        rx: rx * (style === 'braided_beard' ? 0.32 : 0.52) * jawScale,
+        rz: rz * 0.38,
+        exponent: 0.84,
+        twist: Math.PI,
+        vCoord: 0.72,
+        influences: headInf,
+      },
+      {
+        center: [cx, cy - drop, cz + rz * 0.42],
+        rx: rx * (style === 'wizard_beard' ? 0.14 : 0.22),
+        rz: rz * 0.16,
+        exponent: 0.9,
+        twist: Math.PI,
         vCoord: 1.0,
         influences: headInf,
       },
     ];
     builder.addLoft({
-      rings: tailRings,
-      radialSegments: 6,
+      rings: beardRings,
+      radialSegments: 8,
       uvRect: ATLAS_REGIONS.hair.uv,
-      capStart: true,
+      capStart: false,
       capEnd: true,
-      hintNormal: [0, 0, -1],
+      hintNormal: [0, 0, 1],
       fallbackBoneIndex: headBoneIndex,
     });
   }

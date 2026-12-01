@@ -43,7 +43,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const footH = s.footwear === 'hooves' ? rawLegH * 0.11 : rawLegH * 0.095;
   const pelvisY = rawLegH;
   const torsoHeight = Math.max(rawTorsoH * 0.9, 0.24);
-  const neckHeight = Math.max(rawTorsoH * 0.12, 0.045);
+  const neckHeight = Math.max(rawTorsoH * 0.115 * clamp(p.neckLength ?? 1, 0.65, 1.45), 0.042);
   const torsoTopY = pelvisY + torsoHeight;
   const leanZ = p.postureLean * torsoHeight * 0.38;
 
@@ -52,15 +52,26 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const waistHalfW = clamp(0.122 * (totalHeight / 1.75) * p.waistWidth, 0.075, 0.32);
   const hipHalfW = clamp(0.135 * (totalHeight / 1.75) * p.hipWidth, 0.08, 0.34);
 
-  const headRadiusY = baseHeadH * 0.5;
+  const headRadiusY = baseHeadH * 0.5 * clamp(f.headLength ?? 1, 0.8, 1.25);
   const headRadiusX =
     headRadiusY *
-    (f.headFamily === 'bovine' ? 0.84 : f.headFamily === 'mechanical' ? 0.82 : 0.78) *
-    (0.92 + (f.jawWidth - 1) * 0.12);
+    (f.headFamily === 'bovine'
+      ? 0.85
+      : f.headFamily === 'mechanical'
+        ? 0.82
+        : f.headFamily === 'feline'
+          ? 0.82
+          : f.headFamily === 'orc'
+            ? 0.84
+            : 0.77) *
+    clamp(f.headWidth ?? 1, 0.75, 1.3) *
+    (0.92 + (f.jawWidth - 1) * 0.1);
   const headRadiusZ =
     headRadiusY *
-    (f.headFamily === 'bovine' ? 0.95 + f.snoutLength * 0.22 : 0.84 + f.snoutLength * 0.1);
-  const headCenterY = torsoTopY + neckHeight + headRadiusY * 0.88;
+    (f.headFamily === 'bovine' || f.headFamily === 'reptilian'
+      ? 0.94 + f.snoutLength * 0.18
+      : 0.86 + f.snoutLength * 0.08);
+  const headCenterY = torsoTopY + neckHeight + headRadiusY * 0.82;
 
   const sockets: SocketDefinition[] = [];
   const socketMap: Record<string, SocketDefinition> = {};
@@ -414,7 +425,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
 
     const upperLen = baseArmLen * 0.46 * lenScale;
     const foreLen = baseArmLen * 0.42 * lenScale;
-    const handLen = baseArmLen * 0.14 * lenScale;
+    const handLen = baseArmLen * 0.145 * lenScale * clamp(p.handScale ?? 1, 0.75, 1.4);
 
     const shoulderPos = sock.position;
     // Slight natural relaxed A-pose so elbows and hands read crisply in T/A-pose & animate cleanly
@@ -522,7 +533,10 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     const footTipPos: Vec3 = [
       anklePos[0],
       footH * 0.25,
-      anklePos[2] + (s.footwear === 'hooves' ? 0.095 : 0.145) * (totalHeight / 1.75),
+      anklePos[2] +
+        (s.footwear === 'hooves' ? 0.095 : 0.145) *
+          (totalHeight / 1.75) *
+          clamp(p.footScale ?? 1, 0.75, 1.4),
     ];
 
     bones.push(
@@ -723,13 +737,16 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const helmetSocket = socketMap['head_primary:helmet'];
   if (helmetSocket && s.helmet !== 'none') {
     helmetSocket.occupants.push(`accessory:${s.helmet}`);
-    if (hornNodes.length > 0 && (s.helmet === 'knight_helm' || s.helmet === 'hood')) {
+    if (
+      hornNodes.length > 0 &&
+      (s.helmet === 'knight_helm' || s.helmet === 'open_helm' || s.helmet === 'hood' || s.helmet === 'wizard_hat')
+    ) {
       occupancyDiagnostics.push({
         id: 'occ-head-helmet-horns',
         severity: 'warning',
         socketId: helmetSocket.id,
         code: 'OCCUPANCY_HELMET_HORNS',
-        message: 'Elmo fechado ou capuz conflita com os sockets de chifres na cabeça.',
+        message: 'Elmo fechado ou chapéu conflita com os sockets de chifres na cabeça.',
         resolution: 'Aberturas laterais aplicadas no encaixe do elmo e chifres deslocados para fora.',
       });
     }

@@ -9,7 +9,7 @@ import type {
 import { chainSkinWeights } from '../rigging/skeleton';
 import { ATLAS_REGIONS } from '../textures/atlasLayout';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
-import { clamp, lerp, lerp3 } from './math';
+import { add3, clamp, lerp, lerp3, normalize3, scale3, sub3 } from './math';
 
 export interface DetailSegments {
   torsoRadial: number;
@@ -25,33 +25,33 @@ export function getDetailSegments(detail: TopologyDetailLevel): DetailSegments {
   switch (detail) {
     case 'low':
       return {
-        torsoRadial: 6,
-        limbRadial: 5,
-        headRadial: 8,
-        headStacks: 6,
+        torsoRadial: 8,
+        limbRadial: 6,
+        headRadial: 12,
+        headStacks: 8,
         hornRadial: 5,
         tailRadial: 5,
-        garmentRadial: 6,
+        garmentRadial: 8,
       };
     case 'medium':
       return {
-        torsoRadial: 10,
+        torsoRadial: 12,
         limbRadial: 8,
-        headRadial: 12,
-        headStacks: 7,
-        hornRadial: 6,
+        headRadial: 16,
+        headStacks: 10,
+        hornRadial: 7,
         tailRadial: 6,
-        garmentRadial: 10,
+        garmentRadial: 12,
       };
     case 'high':
       return {
-        torsoRadial: 14,
+        torsoRadial: 16,
         limbRadial: 10,
-        headRadial: 16,
-        headStacks: 9,
+        headRadial: 20,
+        headStacks: 12,
         hornRadial: 8,
         tailRadial: 8,
-        garmentRadial: 14,
+        garmentRadial: 16,
       };
   }
 }
@@ -61,9 +61,9 @@ function boneIdx(skel: CompiledSkeleton, id: string, fallback = 0): number {
 }
 
 /**
- * Generates core anatomical body meshes (torso, all arm chains, all leg chains, horns, tail).
- * Strictly respects ADR-02 (superelliptical ring lofting, oblique joint cuts, ring concentration at joints)
- * and ADR-04 (subgraph-scoped bone weights preventing cross-limb bleeding).
+ * Generates anatomically sculpted low/mid-poly body meshes (torso, arms with sculpted palms & thumbs,
+ * legs with patella/calf shaping and arched feet or cloven hooves, horns, and tail).
+ * Eliminates the "stacked primitives" look via continuous anatomical contour rings (ADR-02 / ADR-04).
  */
 export function buildBodyGeometry(
   builder: ProceduralMeshBuilder,
@@ -92,92 +92,157 @@ export function buildBodyGeometry(
   const waistD = clamp(0.088 * scaleH * (0.75 + p.chestDepth * 0.25), 0.06, 0.24);
   const hipW = clamp(0.135 * scaleH * p.hipWidth, 0.08, 0.34);
   const hipD = clamp(0.098 * scaleH * (0.8 + p.chestDepth * 0.2), 0.065, 0.25);
-  const neckR = clamp(Math.min(chestW * 0.36, morph.metrics.headRadiusX * 0.52), 0.036, 0.13);
+  const neckThick = clamp(p.neckThickness ?? 1.0, 0.7, 1.45);
+  const neckR = clamp(
+    Math.min(chestW * 0.35, morph.metrics.headRadiusX * 0.5) * neckThick,
+    0.034,
+    0.13,
+  );
   const musc = p.musculature;
+  const bust = clamp(p.chestBust ?? 0.15, 0, 1);
 
-  // --- 1. TORSO & NECK (with oblique anatomical cuts & pectoral/back profile) ---
+  // --- 1. CONTINUOUS SCULPTED TORSO & NECK (10 anatomical stations) ---
   builder.beginPart('body_torso', 'Tronco', 'torso_main', 'body');
   const torsoChain = [pelvisBone, spineBone, chestBone, neckBone];
-  const torsoStops = [0.28, 0.62, 0.92];
+  const torsoStops = [0.26, 0.6, 0.9];
 
   const torsoRings: LoftRing[] = [
-    // Pelvis base (crotch / glute floor)
+    // Pelvic floor / perineum base
     {
-      center: [0, pelvisY - torsoH * 0.1, -0.005 * scaleH],
-      rx: hipW * 0.72,
-      rz: hipD * 0.78,
-      exponent: 0.95,
+      center: [0, pelvisY - torsoH * 0.12, -0.008 * scaleH],
+      rx: hipW * 0.62,
+      rz: hipD * 0.68,
+      exponent: 0.94,
       twist: Math.PI,
       vCoord: 0.0,
-      influences: chainSkinWeights(0.0, torsoChain, torsoStops, 0.12),
+      influences: chainSkinWeights(0.0, torsoChain, torsoStops, 0.1),
     },
-    // Hip crest
+    // Glute & hip fullness (sculpted rear curve + lateral hip contour)
     {
-      center: [0, pelvisY + torsoH * 0.05, 0.002 * scaleH],
-      rx: hipW * 1.0,
-      rz: hipD * 1.02,
+      center: [0, pelvisY + torsoH * 0.03, -0.004 * scaleH],
+      rx: hipW * 1.02,
+      rz: hipD * 1.04,
       exponent: 0.92,
       twist: Math.PI,
-      vCoord: 0.16,
-      tiltZ: -0.08,
-      influences: chainSkinWeights(0.12, torsoChain, torsoStops, 0.14),
-    },
-    // Narrowed waist
-    {
-      center: [0, pelvisY + torsoH * 0.34, leanZ * 0.32],
-      rx: waistW * (1.0 - musc * 0.06),
-      rz: waistD * 0.96,
-      exponent: 0.96,
-      twist: Math.PI,
-      vCoord: 0.42,
-      influences: chainSkinWeights(0.4, torsoChain, torsoStops, 0.16),
-    },
-    // Lower ribcage / lats
-    {
-      center: [0, pelvisY + torsoH * 0.62, leanZ * 0.66 + 0.008 * scaleH],
-      rx: lerp(waistW, chestW, 0.68) * (1 + musc * 0.07),
-      rz: lerp(waistD, chestD, 0.72),
-      exponent: 0.88,
-      twist: Math.PI,
-      vCoord: 0.64,
+      vCoord: 0.12,
+      tiltZ: -0.07,
       profileMod: (theta) => {
-        const front = Math.max(0, Math.cos(theta));
-        return 1 + front * (0.06 + musc * 0.1);
+        const back = Math.max(0, -Math.cos(theta));
+        const gluteSplit = Math.pow(Math.sin(theta), 2);
+        return 1 + back * (0.1 + 0.08 * gluteSplit) - (1 - gluteSplit) * back * 0.04;
       },
-      influences: chainSkinWeights(0.68, torsoChain, torsoStops, 0.15),
+      influences: chainSkinWeights(0.1, torsoChain, torsoStops, 0.12),
     },
-    // Upper chest / shoulder girdle (broad oblique anatomical plane)
+    // Iliac crest / lower abdomen
     {
-      center: [0, pelvisY + torsoH * 0.88, leanZ * 0.88 + 0.006 * scaleH],
-      rx: chestW * (1.02 + musc * 0.08),
-      rz: chestD * (0.98 + musc * 0.08),
-      exponent: 0.84,
+      center: [0, pelvisY + torsoH * 0.19, leanZ * 0.16 + 0.004 * scaleH],
+      rx: lerp(hipW, waistW, 0.62),
+      rz: lerp(hipD, waistD, 0.6),
+      exponent: 0.94,
       twist: Math.PI,
-      vCoord: 0.82,
-      tiltZ: 0.12,
+      vCoord: 0.25,
       profileMod: (theta) => {
         const front = Math.max(0, Math.cos(theta));
         const back = Math.max(0, -Math.cos(theta));
-        return 1 + front * (0.04 + musc * 0.09) + back * (0.03 + musc * 0.06);
+        return 1 + front * 0.03 - back * 0.04;
       },
-      influences: chainSkinWeights(0.84, torsoChain, torsoStops, 0.12),
+      influences: chainSkinWeights(0.24, torsoChain, torsoStops, 0.14),
     },
-    // Trapezius / collar slope
+    // Narrowed anatomical waist with lumbar inward dip
     {
-      center: [0, torsoTopY, leanZ],
-      rx: lerp(chestW * 0.48, neckR * 1.15, 0.55),
-      rz: lerp(chestD * 0.48, neckR * 1.1, 0.55),
-      exponent: 0.96,
+      center: [0, pelvisY + torsoH * 0.36, leanZ * 0.36 + 0.006 * scaleH],
+      rx: waistW * (1.0 - musc * 0.05),
+      rz: waistD * 0.94,
+      exponent: 0.94,
       twist: Math.PI,
-      vCoord: 0.92,
+      vCoord: 0.4,
+      profileMod: (theta) => {
+        const backCenter = Math.pow(Math.max(0, -Math.cos(theta)), 3);
+        const abs = Math.pow(Math.max(0, Math.cos(theta)), 2);
+        return 1 - backCenter * 0.08 + abs * musc * 0.06;
+      },
+      influences: chainSkinWeights(0.4, torsoChain, torsoStops, 0.14),
+    },
+    // Lower ribcage / lats expansion
+    {
+      center: [0, pelvisY + torsoH * 0.56, leanZ * 0.58 + 0.009 * scaleH],
+      rx: lerp(waistW, chestW, 0.62) * (1 + musc * 0.08),
+      rz: lerp(waistD, chestD, 0.68),
+      exponent: 0.9,
+      twist: Math.PI,
+      vCoord: 0.56,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        const pecPair = Math.sin(theta * 2) * Math.sin(theta * 2);
+        const lat = Math.pow(Math.abs(Math.sin(theta)), 2);
+        return 1 + front * (0.04 + bust * 0.12 * pecPair + musc * 0.06) + lat * musc * 0.06;
+      },
+      influences: chainSkinWeights(0.58, torsoChain, torsoStops, 0.14),
+    },
+    // Pectoral / Bust apex & scapula fullness
+    {
+      center: [0, pelvisY + torsoH * 0.74, leanZ * 0.76 + 0.01 * scaleH],
+      rx: chestW * (0.96 + musc * 0.07),
+      rz: chestD * (1.0 + bust * 0.14 + musc * 0.08),
+      exponent: 0.86,
+      twist: Math.PI,
+      vCoord: 0.71,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        const back = Math.max(0, -Math.cos(theta));
+        const twinLobe = Math.pow(Math.abs(Math.sin(theta)), 0.85) * front;
+        const sternumDip = Math.pow(front, 6) * (bust * 0.12 + musc * 0.05);
+        const spineDip = Math.pow(back, 5) * 0.06;
+        return 1 + twinLobe * (0.08 + bust * 0.28 + musc * 0.12) - sternumDip + back * 0.05 - spineDip;
+      },
+      influences: chainSkinWeights(0.74, torsoChain, torsoStops, 0.12),
+    },
+    // Clavicle & shoulder girdle (broad upper plane tapering cleanly into deltoids)
+    {
+      center: [0, pelvisY + torsoH * 0.9, leanZ * 0.9 + 0.005 * scaleH],
+      rx: chestW * (1.03 + musc * 0.06),
+      rz: chestD * 0.84,
+      exponent: 0.84,
+      twist: Math.PI,
+      vCoord: 0.82,
+      tiltZ: 0.14,
+      profileMod: (theta) => {
+        const side = Math.pow(Math.abs(Math.sin(theta)), 2);
+        return 1 + side * 0.04;
+      },
+      influences: chainSkinWeights(0.86, torsoChain, torsoStops, 0.1),
+    },
+    // Trapezius slope into neck base
+    {
+      center: [0, torsoTopY + 0.005 * scaleH, leanZ],
+      rx: lerp(chestW * 0.42, neckR * 1.24, 0.65),
+      rz: neckR * 1.18,
+      exponent: 0.94,
+      twist: Math.PI,
+      vCoord: 0.9,
+      tiltZ: 0.08,
       influences: chainSkinWeights(0.92, torsoChain, torsoStops, 0.08),
     },
-    // Neck cylinder top (enters head base seamlessly)
+    // Mid-neck column (sculpted slender cylinder)
     {
-      center: [0, morph.metrics.headCenterY - morph.metrics.headRadiusY * 0.62, leanZ * 1.05],
-      rx: neckR,
+      center: [
+        0,
+        lerp(torsoTopY, morph.metrics.headCenterY - morph.metrics.headRadiusY * 0.56, 0.52),
+        leanZ * 1.03,
+      ],
+      rx: neckR * 0.94,
       rz: neckR * 0.96,
-      exponent: 1.0,
+      exponent: 0.98,
+      twist: Math.PI,
+      vCoord: 0.96,
+      influences: [{ boneIndex: neckBone, weight: 1 }],
+    },
+    // Upper neck root embedded cleanly inside skull base
+    {
+      center: [0, morph.metrics.headCenterY - morph.metrics.headRadiusY * 0.48, leanZ * 1.04],
+      rx: neckR * 1.02,
+      rz: neckR * 1.04,
+      exponent: 0.98,
       twist: Math.PI,
       vCoord: 1.0,
       influences: [{ boneIndex: neckBone, weight: 1 }],
@@ -195,25 +260,25 @@ export function buildBodyGeometry(
   });
   builder.endPart();
 
-  // --- 2. ARMS (dynamic for EVERY arm node: 2, 4, or N arms — zero cross-arm weight bleed) ---
+  // --- 2. ARMS (every arm node dynamically — deltoid blend + bicep/forearm + sculpted palm & thumb) ---
   const armNodes = morph.nodes.filter((n) => n.family === 'arm');
   for (const armNode of armNodes) {
     buildArmLimb(builder, armNode, def, morph, skel, seg.limbRadial, scaleH);
   }
 
-  // --- 3. LEGS (plantigrade or digitigrade, hooves or feet) ---
+  // --- 3. LEGS (sculpted quad, patella, calf, ankle, arched contoured foot or cloven hoof) ---
   const legNodes = morph.nodes.filter((n) => n.family === 'leg');
   for (const legNode of legNodes) {
     buildLegLimb(builder, legNode, def, morph, skel, seg.limbRadial, scaleH);
   }
 
-  // --- 4. HORNS (optional cranial nodes) ---
+  // --- 4. HORNS ---
   const hornNodes = morph.nodes.filter((n) => n.family === 'horn');
   for (const hornNode of hornNodes) {
     buildHornNode(builder, hornNode, def, morph, skel, seg.hornRadial);
   }
 
-  // --- 5. TAIL (optional pelvic node) ---
+  // --- 5. TAIL ---
   const tailNodes = morph.nodes.filter((n) => n.family === 'tail');
   for (const tailNode of tailNodes) {
     buildTailNode(builder, tailNode, morph, skel, seg.tailRadial, scaleH);
@@ -234,86 +299,126 @@ function buildArmLimb(
   const handBone = skel.bones[boneIdx(skel, `${node.id}/hand`)];
   if (!upperBone || !foreBone || !handBone) return;
 
+  const sign = node.side === 'left' ? 1 : -1;
   const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.armThickness;
+  const handScale = clamp(def.proportions.handScale ?? 1.0, 0.75, 1.4);
   const musc = def.proportions.musculature;
-  const baseR = clamp(0.044 * scaleH * thick, 0.024, 0.11);
+  const baseR = clamp(0.044 * scaleH * thick, 0.024, 0.115);
 
-  // Subgraph-scoped bone chain ONLY for this arm node (ADR-04)
+  // Subgraph-scoped bone chain ONLY for this arm node (ADR-04: zero cross-arm weight bleed!)
   const chain = [upperBone.index, foreBone.index, handBone.index];
-  const stops = [0.48, 0.86];
+  const stops = [0.48, 0.85];
 
   const p0 = upperBone.head;
   const pElbow = upperBone.tail;
   const pWrist = foreBone.tail;
   const pTip = handBone.tail;
 
+  // Root shoulder cap deeply inside the torso clavicle for seamless blend
+  const shoulderInward: Vec3 = [p0[0] - sign * baseR * 0.55, p0[1] + baseR * 0.12, p0[2]];
+  const deltoidPeak = lerp3(p0, pElbow, 0.14);
+
   const rings: LoftRing[] = [
-    // Shoulder deltoid cap (slightly inside torso for clean continuous blend)
+    // Inner shoulder root inside chest
     {
-      center: lerp3(p0, pElbow, -0.05),
-      rx: baseR * (1.16 + musc * 0.22),
-      rz: baseR * (1.12 + musc * 0.18),
-      exponent: 0.95,
+      center: shoulderInward,
+      rx: baseR * (1.12 + musc * 0.16),
+      rz: baseR * (1.16 + musc * 0.16),
+      exponent: 0.94,
       vCoord: 0.0,
       influences: [{ boneIndex: upperBone.index, weight: 1 }],
     },
-    // Bicep fullness
+    // Rounded deltoid cap
     {
-      center: lerp3(p0, pElbow, 0.42),
-      rx: baseR * (1.02 + musc * 0.24),
-      rz: baseR * (1.0 + musc * 0.18),
-      exponent: 0.96,
-      vCoord: 0.24,
-      influences: chainSkinWeights(0.24, chain, stops, 0.1),
+      center: deltoidPeak,
+      rx: baseR * (1.18 + musc * 0.24),
+      rz: baseR * (1.14 + musc * 0.2),
+      exponent: 0.94,
+      vCoord: 0.11,
+      profileMod: (theta) => 1 + Math.max(0, Math.sin(theta) * sign) * (0.08 + musc * 0.1),
+      influences: [{ boneIndex: upperBone.index, weight: 1 }],
     },
-    // Elbow crease (concentrated joint loop per docs/04-geometry.md)
+    // Bicep / tricep belly
+    {
+      center: lerp3(p0, pElbow, 0.48),
+      rx: baseR * (0.98 + musc * 0.22),
+      rz: baseR * (1.02 + musc * 0.22),
+      exponent: 0.94,
+      vCoord: 0.28,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        const back = Math.max(0, -Math.cos(theta));
+        return 1 + front * musc * 0.12 + back * musc * 0.08;
+      },
+      influences: chainSkinWeights(0.28, chain, stops, 0.1),
+    },
+    // Sculpted elbow joint (olecranon subtle back point)
     {
       center: pElbow,
-      rx: baseR * 0.84,
-      rz: baseR * 0.82,
-      exponent: 0.98,
+      rx: baseR * 0.8,
+      rz: baseR * 0.84,
+      exponent: 0.94,
       vCoord: 0.48,
+      profileMod: (theta) => 1 + Math.max(0, -Math.cos(theta)) * 0.08,
       influences: [
         { boneIndex: upperBone.index, weight: 0.5 },
         { boneIndex: foreBone.index, weight: 0.5 },
       ],
     },
-    // Forearm brachioradialis bulge
+    // Forearm brachioradialis fullness
     {
-      center: lerp3(pElbow, pWrist, 0.32),
-      rx: baseR * (0.88 + musc * 0.16),
-      rz: baseR * (0.84 + musc * 0.12),
+      center: lerp3(pElbow, pWrist, 0.3),
+      rx: baseR * (0.86 + musc * 0.18),
+      rz: baseR * (0.84 + musc * 0.14),
       exponent: 0.94,
-      vCoord: 0.64,
-      influences: chainSkinWeights(0.64, chain, stops, 0.1),
+      vCoord: 0.62,
+      influences: chainSkinWeights(0.62, chain, stops, 0.1),
     },
-    // Narrowed wrist
+    // Lower forearm taper
+    {
+      center: lerp3(pElbow, pWrist, 0.72),
+      rx: baseR * 0.68,
+      rz: baseR * 0.62,
+      exponent: 0.92,
+      vCoord: 0.78,
+      influences: chainSkinWeights(0.78, chain, stops, 0.08),
+    },
+    // Sculpted oval wrist
     {
       center: pWrist,
-      rx: baseR * 0.62,
-      rz: baseR * 0.54,
-      exponent: 0.92,
-      vCoord: 0.84,
+      rx: baseR * 0.56,
+      rz: baseR * 0.48,
+      exponent: 0.9,
+      vCoord: 0.85,
       influences: [
         { boneIndex: foreBone.index, weight: 0.35 },
         { boneIndex: handBone.index, weight: 0.65 },
       ],
     },
-    // Palm / mitten hand
+    // Palm heel / metacarpal widening
     {
-      center: lerp3(pWrist, pTip, 0.55),
-      rx: baseR * 0.78,
-      rz: baseR * 0.48,
-      exponent: 0.78,
-      vCoord: 0.93,
+      center: lerp3(pWrist, pTip, 0.36),
+      rx: baseR * 0.68 * handScale,
+      rz: baseR * 0.46 * handScale,
+      exponent: 0.82,
+      vCoord: 0.9,
       influences: [{ boneIndex: handBone.index, weight: 1 }],
     },
-    // Fingertip edge
+    // Knuckle ridge (slightly curved cupped fingers)
+    {
+      center: lerp3(pWrist, pTip, 0.66),
+      rx: baseR * 0.76 * handScale,
+      rz: baseR * 0.38 * handScale,
+      exponent: 0.76,
+      vCoord: 0.95,
+      influences: [{ boneIndex: handBone.index, weight: 1 }],
+    },
+    // Tapered fingertips
     {
       center: pTip,
-      rx: baseR * 0.56,
-      rz: baseR * 0.3,
-      exponent: 0.8,
+      rx: baseR * 0.48 * handScale,
+      rz: baseR * 0.22 * handScale,
+      exponent: 0.84,
       vCoord: 1.0,
       influences: [{ boneIndex: handBone.index, weight: 1 }],
     },
@@ -329,6 +434,56 @@ function buildArmLimb(
     hintNormal: [0, 0, 1],
     fallbackBoneIndex: upperBone.index,
   });
+
+  // Opposable sculpted thumb lofted cleanly from palm base (instantly breaks the "tube arm" look!)
+  const handDir = normalize3(sub3(pTip, pWrist), [0, -1, 0]);
+  const handLen = Math.hypot(pTip[0] - pWrist[0], pTip[1] - pWrist[1], pTip[2] - pWrist[2]);
+  const thumbBase = add3(
+    lerp3(pWrist, pTip, 0.24),
+    [-sign * baseR * 0.28 * handScale, 0, baseR * 0.36 * handScale],
+  );
+  const thumbMid = add3(
+    thumbBase,
+    add3(scale3(handDir, handLen * 0.28), [-sign * baseR * 0.24 * handScale, 0, baseR * 0.42 * handScale]),
+  );
+  const thumbTip = add3(
+    thumbMid,
+    add3(scale3(handDir, handLen * 0.26), [-sign * baseR * 0.1 * handScale, 0, baseR * 0.24 * handScale]),
+  );
+  const thumbR = baseR * 0.26 * handScale;
+
+  builder.addLoft({
+    rings: [
+      {
+        center: thumbBase,
+        rx: thumbR * 1.15,
+        rz: thumbR * 1.1,
+        vCoord: 0.88,
+        influences: [{ boneIndex: handBone.index, weight: 1 }],
+      },
+      {
+        center: thumbMid,
+        rx: thumbR * 0.92,
+        rz: thumbR * 0.88,
+        vCoord: 0.94,
+        influences: [{ boneIndex: handBone.index, weight: 1 }],
+      },
+      {
+        center: thumbTip,
+        rx: thumbR * 0.54,
+        rz: thumbR * 0.5,
+        vCoord: 1.0,
+        influences: [{ boneIndex: handBone.index, weight: 1 }],
+      },
+    ],
+    radialSegments: Math.max(4, Math.floor(radialSegments * 0.65)),
+    uvRect: ATLAS_REGIONS.skin.uv,
+    capStart: false,
+    capEnd: true,
+    hintNormal: [0, 0, 1],
+    fallbackBoneIndex: handBone.index,
+  });
+
   builder.endPart();
 }
 
@@ -347,6 +502,7 @@ function buildLegLimb(
   if (!thighBone || !shinBone || !footBone) return;
 
   const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.legThickness;
+  const footScale = clamp(def.proportions.footScale ?? 1.0, 0.75, 1.4);
   const musc = def.proportions.musculature;
   const baseR = clamp(0.068 * scaleH * thick, 0.036, 0.15);
   const isHoof = def.style.footwear === 'hooves';
@@ -360,51 +516,78 @@ function buildLegLimb(
   const pToe = footBone.tail;
 
   const rings: LoftRing[] = [
-    // Upper thigh rooted in hip socket
+    // Upper thigh embedded deeply in hip socket
     {
-      center: [pHip[0], pHip[1] + 0.015 * scaleH, pHip[2]],
-      rx: baseR * (1.08 + musc * 0.18),
-      rz: baseR * (1.12 + musc * 0.16),
+      center: [pHip[0], pHip[1] + 0.032 * scaleH, pHip[2]],
+      rx: baseR * (1.12 + musc * 0.18),
+      rz: baseR * (1.16 + musc * 0.16),
       exponent: 0.94,
       vCoord: 0.0,
       influences: [{ boneIndex: thighBone.index, weight: 1 }],
     },
-    // Mid-thigh quad volume
+    // Mid-thigh quadriceps sweep + hamstring back curve
     {
-      center: lerp3(pHip, pKnee, 0.48),
-      rx: baseR * (0.94 + musc * 0.16),
-      rz: baseR * (0.98 + musc * 0.15),
+      center: lerp3(pHip, pKnee, 0.42),
+      rx: baseR * (0.96 + musc * 0.18),
+      rz: baseR * (1.02 + musc * 0.16),
       exponent: 0.94,
-      vCoord: 0.25,
-      influences: chainSkinWeights(0.25, chain, stops, 0.1),
+      vCoord: 0.24,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        return 1 + front * (0.05 + musc * 0.08);
+      },
+      influences: chainSkinWeights(0.24, chain, stops, 0.1),
     },
-    // Knee joint loop
+    // Distal thigh narrowing above knee
+    {
+      center: lerp3(pHip, pKnee, 0.82),
+      rx: baseR * 0.8,
+      rz: baseR * 0.82,
+      exponent: 0.93,
+      vCoord: 0.39,
+      influences: chainSkinWeights(0.39, chain, stops, 0.08),
+    },
+    // Sculpted knee joint (subtle patella front ridge)
     {
       center: pKnee,
       rx: baseR * 0.74,
       rz: baseR * 0.78,
-      exponent: 0.92,
-      vCoord: 0.46,
+      exponent: 0.9,
+      vCoord: 0.47,
+      profileMod: (theta) => 1 + Math.pow(Math.max(0, Math.cos(theta)), 3) * 0.09,
       influences: [
         { boneIndex: thighBone.index, weight: 0.5 },
         { boneIndex: shinBone.index, weight: 0.5 },
       ],
     },
-    // Calf muscle taper
+    // Gastrocnemius calf muscle bulge (fuller in back!)
     {
-      center: lerp3(pKnee, pAnkle, 0.34),
-      rx: baseR * (0.76 + musc * 0.15),
-      rz: baseR * (0.82 + musc * 0.14),
-      exponent: 0.95,
-      vCoord: 0.64,
-      influences: chainSkinWeights(0.64, chain, stops, 0.1),
+      center: lerp3(pKnee, pAnkle, 0.32),
+      rx: baseR * (0.76 + musc * 0.16),
+      rz: baseR * (0.84 + musc * 0.18),
+      exponent: 0.94,
+      vCoord: 0.63,
+      profileMod: (theta) => {
+        const back = Math.max(0, -Math.cos(theta));
+        return 1 + back * (0.1 + musc * 0.12);
+      },
+      influences: chainSkinWeights(0.63, chain, stops, 0.1),
     },
-    // Narrow ankle
+    // Lower Achilles taper
+    {
+      center: lerp3(pKnee, pAnkle, 0.74),
+      rx: baseR * 0.58,
+      rz: baseR * 0.62,
+      exponent: 0.94,
+      vCoord: 0.79,
+      influences: chainSkinWeights(0.79, chain, stops, 0.08),
+    },
+    // Sculpted ankle
     {
       center: pAnkle,
       rx: baseR * (isHoof ? 0.56 : 0.52),
-      rz: baseR * (isHoof ? 0.58 : 0.54),
-      exponent: 0.94,
+      rz: baseR * (isHoof ? 0.58 : 0.56),
+      exponent: 0.92,
       vCoord: 0.86,
       influences: [
         { boneIndex: shinBone.index, weight: 0.4 },
@@ -424,44 +607,49 @@ function buildLegLimb(
     fallbackBoneIndex: thighBone.index,
   });
 
-  // Sculpted foot or bovine hoof resting strictly at y >= 0
-  const footH = Math.max(pAnkle[1] * 0.92, 0.055 * scaleH);
-  const footW = baseR * (isHoof ? 0.72 : 0.68);
+  // Sculpted foot / shoe / hoof resting strictly on y = 0
+  const footH = Math.max(pAnkle[1] * 0.94, 0.056 * scaleH);
+  const footW = baseR * (isHoof ? 0.74 : 0.68) * footScale;
+  const footwear = def.style.footwear;
   const footUv =
-    def.style.footwear === 'none'
+    footwear === 'none'
       ? ATLAS_REGIONS.skin.uv
-      : isHoof
-        ? ATLAS_REGIONS.accent.uv
-        : ATLAS_REGIONS.accent.uv;
+      : footwear === 'armored_boots'
+        ? ATLAS_REGIONS.metal.uv
+        : footwear === 'sneakers'
+          ? ATLAS_REGIONS.primaryCloth.uv
+          : ATLAS_REGIONS.accent.uv;
 
   if (isHoof) {
-    // Hoof block tapering slightly downward to y = 0
+    // Cloven bovine hoof with subtle front cleft
     const hoofRings: LoftRing[] = [
       {
         center: [pAnkle[0], pAnkle[1], pAnkle[2]],
-        rx: footW * 0.82,
-        rz: footW * 0.88,
-        exponent: 0.82,
+        rx: footW * 0.84,
+        rz: footW * 0.9,
+        exponent: 0.84,
         twist: Math.PI,
         vCoord: 0.0,
         influences: [{ boneIndex: footBone.index, weight: 1 }],
       },
       {
         center: [pAnkle[0], pAnkle[1] * 0.45, pAnkle[2] + 0.02 * scaleH],
-        rx: footW * 0.98,
-        rz: footW * 1.12,
+        rx: footW * 1.0,
+        rz: footW * 1.14,
         exponent: 0.74,
         twist: Math.PI,
-        vCoord: 0.6,
+        vCoord: 0.55,
+        profileMod: (theta) => 1 - Math.pow(Math.max(0, Math.cos(theta)), 8) * 0.14,
         influences: [{ boneIndex: footBone.index, weight: 1 }],
       },
       {
-        center: [pAnkle[0], 0.002, pAnkle[2] + 0.032 * scaleH],
-        rx: footW * 1.05,
-        rz: footW * 1.24,
-        exponent: 0.68,
+        center: [pAnkle[0], 0.002, pAnkle[2] + 0.034 * scaleH],
+        rx: footW * 1.08,
+        rz: footW * 1.26,
+        exponent: 0.66,
         twist: Math.PI,
         vCoord: 1.0,
+        profileMod: (theta) => 1 - Math.pow(Math.max(0, Math.cos(theta)), 8) * 0.22,
         influences: [{ boneIndex: footBone.index, weight: 1 }],
       },
     ];
@@ -475,31 +663,64 @@ function buildLegLimb(
       fallbackBoneIndex: footBone.index,
     });
   } else {
-    // Plantigrade foot/boot block extending forward from heel to toe at y = 0
-    const heelZ = pAnkle[2] - footW * 0.62;
-    const toeZ = Math.max(pToe[2], pAnkle[2] + footW * 1.85);
+    // Sculpted 5-station arched foot/boot/sneaker resting flat on y = 0
+    const heelZ = pAnkle[2] - footW * 0.64;
+    const toeZ = Math.max(pToe[2], pAnkle[2] + footW * 1.92);
+    const chunky = footwear === 'boots' || footwear === 'tall_boots' || footwear === 'armored_boots' || footwear === 'sneakers';
+    const soleBoost = chunky ? 1.08 : 0.94;
+    const flatBottomMod = (theta: number) => {
+      // Flatten underside slightly so sole sits solidly on the floor
+      const down = Math.max(0, -Math.cos(theta));
+      return 1 - down * 0.08;
+    };
+
     const footRings: LoftRing[] = [
+      // Rounded heel back
       {
         center: [pAnkle[0], footH * 0.44, heelZ],
-        rx: footW * 0.78,
+        rx: footW * 0.76 * soleBoost,
         rz: footH * 0.44,
-        exponent: 0.8,
+        exponent: 0.84,
         vCoord: 0.0,
+        profileMod: flatBottomMod,
         influences: [{ boneIndex: footBone.index, weight: 1 }],
       },
+      // Ankle instep crest
       {
-        center: [pAnkle[0], footH * 0.5, pAnkle[2] + (toeZ - pAnkle[2]) * 0.25],
-        rx: footW * 0.92,
-        rz: footH * 0.5,
+        center: [pAnkle[0], footH * 0.56, pAnkle[2] + (toeZ - pAnkle[2]) * 0.14],
+        rx: footW * 0.86 * soleBoost,
+        rz: footH * 0.54,
+        exponent: 0.8,
+        vCoord: 0.26,
+        profileMod: flatBottomMod,
+        influences: [{ boneIndex: footBone.index, weight: 1 }],
+      },
+      // Midfoot arch taper
+      {
+        center: [pAnkle[0], footH * 0.46, pAnkle[2] + (toeZ - pAnkle[2]) * 0.48],
+        rx: footW * 0.94 * soleBoost,
+        rz: footH * 0.44,
         exponent: 0.78,
-        vCoord: 0.45,
+        vCoord: 0.58,
+        profileMod: flatBottomMod,
         influences: [{ boneIndex: footBone.index, weight: 1 }],
       },
+      // Forefoot ball widening
       {
-        center: [pAnkle[0], footH * 0.34, toeZ],
-        rx: footW * 0.82,
-        rz: footH * 0.34,
-        exponent: 0.75,
+        center: [pAnkle[0], footH * 0.36, pAnkle[2] + (toeZ - pAnkle[2]) * 0.8],
+        rx: footW * 0.96 * soleBoost,
+        rz: footH * 0.35,
+        exponent: 0.76,
+        vCoord: 0.84,
+        profileMod: flatBottomMod,
+        influences: [{ boneIndex: footBone.index, weight: 1 }],
+      },
+      // Contoured rounded toe box
+      {
+        center: [pAnkle[0], footH * 0.26, toeZ],
+        rx: footW * 0.66 * soleBoost,
+        rz: footH * 0.24,
+        exponent: 0.82,
         vCoord: 1.0,
         influences: [{ boneIndex: footBone.index, weight: 1 }],
       },
@@ -533,7 +754,12 @@ function buildHornNode(
   const thick = node.parameters.thicknessScale ?? 1.0;
   const r0 = morph.metrics.headRadiusX * 0.26 * thick;
   const helmetPush =
-    def.style.helmet === 'knight_helm' || def.style.helmet === 'hood' ? 0.025 : 0;
+    def.style.helmet === 'knight_helm' ||
+    def.style.helmet === 'open_helm' ||
+    def.style.helmet === 'hood' ||
+    def.style.helmet === 'wizard_hat'
+      ? 0.025
+      : 0;
   const sign = node.side === 'left' ? 1 : -1;
 
   const p0: Vec3 = [baseBone.head[0] + sign * helmetPush, baseBone.head[1], baseBone.head[2]];
@@ -544,45 +770,45 @@ function buildHornNode(
     {
       center: p0,
       rx: r0,
-      rz: r0 * 1.05,
-      exponent: 0.92,
+      rz: r0 * 1.08,
+      exponent: 0.9,
       vCoord: 0.0,
       influences: [{ boneIndex: baseBone.index, weight: 1 }],
     },
     {
-      center: lerp3(p0, p1, 0.55),
-      rx: r0 * 0.8,
-      rz: r0 * 0.84,
-      exponent: 0.94,
-      vCoord: 0.32,
+      center: lerp3(p0, p1, 0.5),
+      rx: r0 * 0.82,
+      rz: r0 * 0.86,
+      exponent: 0.92,
+      vCoord: 0.28,
       influences: [
-        { boneIndex: baseBone.index, weight: 0.75 },
-        { boneIndex: tipBone.index, weight: 0.25 },
+        { boneIndex: baseBone.index, weight: 0.78 },
+        { boneIndex: tipBone.index, weight: 0.22 },
       ],
     },
     {
       center: p1,
-      rx: r0 * 0.58,
-      rz: r0 * 0.6,
-      exponent: 0.96,
-      vCoord: 0.62,
+      rx: r0 * 0.6,
+      rz: r0 * 0.62,
+      exponent: 0.95,
+      vCoord: 0.56,
       influences: [
-        { boneIndex: baseBone.index, weight: 0.3 },
-        { boneIndex: tipBone.index, weight: 0.7 },
+        { boneIndex: baseBone.index, weight: 0.35 },
+        { boneIndex: tipBone.index, weight: 0.65 },
       ],
     },
     {
-      center: lerp3(p1, p2, 0.62),
-      rx: r0 * 0.32,
-      rz: r0 * 0.32,
-      exponent: 1.0,
-      vCoord: 0.86,
+      center: lerp3(p1, p2, 0.58),
+      rx: r0 * 0.34,
+      rz: r0 * 0.34,
+      exponent: 0.98,
+      vCoord: 0.84,
       influences: [{ boneIndex: tipBone.index, weight: 1 }],
     },
     {
       center: p2,
-      rx: r0 * 0.08,
-      rz: r0 * 0.08,
+      rx: r0 * 0.07,
+      rz: r0 * 0.07,
       exponent: 1.0,
       vCoord: 1.0,
       influences: [{ boneIndex: tipBone.index, weight: 1 }],
@@ -623,35 +849,42 @@ function buildTailNode(
   const rings: LoftRing[] = [
     {
       center: p0,
-      rx: r0,
-      rz: r0,
+      rx: r0 * 1.1,
+      rz: r0 * 1.1,
       vCoord: 0.0,
       influences: [{ boneIndex: baseBone.index, weight: 1 }],
     },
     {
       center: lerp3(p0, p1, 0.55),
-      rx: r0 * 0.78,
-      rz: r0 * 0.78,
-      vCoord: 0.35,
+      rx: r0 * 0.8,
+      rz: r0 * 0.8,
+      vCoord: 0.32,
       influences: [
-        { boneIndex: baseBone.index, weight: 0.7 },
-        { boneIndex: tipBone.index, weight: 0.3 },
+        { boneIndex: baseBone.index, weight: 0.72 },
+        { boneIndex: tipBone.index, weight: 0.28 },
       ],
     },
     {
       center: p1,
-      rx: r0 * 0.58,
-      rz: r0 * 0.58,
-      vCoord: 0.65,
+      rx: r0 * 0.6,
+      rz: r0 * 0.6,
+      vCoord: 0.62,
       influences: [
-        { boneIndex: baseBone.index, weight: 0.25 },
-        { boneIndex: tipBone.index, weight: 0.75 },
+        { boneIndex: baseBone.index, weight: 0.28 },
+        { boneIndex: tipBone.index, weight: 0.72 },
       ],
     },
     {
+      center: lerp3(p1, p2, 0.7),
+      rx: r0 * 0.42,
+      rz: r0 * 0.42,
+      vCoord: 0.85,
+      influences: [{ boneIndex: tipBone.index, weight: 1 }],
+    },
+    {
       center: p2,
-      rx: r0 * 0.24,
-      rz: r0 * 0.24,
+      rx: r0 * 0.2,
+      rz: r0 * 0.2,
       vCoord: 1.0,
       influences: [{ boneIndex: tipBone.index, weight: 1 }],
     },

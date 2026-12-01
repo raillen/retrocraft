@@ -1,0 +1,907 @@
+import { createSeededStream } from '../domain/prng';
+import type {
+  BangsStyle,
+  CharacterDefinition,
+  HairStyle,
+  ResolvedMorphology,
+  Vec3,
+} from '../domain/types';
+import { ATLAS_REGIONS } from '../textures/atlasLayout';
+import type { LoftRing, ProceduralMeshBuilder } from './loft';
+import { clamp, lerp } from './math';
+
+/**
+ * Generates 23 distinct procedural sculpted scalp-anchored hairstyles + 7 curved bangs styles.
+ * Respects head dimensions, hairLength, hairVolume, and headwear suppression rules (docs/05-face-hair.md).
+ */
+export function buildHairGeometry(
+  builder: ProceduralMeshBuilder,
+  def: CharacterDefinition,
+  _morph: ResolvedMorphology,
+  headBoneIndex: number,
+  headCenter: Vec3,
+  headR: Vec3,
+  headRadial: number,
+): void {
+  const f = def.facial;
+  const style = f.hairStyle;
+  const helmet = def.style.helmet;
+  const fullSuppress = helmet === 'knight_helm' || helmet === 'hood';
+  if (style === 'none' || fullSuppress) return;
+
+  const [cx, cy, cz] = headCenter;
+  const [rx, ry, rz] = headR;
+  const len = clamp(f.hairLength ?? 1.0, 0.6, 1.5);
+  const vol = clamp(f.hairVolume ?? 1.0, 0.7, 1.45);
+  const hatCompact = helmet === 'beanie' || helmet === 'cap' || helmet === 'wizard_hat' || helmet === 'open_helm';
+  const vScale = hatCompact ? Math.min(vol, 0.92) : vol;
+
+  const headInf = [{ boneIndex: headBoneIndex, weight: 1 }];
+  const rng = createSeededStream(def.seed, 'hair', 'head_primary', style);
+  const seg = Math.max(8, headRadial);
+  const strandSeg = def.visual.topologyDetail === 'low' ? 4 : 5;
+
+  builder.beginPart(`hair_${style}`, 'Cabelo', 'head_primary', 'hair');
+
+  // Helper: add a curved tapered hair lock lofted through 4 control points
+  const addCurvedLock = (pts: Vec3[], rBase: number, rMid: number, rTip: number, flatZ = 0.62) => {
+    const rings: LoftRing[] = pts.map((pt, i) => {
+      const t = i / Math.max(1, pts.length - 1);
+      const r = t < 0.45 ? lerp(rBase, rMid, t / 0.45) : lerp(rMid, rTip, (t - 0.45) / 0.55);
+      return {
+        center: pt,
+        rx: r,
+        rz: r * flatZ,
+        exponent: 0.85,
+        vCoord: t,
+        influences: headInf,
+      };
+    });
+    builder.addLoft({
+      rings,
+      radialSegments: strandSeg,
+      uvRect: ATLAS_REGIONS.hair.uv,
+      capStart: false,
+      capEnd: true,
+      hintNormal: [0, 0, 1],
+      fallbackBoneIndex: headBoneIndex,
+    });
+  };
+
+  // Helper: base contoured scalp shell opening cleanly around the face
+  const addScalpShell = (opts: {
+    backDrop: number;
+    sideFlare: number;
+    crownLift: number;
+    tightness?: number;
+    wavyAmp?: number;
+    frontOpen?: number;
+  }) => {
+    const tight = (opts.tightness ?? 1.08) * (0.94 + vScale * 0.08);
+    const frontOpen = opts.frontOpen ?? 0.22;
+    const wave = opts.wavyAmp ?? 0;
+    const backDrop = opts.backDrop;
+
+    const capRings: LoftRing[] = [
+      {
+        center: [cx, cy + backDrop, cz - rz * 0.14],
+        rx: rx * tight * opts.sideFlare,
+        rz: rz * tight * 0.98,
+        exponent: 0.9,
+        twist: Math.PI,
+        vCoord: 0.0,
+        profileMod: (theta) => {
+          const front = Math.max(0, Math.cos(theta));
+          const w = wave ? Math.sin(theta * 5) * wave : 0;
+          return 1 - front * frontOpen + w;
+        },
+        influences: headInf,
+      },
+      {
+        center: [cx, cy + lerp(backDrop, ry * 0.48, 0.55), cz - rz * 0.08],
+        rx: rx * tight * (1 + (opts.sideFlare - 1) * 0.55),
+        rz: rz * tight * 1.03,
+        exponent: 0.9,
+        twist: Math.PI,
+        vCoord: 0.34,
+        profileMod: (theta) => {
+          const front = Math.max(0, Math.cos(theta));
+          const w = wave ? Math.sin(theta * 5 + 0.8) * wave * 0.7 : 0;
+          return 1 - front * (frontOpen * 0.52) + w;
+        },
+        influences: headInf,
+      },
+      {
+        center: [cx, cy + ry * 0.54, cz - rz * 0.03],
+        rx: rx * tight * 1.04,
+        rz: rz * tight * 1.04,
+        exponent: 0.88,
+        twist: Math.PI,
+        vCoord: 0.64,
+        profileMod: (theta) => 1 - Math.max(0, Math.cos(theta)) * 0.03,
+        influences: headInf,
+      },
+      {
+        center: [cx, cy + ry * (0.88 + opts.crownLift * 0.45), cz - rz * 0.04],
+        rx: rx * tight * 0.95,
+        rz: rz * tight * 0.96,
+        exponent: 0.88,
+        twist: Math.PI,
+        vCoord: 0.86,
+        influences: headInf,
+      },
+      {
+        center: [cx, cy + ry * (1.06 + opts.crownLift), cz - rz * 0.05],
+        rx: rx * 0.42 * vScale,
+        rz: rz * 0.44 * vScale,
+        exponent: 0.94,
+        twist: Math.PI,
+        vCoord: 1.0,
+        influences: headInf,
+      },
+    ];
+
+    builder.addLoft({
+      rings: capRings,
+      radialSegments: seg,
+      uvRect: ATLAS_REGIONS.hair.uv,
+      capStart: false,
+      capEnd: true,
+      hintNormal: [0, 0, 1],
+      fallbackBoneIndex: headBoneIndex,
+    });
+  };
+
+  // --- 1. MAIN HAIRSTYLE GEOMETRY (23 DISTINCT MODELS) ---
+  switch (style) {
+    case 'buzz_cut': {
+      addScalpShell({ backDrop: ry * 0.24, sideFlare: 1.0, crownLift: 0.02, tightness: 1.04, frontOpen: 0.14 });
+      break;
+    }
+
+    case 'short_crop': {
+      addScalpShell({ backDrop: ry * 0.08, sideFlare: 1.04, crownLift: 0.08 * vScale, tightness: 1.09, frontOpen: 0.2 });
+      // Tapered temple sideburn locks
+      for (const s of [-1, 1]) {
+        addCurvedLock(
+          [
+            [cx + s * rx * 0.92, cy + ry * 0.42, cz + rz * 0.22],
+            [cx + s * rx * 1.04, cy + ry * 0.12, cz + rz * 0.3],
+            [cx + s * rx * 0.96, cy - ry * 0.22 * len, cz + rz * 0.22],
+          ],
+          rx * 0.18 * vScale,
+          rx * 0.15 * vScale,
+          rx * 0.04,
+          0.55,
+        );
+      }
+      break;
+    }
+
+    case 'messy_shag': {
+      addScalpShell({ backDrop: -ry * 0.22 * len, sideFlare: 1.12, crownLift: 0.12 * vScale, wavyAmp: 0.05 });
+      const tuftCount = 8;
+      for (let i = 0; i < tuftCount; i++) {
+        const ang = lerp(-2.5, 2.5, i / (tuftCount - 1)) + rng.signed() * 0.15;
+        const kick = (0.32 + rng.next() * 0.28) * len;
+        const bPos: Vec3 = [
+          cx + Math.sin(ang) * rx * 0.92,
+          cy + ry * (0.28 + rng.next() * 0.36),
+          cz - Math.cos(ang) * rz * 0.88,
+        ];
+        const mPos: Vec3 = [
+          bPos[0] + Math.sin(ang) * rx * 0.26 * vScale,
+          bPos[1] - ry * kick * 0.55,
+          bPos[2] - Math.cos(ang) * rz * 0.24 * vScale,
+        ];
+        const tPos: Vec3 = [
+          mPos[0] + Math.sin(ang) * rx * 0.34 * vScale,
+          mPos[1] - ry * kick * 0.65,
+          mPos[2] - Math.cos(ang) * rz * 0.16,
+        ];
+        addCurvedLock([bPos, mPos, tPos], rx * 0.22 * vScale, rx * 0.17 * vScale, rx * 0.035);
+      }
+      break;
+    }
+
+    case 'spiky_jrpg': {
+      addScalpShell({ backDrop: -ry * 0.06, sideFlare: 1.08, crownLift: 0.1 * vScale });
+      const count = def.visual.topologyDetail === 'low' ? 7 : 10;
+      for (let i = 0; i < count; i++) {
+        const row = i < Math.ceil(count * 0.55) ? 0 : 1;
+        const frac =
+          row === 0
+            ? i / Math.max(1, Math.ceil(count * 0.55) - 1)
+            : (i - Math.ceil(count * 0.55)) / Math.max(1, count - Math.ceil(count * 0.55) - 1);
+        const ang = lerp(-1.45, 1.45, frac) + rng.signed() * 0.09;
+        const spikeLen = ry * (0.64 + rng.next() * 0.32) * len * vScale;
+        const elev = row === 0 ? 0.78 : 0.42;
+        const base: Vec3 = [
+          cx + Math.sin(ang) * rx * (row === 0 ? 0.62 : 0.88),
+          cy + ry * (elev + (1 - Math.abs(frac - 0.5)) * 0.18),
+          cz + Math.cos(ang) * rz * (row === 0 ? 0.24 : -0.45),
+        ];
+        const mid: Vec3 = [
+          base[0] + Math.sin(ang) * spikeLen * 0.45,
+          base[1] + spikeLen * (row === 0 ? 0.52 : 0.18),
+          base[2] - spikeLen * (row === 0 ? 0.18 : 0.35),
+        ];
+        const tip: Vec3 = [
+          mid[0] + Math.sin(ang) * spikeLen * 0.52,
+          mid[1] + spikeLen * (row === 0 ? 0.24 : -0.16),
+          mid[2] - spikeLen * (row === 0 ? 0.28 : 0.26),
+        ];
+        addCurvedLock([base, mid, tip], rx * 0.25 * vScale, rx * 0.18 * vScale, rx * 0.03);
+      }
+      break;
+    }
+
+    case 'anime_swept': {
+      addScalpShell({ backDrop: -ry * 0.28 * len, sideFlare: 1.12, crownLift: 0.12 * vScale });
+      // Signature dramatic side-swept locks + nape flair
+      for (let i = 0; i < 5; i++) {
+        const t = i / 4;
+        const startX = cx + lerp(-rx * 0.55, rx * 0.78, t);
+        addCurvedLock(
+          [
+            [startX, cy + ry * 0.88, cz + rz * 0.22],
+            [startX + rx * 0.38, cy + ry * 0.52, cz + rz * 0.94],
+            [startX + rx * 0.52, cy + ry * (0.04 - t * 0.28 * len), cz + rz * 0.78],
+          ],
+          rx * 0.2 * vScale,
+          rx * 0.16 * vScale,
+          rx * 0.03,
+          0.45,
+        );
+      }
+      break;
+    }
+
+    case 'curtain_part': {
+      addScalpShell({ backDrop: -ry * 0.24 * len, sideFlare: 1.12, crownLift: 0.1 * vScale });
+      // Classic 90s PS1 Leon/Squall middle-parted curtain strands
+      for (const s of [-1, 1]) {
+        for (let k = 0; k < 2; k++) {
+          const offset = k * 0.22;
+          addCurvedLock(
+            [
+              [cx + s * rx * (0.14 + offset * 0.5), cy + ry * 0.9, cz + rz * (0.58 - offset * 0.35)],
+              [cx + s * rx * (0.76 + offset * 0.3), cy + ry * 0.44, cz + rz * (0.86 - offset * 0.45)],
+              [cx + s * rx * (0.98 + offset * 0.15), cy - ry * (0.06 + offset * 0.4) * len, cz + rz * (0.58 - offset * 0.35)],
+              [cx + s * rx * (0.88 + offset * 0.1), cy - ry * (0.38 + offset * 0.3) * len, cz + rz * (0.32 - offset * 0.3)],
+            ],
+            rx * 0.22 * vScale,
+            rx * 0.2 * vScale,
+            rx * 0.04,
+            0.46,
+          );
+        }
+      }
+      break;
+    }
+
+    case 'slick_back': {
+      addScalpShell({ backDrop: -ry * 0.14 * len, sideFlare: 1.03, crownLift: 0.14 * vScale, tightness: 1.06 });
+      // Sculpted swept-back ridges along the crown
+      for (const xFrac of [-0.42, 0, 0.42]) {
+        addCurvedLock(
+          [
+            [cx + xFrac * rx, cy + ry * 0.78, cz + rz * 0.65],
+            [cx + xFrac * rx * 1.1, cy + ry * (1.06 + 0.08 * vScale), cz + rz * 0.02],
+            [cx + xFrac * rx * 1.05, cy + ry * 0.68, cz - rz * 0.94],
+            [cx + xFrac * rx * 0.9, cy - ry * 0.18 * len, cz - rz * 1.05],
+          ],
+          rx * 0.26 * vScale,
+          rx * 0.24 * vScale,
+          rx * 0.08,
+          0.55,
+        );
+      }
+      break;
+    }
+
+    case 'pompadour': {
+      addScalpShell({ backDrop: ry * 0.06, sideFlare: 1.02, crownLift: 0.06, tightness: 1.05 });
+      // Iconic retro rolled wave pompadour crest
+      const pompRings: LoftRing[] = [
+        {
+          center: [cx, cy + ry * 0.62, cz - rz * 0.72],
+          rx: rx * 0.56 * vScale,
+          rz: ry * 0.22 * vScale,
+          exponent: 0.85,
+          vCoord: 0.0,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy + ry * (1.16 + 0.16 * vScale), cz + rz * 0.08],
+          rx: rx * 0.74 * vScale,
+          rz: ry * 0.36 * vScale,
+          exponent: 0.78,
+          vCoord: 0.45,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy + ry * (1.12 + 0.2 * vScale), cz + rz * (0.92 * len)],
+          rx: rx * 0.64 * vScale,
+          rz: ry * 0.32 * vScale,
+          exponent: 0.76,
+          vCoord: 0.82,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy + ry * 0.74, cz + rz * (1.12 * len)],
+          rx: rx * 0.36 * vScale,
+          rz: ry * 0.14 * vScale,
+          exponent: 0.85,
+          vCoord: 1.0,
+          influences: headInf,
+        },
+      ];
+      builder.addLoft({
+        rings: pompRings,
+        radialSegments: 8,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+
+    case 'bob_cut': {
+      addScalpShell({
+        backDrop: -ry * 0.72 * len,
+        sideFlare: 1.2,
+        crownLift: 0.1 * vScale,
+        frontOpen: 0.34,
+      });
+      // Chin-framing bob front panels
+      for (const s of [-1, 1]) {
+        addCurvedLock(
+          [
+            [cx + s * rx * 0.88, cy + ry * 0.58, cz + rz * 0.48],
+            [cx + s * rx * 1.12, cy + ry * 0.05, cz + rz * 0.56],
+            [cx + s * rx * 0.96, cy - ry * 0.72 * len, cz + rz * 0.46],
+          ],
+          rx * 0.28 * vScale,
+          rx * 0.26 * vScale,
+          rx * 0.08,
+          0.52,
+        );
+      }
+      break;
+    }
+
+    case 'layered_shoulder': {
+      addScalpShell({ backDrop: -ry * 0.92 * len, sideFlare: 1.24, crownLift: 0.11 * vScale, frontOpen: 0.36 });
+      for (const s of [-1, 1]) {
+        addCurvedLock(
+          [
+            [cx + s * rx * 0.86, cy + ry * 0.56, cz + rz * 0.45],
+            [cx + s * rx * 1.15, cy - ry * 0.18, cz + rz * 0.5],
+            [cx + s * rx * 1.06, cy - ry * 0.95 * len, cz + rz * 0.38],
+            [cx + s * rx * 1.2, cy - ry * 1.38 * len, cz + rz * 0.26],
+          ],
+          rx * 0.28 * vScale,
+          rx * 0.26 * vScale,
+          rx * 0.07,
+          0.5,
+        );
+      }
+      break;
+    }
+
+    case 'long_straight':
+    case 'long_wavy': {
+      const isWavy = style === 'long_wavy';
+      addScalpShell({
+        backDrop: -ry * 0.42,
+        sideFlare: 1.16,
+        crownLift: 0.11 * vScale,
+        frontOpen: 0.34,
+        wavyAmp: isWavy ? 0.05 : 0,
+      });
+      // Flowing sculpted back hair curtain down past shoulders
+      const drop = ry * (2.25 * len);
+      const backRings: LoftRing[] = [
+        {
+          center: [cx, cy + ry * 0.35, cz - rz * 0.76],
+          rx: rx * 1.1 * vScale,
+          rz: rz * 0.44 * vScale,
+          exponent: 0.72,
+          twist: Math.PI,
+          vCoord: 0.0,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy - drop * 0.24, cz - rz * (isWavy ? 1.05 : 0.96)],
+          rx: rx * (isWavy ? 1.32 : 1.22) * vScale,
+          rz: rz * 0.36 * vScale,
+          exponent: 0.72,
+          twist: Math.PI,
+          vCoord: 0.32,
+          profileMod: isWavy ? (th) => 1 + Math.sin(th * 6) * 0.12 : undefined,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy - drop * 0.62, cz - rz * (isWavy ? 0.92 : 1.08)],
+          rx: rx * (isWavy ? 1.44 : 1.3) * vScale,
+          rz: rz * 0.3 * vScale,
+          exponent: 0.72,
+          twist: Math.PI,
+          vCoord: 0.66,
+          profileMod: isWavy ? (th) => 1 + Math.cos(th * 6) * 0.14 : undefined,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy - drop, cz - rz * (isWavy ? 1.18 : 1.14)],
+          rx: rx * 1.08 * vScale,
+          rz: rz * 0.16 * vScale,
+          exponent: 0.78,
+          twist: Math.PI,
+          vCoord: 1.0,
+          influences: headInf,
+        },
+      ];
+      builder.addLoft({
+        rings: backRings,
+        radialSegments: Math.max(8, seg - 2),
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, -1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+
+      // Front cheek-framing shoulder locks
+      for (const s of [-1, 1]) {
+        const wOff = isWavy ? s * rx * 0.16 : 0;
+        addCurvedLock(
+          [
+            [cx + s * rx * 0.86, cy + ry * 0.52, cz + rz * 0.48],
+            [cx + s * rx * 1.14 + wOff, cy - ry * 0.25, cz + rz * 0.52],
+            [cx + s * rx * 1.05 - wOff, cy - ry * 1.15 * len, cz + rz * 0.46],
+            [cx + s * rx * 1.12 + wOff, cy - ry * 1.75 * len, cz + rz * 0.34],
+          ],
+          rx * 0.26 * vScale,
+          rx * 0.22 * vScale,
+          rx * 0.05,
+          0.48,
+        );
+      }
+      break;
+    }
+
+    case 'ponytail_high':
+    case 'ponytail_low': {
+      const high = style === 'ponytail_high';
+      addScalpShell({ backDrop: ry * 0.04, sideFlare: 1.05, crownLift: 0.06 * vScale, tightness: 1.06 });
+      const tiePos: Vec3 = [cx, cy + ry * (high ? 0.62 : -0.14), cz - rz * (high ? 0.96 : 1.04)];
+      // Hair tie band in accent color
+      builder.addLoft({
+        rings: [
+          { center: [tiePos[0], tiePos[1] - ry * 0.06, tiePos[2]], rx: rx * 0.24, rz: rx * 0.24, vCoord: 0, influences: headInf },
+          { center: [tiePos[0], tiePos[1] + ry * 0.06, tiePos[2]], rx: rx * 0.24, rz: rx * 0.24, vCoord: 1, influences: headInf },
+        ],
+        radialSegments: 6,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: false,
+        capEnd: false,
+        hintNormal: [0, 0, -1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+
+      const tailLen = ry * (high ? 2.0 : 1.65) * len;
+      const tailRings: LoftRing[] = [
+        { center: tiePos, rx: rx * 0.22 * vScale, rz: rx * 0.22 * vScale, vCoord: 0.0, influences: headInf },
+        {
+          center: [cx, tiePos[1] + (high ? ry * 0.22 : -ry * 0.16), tiePos[2] - rz * (high ? 0.56 : 0.34)],
+          rx: rx * 0.42 * vScale,
+          rz: rx * 0.36 * vScale,
+          vCoord: 0.28,
+          influences: headInf,
+        },
+        {
+          center: [cx, tiePos[1] - tailLen * 0.48, tiePos[2] - rz * (high ? 0.72 : 0.48)],
+          rx: rx * 0.36 * vScale,
+          rz: rx * 0.3 * vScale,
+          vCoord: 0.65,
+          influences: headInf,
+        },
+        {
+          center: [cx, tiePos[1] - tailLen, tiePos[2] - rz * (high ? 0.54 : 0.42)],
+          rx: rx * 0.1 * vScale,
+          rz: rx * 0.1 * vScale,
+          vCoord: 1.0,
+          influences: headInf,
+        },
+      ];
+      builder.addLoft({
+        rings: tailRings,
+        radialSegments: 7,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 0, -1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+
+    case 'twin_tails': {
+      addScalpShell({ backDrop: ry * 0.02, sideFlare: 1.06, crownLift: 0.07 * vScale });
+      for (const s of [-1, 1]) {
+        const tie: Vec3 = [cx + s * rx * 1.05, cy + ry * 0.48, cz - rz * 0.28];
+        const tLen = ry * 1.95 * len;
+        builder.addLoft({
+          rings: [
+            { center: tie, rx: rx * 0.18 * vScale, rz: rx * 0.18 * vScale, vCoord: 0.0, influences: headInf },
+            {
+              center: [tie[0] + s * rx * 0.54, tie[1] + ry * 0.1, tie[2] - rz * 0.26],
+              rx: rx * 0.34 * vScale,
+              rz: rx * 0.32 * vScale,
+              vCoord: 0.26,
+              influences: headInf,
+            },
+            {
+              center: [tie[0] + s * rx * 0.68, tie[1] - tLen * 0.52, tie[2] - rz * 0.36],
+              rx: rx * 0.3 * vScale,
+              rz: rx * 0.28 * vScale,
+              vCoord: 0.66,
+              influences: headInf,
+            },
+            {
+              center: [tie[0] + s * rx * 0.48, tie[1] - tLen, tie[2] - rz * 0.28],
+              rx: rx * 0.09 * vScale,
+              rz: rx * 0.09 * vScale,
+              vCoord: 1.0,
+              influences: headInf,
+            },
+          ],
+          radialSegments: 6,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 0, 1],
+          fallbackBoneIndex: headBoneIndex,
+        });
+      }
+      break;
+    }
+
+    case 'top_bun': {
+      addScalpShell({ backDrop: ry * 0.08, sideFlare: 1.04, crownLift: 0.05, tightness: 1.06 });
+      const bunBaseY = cy + ry * 1.02;
+      const bunR = rx * 0.46 * vScale;
+      builder.addLoft({
+        rings: [
+          { center: [cx, bunBaseY - ry * 0.04, cz - rz * 0.24], rx: bunR * 0.45, rz: bunR * 0.45, vCoord: 0, influences: headInf },
+          { center: [cx, bunBaseY + ry * 0.16, cz - rz * 0.28], rx: bunR * 1.06, rz: bunR * 1.06, vCoord: 0.42, influences: headInf },
+          { center: [cx, bunBaseY + ry * 0.38, cz - rz * 0.28], rx: bunR * 0.92, rz: bunR * 0.92, vCoord: 0.78, influences: headInf },
+          { center: [cx, bunBaseY + ry * 0.5, cz - rz * 0.26], rx: bunR * 0.35, rz: bunR * 0.35, vCoord: 1.0, influences: headInf },
+        ],
+        radialSegments: 8,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      // Samurai decorative hair pin / wrap
+      builder.addLoft({
+        rings: [
+          { center: [cx - bunR * 1.35, bunBaseY + ry * 0.22, cz - rz * 0.28], rx: rx * 0.04, rz: rx * 0.04, vCoord: 0, influences: headInf },
+          { center: [cx + bunR * 1.35, bunBaseY + ry * 0.26, cz - rz * 0.28], rx: rx * 0.04, rz: rx * 0.04, vCoord: 1, influences: headInf },
+        ],
+        radialSegments: 5,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+
+    case 'double_buns': {
+      addScalpShell({ backDrop: ry * 0.02, sideFlare: 1.06, crownLift: 0.06, tightness: 1.06 });
+      const bunR = rx * 0.42 * vScale;
+      for (const s of [-1, 1]) {
+        const bx = cx + s * rx * 0.95;
+        const by = cy + ry * 0.82;
+        const bz = cz - rz * 0.14;
+        builder.addLoft({
+          rings: [
+            { center: [bx - s * bunR * 0.35, by, bz], rx: bunR * 0.4, rz: bunR * 0.4, vCoord: 0, influences: headInf },
+            { center: [bx + s * bunR * 0.25, by + ry * 0.1, bz], rx: bunR, rz: bunR, vCoord: 0.5, influences: headInf },
+            { center: [bx + s * bunR * 0.82, by + ry * 0.16, bz], rx: bunR * 0.35, rz: bunR * 0.35, vCoord: 1.0, influences: headInf },
+          ],
+          radialSegments: 8,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBoneIndex,
+        });
+      }
+      break;
+    }
+
+    case 'braid_back': {
+      addScalpShell({ backDrop: -ry * 0.04, sideFlare: 1.06, crownLift: 0.06, tightness: 1.06 });
+      const links = 7;
+      const braidLen = ry * 2.1 * len;
+      const braidRings: LoftRing[] = [];
+      for (let i = 0; i <= links; i++) {
+        const t = i / links;
+        const swayX = Math.sin(i * Math.PI) * rx * 0.08;
+        const pinch = i % 2 === 0 ? 1.18 : 0.78;
+        const baseR = lerp(rx * 0.28, rx * 0.1, t) * vScale;
+        braidRings.push({
+          center: [cx + swayX, cy + ry * 0.18 - braidLen * t, cz - rz * (0.98 + Math.sin(t * Math.PI) * 0.22)],
+          rx: baseR * pinch,
+          rz: baseR * 0.85,
+          exponent: 0.88,
+          vCoord: t,
+          influences: headInf,
+        });
+      }
+      builder.addLoft({
+        rings: braidRings,
+        radialSegments: 6,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 0, -1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+
+    case 'mohawk': {
+      const crestH = ry * (0.58 * len * vScale);
+      const crestRings: LoftRing[] = [
+        { center: [cx, cy + ry * 0.56, cz + rz * 0.62], rx: rx * 0.16 * vScale, rz: ry * 0.2, exponent: 0.72, vCoord: 0.0, influences: headInf },
+        { center: [cx, cy + ry * 1.08 + crestH * 0.82, cz + rz * 0.22], rx: rx * 0.2 * vScale, rz: ry * 0.36 + crestH * 0.35, exponent: 0.68, vCoord: 0.34, influences: headInf },
+        { center: [cx, cy + ry * 0.72 + crestH * 0.45, cz - rz * 0.92], rx: rx * 0.2 * vScale, rz: ry * 0.32 + crestH * 0.22, exponent: 0.7, vCoord: 0.68, influences: headInf },
+        { center: [cx, cy - ry * 0.22, cz - rz * 1.04], rx: rx * 0.12 * vScale, rz: ry * 0.16, exponent: 0.8, vCoord: 1.0, influences: headInf },
+      ];
+      builder.addLoft({
+        rings: crestRings,
+        radialSegments: 6,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+
+    case 'afro_puff': {
+      const aScale = 1.38 * vScale;
+      const afroRings: LoftRing[] = [
+        {
+          center: [cx, cy - ry * 0.18, cz - rz * 0.14],
+          rx: rx * aScale * 0.92,
+          rz: rz * aScale * 0.88,
+          exponent: 0.92,
+          twist: Math.PI,
+          vCoord: 0.0,
+          profileMod: (th) => 1 - Math.max(0, Math.cos(th)) * 0.4 + Math.sin(th * 7) * 0.05,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy + ry * 0.42, cz - rz * 0.08],
+          rx: rx * aScale * 1.12,
+          rz: rz * aScale * 1.08,
+          exponent: 0.94,
+          twist: Math.PI,
+          vCoord: 0.36,
+          profileMod: (th) => 1 - Math.max(0, Math.cos(th)) * 0.16 + Math.cos(th * 8) * 0.06,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy + ry * 0.98, cz - rz * 0.06],
+          rx: rx * aScale * 1.06,
+          rz: rz * aScale * 1.04,
+          exponent: 0.94,
+          twist: Math.PI,
+          vCoord: 0.72,
+          profileMod: (th) => 1 + Math.sin(th * 8) * 0.06,
+          influences: headInf,
+        },
+        {
+          center: [cx, cy + ry * (1.36 + 0.15 * vScale), cz - rz * 0.08],
+          rx: rx * aScale * 0.45,
+          rz: rz * aScale * 0.45,
+          exponent: 0.95,
+          twist: Math.PI,
+          vCoord: 1.0,
+          influences: headInf,
+        },
+      ];
+      builder.addLoft({
+        rings: afroRings,
+        radialSegments: seg,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+
+    case 'dreadlocks': {
+      addScalpShell({ backDrop: ry * 0.25, sideFlare: 1.06, crownLift: 0.08 * vScale });
+      const locCount = def.visual.topologyDetail === 'low' ? 10 : 14;
+      for (let i = 0; i < locCount; i++) {
+        const ang = lerp(-Math.PI * 0.85, Math.PI * 0.85, i / Math.max(1, locCount - 1));
+        const frontSkip = Math.abs(ang) < 0.42;
+        if (frontSkip) continue;
+        const locLen = ry * (1.35 + rng.next() * 0.55) * len;
+        const r = rx * 0.13 * vScale;
+        const sx = Math.sin(ang);
+        const czSign = Math.cos(ang);
+        const p0: Vec3 = [cx + sx * rx * 0.65, cy + ry * 0.88, cz + czSign * rz * 0.55];
+        const p1: Vec3 = [cx + sx * rx * 1.18, cy + ry * 0.42, cz + czSign * rz * 1.12];
+        const p2: Vec3 = [cx + sx * rx * 1.24, cy + ry * 0.42 - locLen * 0.52, cz + czSign * rz * 1.16];
+        const p3: Vec3 = [cx + sx * rx * 1.18, cy + ry * 0.42 - locLen, cz + czSign * rz * 1.08];
+        addCurvedLock([p0, p1, p2, p3], r, r * 0.95, r * 0.72, 0.95);
+      }
+      break;
+    }
+
+    case 'long_mane': {
+      const maneRings: LoftRing[] = [
+        { center: [cx, cy + ry * 0.56, cz + rz * 0.52], rx: rx * 0.42 * vScale, rz: ry * 0.28, exponent: 0.78, vCoord: 0.0, influences: headInf },
+        { center: [cx, cy + ry * 1.18, cz + rz * 0.04], rx: rx * 0.64 * vScale, rz: ry * 0.36, exponent: 0.78, vCoord: 0.34, influences: headInf },
+        { center: [cx, cy + ry * 0.52, cz - rz * 0.98], rx: rx * 0.88 * vScale, rz: ry * 0.42, exponent: 0.82, vCoord: 0.68, influences: headInf },
+        { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.78 * vScale, rz: ry * 0.28, exponent: 0.85, vCoord: 1.0, influences: headInf },
+      ];
+      builder.addLoft({
+        rings: maneRings,
+        radialSegments: 8,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: headBoneIndex,
+      });
+      break;
+    }
+  }
+
+  // --- 2. INDEPENDENT SCULPTED CURVED BANGS / FRINGE (ZERO BOXES!) ---
+  const resolvedBangs = resolveAutoBangs(f.bangsStyle, style);
+  if (resolvedBangs !== 'none') {
+    buildSculptedBangs(resolvedBangs, addCurvedLock, cx, cy, cz, rx, ry, rz, vScale, len);
+  }
+
+  builder.endPart();
+}
+
+function resolveAutoBangs(bangs: BangsStyle, hairStyle: HairStyle): Exclude<BangsStyle, 'auto'> {
+  if (bangs !== 'auto') return bangs;
+  switch (hairStyle) {
+    case 'short_crop':
+    case 'bob_cut':
+    case 'layered_shoulder':
+      return 'full';
+    case 'anime_swept':
+    case 'messy_shag':
+      return 'side_right';
+    case 'curtain_part':
+    case 'long_wavy':
+      return 'curtain';
+    case 'spiky_jrpg':
+      return 'spiky';
+    case 'ponytail_high':
+    case 'twin_tails':
+    case 'double_buns':
+    case 'long_straight':
+      return 'wispy';
+    default:
+      return 'none';
+  }
+}
+
+function buildSculptedBangs(
+  bangs: Exclude<BangsStyle, 'auto' | 'none'>,
+  addCurvedLock: (pts: Vec3[], rBase: number, rMid: number, rTip: number, flatZ?: number) => void,
+  cx: number,
+  cy: number,
+  cz: number,
+  rx: number,
+  ry: number,
+  rz: number,
+  vScale: number,
+  len: number,
+): void {
+  const fDrop = ry * clamp(0.38 * len, 0.26, 0.56);
+
+  if (bangs === 'full') {
+    const count = 5;
+    for (let i = 0; i < count; i++) {
+      const f = lerp(-0.66, 0.66, i / (count - 1));
+      const arcZ = Math.cos(f * 1.08);
+      addCurvedLock(
+        [
+          [cx + f * rx * 0.72, cy + ry * 0.9, cz + rz * (0.56 * arcZ)],
+          [cx + f * rx * 0.96, cy + ry * 0.72, cz + rz * (1.06 * arcZ)],
+          [cx + f * rx * 0.94, cy + ry * 0.7 - fDrop, cz + rz * (1.08 * arcZ)],
+        ],
+        rx * 0.19 * vScale,
+        rx * 0.17 * vScale,
+        rx * 0.05,
+        0.42,
+      );
+    }
+  } else if (bangs === 'side_left' || bangs === 'side_right') {
+    const dir = bangs === 'side_right' ? 1 : -1;
+    for (let i = 0; i < 4; i++) {
+      const t = i / 3;
+      const startX = cx - dir * rx * 0.36 + dir * rx * t * 0.48;
+      const endX = cx + dir * rx * (0.18 + t * 0.78);
+      const midZ = cz + rz * (1.1 - t * 0.12);
+      const endZ = cz + rz * (1.06 - t * 0.32);
+      addCurvedLock(
+        [
+          [startX, cy + ry * 0.9, cz + rz * 0.62],
+          [lerp(startX, endX, 0.52), cy + ry * (0.72 - t * 0.06), midZ],
+          [endX, cy + ry * (0.44 - t * 0.28 * len), endZ],
+        ],
+        rx * 0.18 * vScale,
+        rx * 0.15 * vScale,
+        rx * 0.032,
+        0.42,
+      );
+    }
+  } else if (bangs === 'curtain') {
+    for (const s of [-1, 1]) {
+      addCurvedLock(
+        [
+          [cx + s * rx * 0.14, cy + ry * 0.92, cz + rz * 0.68],
+          [cx + s * rx * 0.72, cy + ry * 0.68, cz + rz * 1.04],
+          [cx + s * rx * 1.04, cy + ry * (0.58 - fDrop * 1.15), cz + rz * 0.62],
+        ],
+        rx * 0.2 * vScale,
+        rx * 0.16 * vScale,
+        rx * 0.036,
+        0.42,
+      );
+    }
+  } else if (bangs === 'wispy') {
+    for (const f of [-0.56, -0.2, 0.2, 0.56]) {
+      const arcZ = Math.cos(f * 1.08);
+      addCurvedLock(
+        [
+          [cx + f * rx * 0.65, cy + ry * 0.9, cz + rz * (0.62 * arcZ)],
+          [cx + f * rx * 0.9, cy + ry * 0.68, cz + rz * (1.06 * arcZ)],
+          [cx + f * rx * 0.88, cy + ry * 0.66 - fDrop * (0.8 + Math.abs(f) * 0.35), cz + rz * (1.06 * arcZ)],
+        ],
+        rx * 0.12 * vScale,
+        rx * 0.095 * vScale,
+        rx * 0.025,
+        0.42,
+      );
+    }
+  } else if (bangs === 'spiky') {
+    for (const f of [-0.55, -0.22, 0.06, 0.34, 0.62]) {
+      const arcZ = Math.cos(f * 1.05);
+      addCurvedLock(
+        [
+          [cx + f * rx * 0.6, cy + ry * 0.88, cz + rz * (0.56 * arcZ)],
+          [cx + f * rx * 0.94, cy + ry * 0.68, cz + rz * (1.08 * arcZ)],
+          [cx + f * rx * 1.04, cy + ry * 0.66 - fDrop * 1.05, cz + rz * (1.16 * arcZ)],
+        ],
+        rx * 0.15 * vScale,
+        rx * 0.11 * vScale,
+        rx * 0.025,
+        0.46,
+      );
+    }
+  }
+}

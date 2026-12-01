@@ -249,6 +249,26 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
       {/* Torso & Limb Proportions */}
       <SectionGroup title="Tronco e Membros" defaultOpen={true}>
         <SliderControl
+          label="Comprimento do pescoço"
+          value={p.neckLength}
+          min={0.65}
+          max={1.45}
+          step={0.03}
+          unit="×"
+          defaultValue={1.0}
+          onChange={(v) => updateProp('neckLength', v)}
+        />
+        <SliderControl
+          label="Espessura do pescoço"
+          value={p.neckThickness}
+          min={0.7}
+          max={1.45}
+          step={0.03}
+          unit="×"
+          defaultValue={1.0}
+          onChange={(v) => updateProp('neckThickness', v)}
+        />
+        <SliderControl
           label="Largura dos ombros"
           value={p.shoulderWidth}
           min={0.7}
@@ -273,6 +293,15 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           locked={lockedKeys.has('proportions.chestDepth')}
           onToggleLock={onToggleLock}
           onChange={(v) => updateProp('chestDepth', v)}
+        />
+        <SliderControl
+          label="Volume peitoral / busto"
+          value={p.chestBust}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0.2}
+          onChange={(v) => updateProp('chestBust', v)}
         />
         <SliderControl
           label="Cintura"
@@ -327,6 +356,16 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           onChange={(v) => updateProp('armThickness', v)}
         />
         <SliderControl
+          label="Tamanho das mãos"
+          value={p.handScale}
+          min={0.75}
+          max={1.4}
+          step={0.03}
+          unit="×"
+          defaultValue={1.0}
+          onChange={(v) => updateProp('handScale', v)}
+        />
+        <SliderControl
           label="Comprimento das pernas"
           value={p.legLength}
           min={0.6}
@@ -351,6 +390,16 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           locked={lockedKeys.has('proportions.legThickness')}
           onToggleLock={onToggleLock}
           onChange={(v) => updateProp('legThickness', v)}
+        />
+        <SliderControl
+          label="Tamanho dos pés"
+          value={p.footScale}
+          min={0.75}
+          max={1.4}
+          step={0.03}
+          unit="×"
+          defaultValue={1.0}
+          onChange={(v) => updateProp('footScale', v)}
         />
         <SelectControl
           label="Postura das pernas"

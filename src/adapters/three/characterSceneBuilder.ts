@@ -42,6 +42,7 @@ export function buildThreeCharacter(
   geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(mesh.normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(mesh.uvs, 2));
+  geometry.setAttribute('color', new THREE.BufferAttribute(mesh.colors, 3));
   geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(mesh.skinIndices, 4));
   geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute(mesh.skinWeights, 4));
   geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
