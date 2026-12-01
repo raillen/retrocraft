@@ -1,11 +1,13 @@
 import React from 'react';
-import { Lock, Unlock } from 'lucide-react';
+import { Check, Lock, Unlock } from 'lucide-react';
+import { MODELING_TIER_LIST } from '../../domain/profiles';
 import type {
+  AtlasResolution,
   BuiltCharacterAsset,
   CharacterDefinition,
   ClothPattern,
   ColorPalette,
-  TopologyDetailLevel,
+  ModelingTierId,
 } from '../../domain/types';
 import {
   AtlasPreviewCanvas,
@@ -20,19 +22,15 @@ interface VisualTabProps {
   lockedKeys: ReadonlySet<string>;
   onToggleLock: (key: string) => void;
   onUpdateDefinition: (updater: (draft: CharacterDefinition) => void, label: string) => void;
+  onSelectModelingTier?: (tierId: ModelingTierId) => void;
 }
 
-const ATLAS_SIZES: Array<{ value: '64' | '128' | '256' | '512'; label: string }> = [
+const ATLAS_SIZES: Array<{ value: '64' | '128' | '256' | '512' | '1024'; label: string }> = [
   { value: '64', label: '64 × 64 (PS1 Ultra Low)' },
-  { value: '128', label: '128 × 128 (PS1 Autêntico)' },
-  { value: '256', label: '256 × 256 (PS1 Detalhado)' },
-  { value: '512', label: '512 × 512 (Retrô HD)' },
-];
-
-const TOPOLOGY_LEVELS: Array<{ value: TopologyDetailLevel; label: string }> = [
-  { value: 'low', label: 'Baixa — PS1 Autêntico' },
-  { value: 'medium', label: 'Média — PS1 Estilizado / PC' },
-  { value: 'high', label: 'Alta — Retrô Aprimorado' },
+  { value: '128', label: '128 × 128 (PS1 Horror)' },
+  { value: '256', label: '256 × 256 (PS1 Autêntico)' },
+  { value: '512', label: '512 × 512 (N64 / Dreamcast)' },
+  { value: '1024', label: '1024 × 1024 (Retrô HD · Quake/HL1)' },
 ];
 
 const CLOTH_PATTERNS: Array<{ value: ClothPattern; label: string }> = [
@@ -139,13 +137,94 @@ export const VisualTab: React.FC<VisualTabProps> = ({
   lockedKeys,
   onToggleLock,
   onUpdateDefinition,
+  onSelectModelingTier,
 }) => {
   const vis = asset.definition.visual;
   const shader = vis.shader;
   const paletteLocked = lockedKeys.has('visual.palette');
+  const activeTierId = asset.modelingTier.id;
+  const budgetPct = Math.min(
+    100,
+    Math.round((asset.mesh.triangleCount / asset.modelingTier.triangleBudgetMax) * 100),
+  );
 
   return (
     <div className="space-y-1">
+      {/* 0. Modeling Category / Triangle Budget Tier */}
+      <SectionGroup
+        title="Categoria de Modelagem"
+        subtitle={`${asset.modelingTier.shortLabel} · ${asset.mesh.triangleCount} / ${asset.modelingTier.triangleBudgetMax} tris`}
+        defaultOpen={true}
+      >
+        <div className="space-y-1.5 mt-1">
+          {MODELING_TIER_LIST.map((tier) => {
+            const active = tier.id === activeTierId;
+            return (
+              <button
+                key={tier.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  if (onSelectModelingTier) {
+                    onSelectModelingTier(tier.id);
+                  } else {
+                    onUpdateDefinition((draft) => {
+                      draft.visual.modelingTier = tier.id;
+                      draft.visual.topologyDetail = tier.topologyDetail;
+                      draft.visual.atlasResolution = tier.defaultAtlasResolution;
+                    }, `Categoria de modelagem: ${tier.shortLabel}`);
+                  }
+                }}
+                className={`w-full text-left p-2.5 rounded-lg border transition-colors ${
+                  active
+                    ? 'border-[#0f6858] dark:border-[#14967f] bg-[#0f6858]/8 dark:bg-[#14967f]/16'
+                    : 'border-[#dce4ec] dark:border-[#2a3548] bg-white dark:bg-[#18202c] hover:border-[#94a3b8] dark:hover:border-[#475569]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#17212b] dark:text-[#e6edf5]">
+                    {tier.name}
+                  </span>
+                  <span className="flex items-center gap-1 text-[10px] font-mono-tabular font-semibold text-[#0f6858] dark:text-[#2dd4bf]">
+                    ≤ {tier.triangleBudgetMax.toLocaleString('pt-BR')} tris
+                    {active && <Check className="w-3.5 h-3.5" />}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#53667a] dark:text-[#94a3b8] mt-0.5 leading-snug">
+                  {tier.description}
+                </p>
+              </button>
+            );
+          })}
+
+          <div className="pt-1">
+            <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[#475569] dark:text-[#94a3b8] mb-1">
+              <span>Uso de triângulos ({asset.modelingTier.shortLabel})</span>
+              <span
+                className={
+                  asset.mesh.triangleCount > asset.modelingTier.triangleBudgetMax
+                    ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                    : 'text-[#0f6858] dark:text-[#2dd4bf] font-semibold'
+                }
+              >
+                {asset.mesh.triangleCount.toLocaleString('pt-BR')} /{' '}
+                {asset.modelingTier.triangleBudgetMax.toLocaleString('pt-BR')}
+              </span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[#e2e8f0] dark:bg-[#242e40] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  asset.mesh.triangleCount > asset.modelingTier.triangleBudgetMax
+                    ? 'bg-amber-500'
+                    : 'bg-[#0f6858] dark:bg-[#14967f]'
+                }`}
+                style={{ width: `${budgetPct}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      </SectionGroup>
+
       {/* 1. Live Texture Atlas, Pattern & Material Detail */}
       <SectionGroup title="Atlas Procedural e Materiais" defaultOpen={true}>
         <div className="mt-1 space-y-2">
@@ -209,23 +288,12 @@ export const VisualTab: React.FC<VisualTabProps> = ({
 
           <SelectControl
             label="Resolução do atlas"
-            value={String(vis.atlasResolution) as '64' | '128' | '256' | '512'}
+            value={String(vis.atlasResolution) as '64' | '128' | '256' | '512' | '1024'}
             options={ATLAS_SIZES}
             onChange={(val) =>
               onUpdateDefinition((draft) => {
-                draft.visual.atlasResolution = Number(val) as 64 | 128 | 256 | 512;
+                draft.visual.atlasResolution = Number(val) as AtlasResolution;
               }, 'Resolução do atlas')
-            }
-          />
-
-          <SelectControl
-            label="Densidade da malha"
-            value={vis.topologyDetail}
-            options={TOPOLOGY_LEVELS}
-            onChange={(val) =>
-              onUpdateDefinition((draft) => {
-                draft.visual.topologyDetail = val;
-              }, 'Densidade da malha')
             }
           />
         </div>

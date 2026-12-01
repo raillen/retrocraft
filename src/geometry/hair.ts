@@ -39,7 +39,7 @@ export function buildHairGeometry(
   const headInf = [{ boneIndex: headBoneIndex, weight: 1 }];
   const rng = createSeededStream(def.seed, 'hair', 'head_primary', style);
   const seg = Math.max(8, headRadial);
-  const strandSeg = def.visual.topologyDetail === 'low' ? 4 : 5;
+  const strandSeg = def.visual.topologyDetail === 'low' ? 3 : def.visual.topologyDetail === 'high' ? 7 : 5;
 
   builder.beginPart(`hair_${style}`, 'Cabelo', 'head_primary', 'hair');
 
@@ -93,7 +93,8 @@ export function buildHairGeometry(
         profileMod: (theta) => {
           const front = Math.max(0, Math.cos(theta));
           const w = wave ? Math.sin(theta * 5) * wave : 0;
-          return 1 - front * frontOpen + w;
+          // Deeply recess front-facing hidden wall well behind facial eye sockets
+          return 1 - Math.pow(front, 0.72) * Math.max(frontOpen * 1.9, 0.44) + w;
         },
         influences: headInf,
       },
@@ -107,7 +108,8 @@ export function buildHairGeometry(
         profileMod: (theta) => {
           const front = Math.max(0, Math.cos(theta));
           const w = wave ? Math.sin(theta * 5 + 0.8) * wave * 0.7 : 0;
-          return 1 - front * (frontOpen * 0.52) + w;
+          // Keep upper orbital / cheek plane strictly clear of recessed eye sockets
+          return 1 - Math.pow(front, 0.72) * Math.max(frontOpen * 1.55, 0.36) + w;
         },
         influences: headInf,
       },
@@ -265,13 +267,13 @@ export function buildHairGeometry(
           const offset = k * 0.22;
           addCurvedLock(
             [
-              [cx + s * rx * (0.14 + offset * 0.5), cy + ry * 0.9, cz + rz * (0.58 - offset * 0.35)],
-              [cx + s * rx * (0.76 + offset * 0.3), cy + ry * 0.44, cz + rz * (0.86 - offset * 0.45)],
-              [cx + s * rx * (0.98 + offset * 0.15), cy - ry * (0.06 + offset * 0.4) * len, cz + rz * (0.58 - offset * 0.35)],
-              [cx + s * rx * (0.88 + offset * 0.1), cy - ry * (0.38 + offset * 0.3) * len, cz + rz * (0.32 - offset * 0.3)],
+              [cx + s * rx * (0.24 + offset * 0.5), cy + ry * 0.92, cz + rz * (0.6 - offset * 0.35)],
+              [cx + s * rx * (1.02 + offset * 0.2), cy + ry * 0.48, cz + rz * (0.94 - offset * 0.42)],
+              [cx + s * rx * (1.12 + offset * 0.14), cy - ry * (0.04 + offset * 0.38) * len, cz + rz * (0.56 - offset * 0.35)],
+              [cx + s * rx * (0.98 + offset * 0.1), cy - ry * (0.36 + offset * 0.3) * len, cz + rz * (0.3 - offset * 0.3)],
             ],
-            rx * 0.22 * vScale,
             rx * 0.2 * vScale,
+            rx * 0.18 * vScale,
             rx * 0.04,
             0.46,
           );
@@ -863,12 +865,12 @@ function buildSculptedBangs(
     for (const s of [-1, 1]) {
       addCurvedLock(
         [
-          [cx + s * rx * 0.14, cy + ry * 0.92, cz + rz * 0.68],
-          [cx + s * rx * 0.72, cy + ry * 0.68, cz + rz * 1.04],
-          [cx + s * rx * 1.04, cy + ry * (0.58 - fDrop * 1.15), cz + rz * 0.62],
+          [cx + s * rx * 0.16, cy + ry * 0.94, cz + rz * 0.72],
+          [cx + s * rx * 0.84, cy + ry * 0.72, cz + rz * 1.08],
+          [cx + s * rx * 1.12, cy + ry * (0.6 - fDrop * 1.05), cz + rz * 0.68],
         ],
-        rx * 0.2 * vScale,
-        rx * 0.16 * vScale,
+        rx * 0.18 * vScale,
+        rx * 0.15 * vScale,
         rx * 0.036,
         0.42,
       );

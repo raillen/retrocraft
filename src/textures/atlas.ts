@@ -2,9 +2,11 @@ import { fnv1a32 } from '../domain/prng';
 import type {
   CharacterDefinition,
   ClothPattern,
+  EyeHighlightStyle,
   EyeShape,
   HeadFamily,
   ProceduralAtlasData,
+  PupilStyle,
 } from '../domain/types';
 import { clamp, hexToRgb255, lerp, mixRgb255, shadeRgb255 } from '../geometry/math';
 import { ATLAS_REGION_LIST, ATLAS_REGIONS } from './atlasLayout';
@@ -480,12 +482,240 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
 
   // =========================================================================
   // 7. FACE & HEAD QUADRANT (u = 0.5 front center, v = 0 chin -> v = 1 crown)
+  //    + Companion per-pixel animated blinkFace buffer (RGB closed lid, A sweep threshold)
   // =========================================================================
   const eyeCount = clamp(Math.round(f.eyeCount), 0, 6);
   const eyeScale = clamp(f.eyeScale, 0.65, 1.6);
+  const irisSizeMult = clamp(f.irisSize ?? 1.0, 0.7, 1.35);
+  const eyelidOpenness = clamp(f.eyelidOpenness ?? 1.0, 0.25, 1.15);
+  const eyeshadowAmt = clamp(f.eyeshadow ?? 0, 0, 1);
+  const eyeBagsAmt = clamp(f.eyeBags ?? 0, 0, 1);
+  const eyeGlowAmt = clamp(f.eyeGlow ?? 0, 0, 1);
+  const eyeHighlight: EyeHighlightStyle = f.eyeHighlight ?? 'dual';
   const eyeCenters = computeFaceUvEyes(eyeCount, f.headFamily, f.eyeSpacing, f.eyeHeight);
 
-  paintRegion(ATLAS_REGIONS.face.rect, (lu, lv) => {
+  const faceRect = ATLAS_REGIONS.face.rect;
+  const faceX0 = Math.floor(faceRect.u0 * size);
+  const faceX1 = Math.ceil(faceRect.u1 * size);
+  const faceY0 = Math.floor(faceRect.v0 * size);
+  const faceY1 = Math.ceil(faceRect.v1 * size);
+  const faceW = Math.max(1, faceX1 - faceX0);
+  const faceH = Math.max(1, faceY1 - faceY0);
+  const blinkRgba = new Uint8ClampedArray(faceW * faceH * 4);
+
+  const scaleMult = eyeCount > 2 ? 0.78 : 1.0;
+  const rxBase = 0.046 * eyeScale * scaleMult;
+  const ryBase = 0.058 * eyeScale * scaleMult;
+
+  const evaluateOpenEyeSample = (
+    slu: number,
+    slv: number,
+    baseCol: Rgb,
+    ei: number,
+    eu: number,
+    ev: number,
+    sideSign: -1 | 0 | 1,
+  ): Rgb => {
+    let col = baseCol;
+    const rawX = (slu - eu) / rxBase;
+    const rawY = (slv - ev) / ryBase;
+    const tilt = f.eyeTilt * 0.65 * (sideSign === 0 ? 0 : sideSign);
+    const cosA = Math.cos(tilt);
+    const sinA = Math.sin(tilt);
+    const rx = rawX * cosA + rawY * sinA;
+    const ry = -rawX * sinA + rawY * cosA;
+    const ex = sideSign < 0 ? -rx : rx; // +ex outer corner, -ex inner corner
+
+    if (Math.abs(ex) > 1.75 || Math.abs(ry) > 1.95) return col;
+
+    const { upper, lower, irisScale } = evaluateEyeShape(f.eyeShape, ex, eyelidOpenness);
+    const inHoriz = Math.abs(ex) < 1.04;
+
+    if (f.headFamily === 'mechanical') {
+      const d = Math.hypot(ex * 0.9, ry * 1.05);
+      if (d < 1.08) {
+        if (d > 0.86) col = [26, 34, 44];
+        else if (d > 0.32) {
+          const irisBase = ei % 2 === 1 ? eyeCol2 : eyeCol;
+          col = shadeRgb255(irisBase, 1.08 + eyeGlowAmt * 0.45 - d * 0.34);
+          if (Math.abs(d - 0.58) < 0.07) col = [220, 248, 255];
+        } else {
+          col = [242, 254, 255];
+        }
+      }
+      return col;
+    }
+
+    if (f.headFamily === 'skeletal') {
+      const d = Math.hypot(ex * 0.92, ry * 0.92);
+      if (d < 1.12) {
+        col = [16, 13, 16];
+        if (d < 0.38) {
+          const glowCol = shadeRgb255(ei % 2 === 1 ? eyeCol2 : eyeCol, 1.0 + eyeGlowAmt * 0.65);
+          col = mixRgb255(col, glowCol, smoothstep(0.38, 0.08, d));
+        }
+      }
+      return col;
+    }
+
+    // Soft orbital ambient occlusion + eyeshadow wash above upper lid
+    const upperDist = ry - upper;
+    if (upperDist > -0.05 && upperDist < 0.72 && Math.abs(ex) < 1.38) {
+      const socketShadow =
+        smoothstep(0.72, 0.14, upperDist) *
+        smoothstep(1.38, 0.42, Math.abs(ex)) *
+        0.18;
+      col = mixRgb255(col, shadeRgb255(skinShadow, 0.82), socketShadow);
+
+      if (eyeshadowAmt > 0.01) {
+        const esMask =
+          smoothstep(0.68, 0.06, upperDist) *
+          smoothstep(1.32, 0.35, Math.abs(ex)) *
+          eyeshadowAmt *
+          0.66;
+        col = mixRgb255(col, makeupCol, clamp(esMask, 0, 0.72));
+      }
+    }
+
+    // Under-eye shadow / bags (great for PS1 horror, Quake/HL1 veterans, tired expressions)
+    if (eyeBagsAmt > 0.01 && ry < lower && ry > lower - 0.85 && Math.abs(ex) < 1.25) {
+      const bagDist = lower - ry;
+      const bagHollow =
+        Math.exp(-Math.pow((bagDist - 0.36) / 0.24, 2)) *
+        smoothstep(1.22, 0.28, Math.abs(ex)) *
+        eyeBagsAmt;
+      const bagCol = mixRgb255(shadeRgb255(skinShadow, 0.68), [78, 56, 74], 0.32);
+      col = mixRgb255(col, bagCol, clamp(bagHollow * 0.58, 0, 0.62));
+    }
+
+    // Crisp anatomical double-eyelid crease above the eye opening
+    const creaseY = upper + 0.34;
+    if (Math.abs(ex) < 1.12 && Math.abs(ry - creaseY) < 0.1) {
+      const creaseMask =
+        smoothstep(1.12, 0.45, Math.abs(ex)) *
+        smoothstep(0.1, 0.02, Math.abs(ry - creaseY));
+      col = mixRgb255(col, shadeRgb255(skinShadow, 0.56), clamp(creaseMask * 0.58, 0, 0.62));
+    }
+
+    // Winged eyeliner & tapered outer lashes extending past outer canthus (+ex)
+    if (ex > 0.72 && ex < 1.56) {
+      const wingReach = 0.88 + f.eyeliner * 0.65;
+      if (ex < wingReach) {
+        const wingY = upper + (ex - 0.84) * (0.28 + f.eyeliner * 0.22);
+        const wingT = (0.09 + f.eyeliner * 0.15) * clamp(1 - (ex - 0.78) / (wingReach - 0.76), 0, 1);
+        if (Math.abs(ry - wingY) < wingT) {
+          const linerCol = mixRgb255([18, 15, 22], makeupCol, 0.22);
+          const alpha = smoothstep(wingT, wingT * 0.2, Math.abs(ry - wingY));
+          col = mixRgb255(col, linerCol, clamp(alpha * (0.55 + f.eyeliner * 0.45), 0, 0.96));
+        }
+      }
+    }
+
+    if (inHoriz && upper > lower) {
+      const distTop = upper - ry;
+      const distBot = ry - lower;
+      // Tapered lash thickness: fuller toward outer corner (+ex)
+      const outerBoost = 1 + clamp((ex + 0.3) * 0.28, 0, 0.35);
+      const lashThick =
+        (0.155 + f.eyeliner * 0.125 + (f.eyeShape === 'anime_ps1' || f.eyeShape === 'doll' ? 0.075 : 0)) *
+        outerBoost;
+      const lowerLashThick = (0.065 + f.eyeliner * 0.06) * (0.85 + Math.max(0, ex) * 0.25);
+
+      // Inside eye aperture
+      if (distTop >= 0 && distBot >= 0) {
+        // 1. Spherical Sclera Shading + Upper Lid Cast Shadow + Rosy Inner Caruncle
+        const lidAo = smoothstep(0.0, 0.44, distTop);
+        const sideCurve = smoothstep(1.04, 0.35, Math.abs(ex));
+        const scleraShade = lerp(0.64, 1.03, lidAo) * lerp(0.86, 1.02, sideCurve);
+        let eyePixel = shadeRgb255(scleraCol, scleraShade);
+
+        // Warm inner corner (caruncle / tearduct at -ex) & subtle outer-corner tint
+        if (ex < -0.68) {
+          const caruncle = smoothstep(-0.68, -0.98, ex);
+          eyePixel = mixRgb255(eyePixel, [216, 152, 148], caruncle * 0.42);
+        } else if (ex > 0.72) {
+          eyePixel = mixRgb255(eyePixel, [205, 178, 174], smoothstep(0.72, 1.02, ex) * 0.22);
+        }
+
+        // 2. High-Detail Multi-Layered Iris & Pupil
+        const effIrisScale = irisScale * irisSizeMult;
+        const ix = ex / (0.56 * effIrisScale);
+        const iy = (ry - (upper + lower) * 0.38) / (0.68 * effIrisScale);
+        const ir = Math.hypot(ix, iy);
+        const baseIris = ei % 2 === 1 ? eyeCol2 : eyeCol;
+
+        if (ir < 1.05) {
+          const angle = Math.atan2(iy, ix);
+          // Fine radial iris stroma fibers + concentric ring texture
+          const fiber =
+            Math.sin(angle * 18 + seedNum * 0.1) * 0.11 +
+            Math.sin(angle * 32 - ir * 4.5) * 0.065 +
+            Math.cos(angle * 9 + ir * 3.0) * 0.05;
+          // Deep shaded upper third under upper lash -> bright luminous lower crescent!
+          const upperShadow = smoothstep(0.62, -0.32, iy);
+          const crescentGlow =
+            Math.exp(-Math.pow((iy + 0.44) / 0.34, 2)) *
+            (1 - ir * 0.38) *
+            (0.46 + eyeGlowAmt * 0.45);
+          const baseLight = lerp(0.54, 1.18, upperShadow) + fiber + crescentGlow + eyeGlowAmt * 0.28;
+          let irisPix = shadeRgb255(baseIris, baseLight);
+
+          // Inner warm/secondary collarette ring around pupil
+          if (ir > 0.34 && ir < 0.62) {
+            const collar = Math.exp(-Math.pow((ir - 0.47) / 0.11, 2));
+            const collarTint =
+              ei % 2 === 1 ? shadeRgb255(eyeCol, 1.24) : shadeRgb255(eyeCol2, 1.28);
+            irisPix = mixRgb255(irisPix, collarTint, collar * 0.38);
+          }
+
+          // Deep outer limbal ring for ultra-clean readability at every resolution
+          const limbal = smoothstep(0.75, 0.99, ir);
+          irisPix = mixRgb255(irisPix, shadeRgb255(baseIris, 0.22), limbal * 0.92);
+
+          // 10 Expressive Pupil Styles
+          const { isPupil, pupilCol, irisOverride } = evaluatePupilStyle(
+            f.pupilStyle,
+            ix,
+            iy,
+            ir,
+            angle,
+            baseIris,
+          );
+          if (irisOverride) irisPix = irisOverride;
+          if (isPupil) irisPix = pupilCol;
+
+          const irisAlpha = smoothstep(1.05, 0.86, ir);
+          eyePixel = mixRgb255(eyePixel, irisPix, irisAlpha);
+
+          // Upper lid shadow cast onto top edge of iris
+          const irisTopAo = smoothstep(0.0, 0.28, distTop);
+          eyePixel = shadeRgb255(eyePixel, lerp(0.66, 1.0, irisTopAo));
+
+          // 5 Specular Catchlight Styles
+          eyePixel = applyEyeCatchlight(eyePixel, eyeHighlight, ix, iy, ir, baseIris, eyeGlowAmt);
+        }
+
+        col = eyePixel;
+      }
+
+      // Bold sculpted upper lash line & soft lower lash definition
+      if (ry >= upper - 0.045 && ry <= upper + lashThick) {
+        const lashDark: Rgb = [20, 16, 22];
+        const topFade = smoothstep(upper + lashThick, upper + lashThick * 0.22, ry);
+        const edgeFade = smoothstep(1.04, 0.86, Math.abs(ex));
+        col = mixRgb255(col, lashDark, clamp(topFade * edgeFade * 0.96, 0, 0.97));
+      } else if (ry <= lower + 0.025 && ry >= lower - lowerLashThick) {
+        const lowerCol = shadeRgb255(eyebrowCol, 0.48);
+        const botFade = smoothstep(lower - lowerLashThick, lower, ry);
+        const edgeFade = smoothstep(1.02, 0.72, Math.abs(ex));
+        col = mixRgb255(col, lowerCol, clamp(botFade * edgeFade * 0.68, 0, 0.74));
+      }
+    }
+
+    return col;
+  };
+
+  paintRegion(faceRect, (lu, lv, px, py) => {
     const dx = lu - 0.5;
     const dxAbs = Math.abs(dx);
     const frontMask = clamp(1 - dxAbs / 0.34, 0, 1);
@@ -852,14 +1082,28 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
       }
     }
 
-    // --- I. Ultra-Expressive Multi-Layered Eyes (compensated for spherical U-circumference stretch!) ---
-    const scaleMult = eyeCount > 2 ? 0.78 : 1.0;
-    const rxBase = 0.044 * eyeScale * scaleMult;
-    const ryBase = 0.056 * eyeScale * scaleMult;
+    // --- I. Ultra-Expressive 2×2 Supersampled Eyes + Per-Pixel Animated Blink Map ---
+    const du = 0.25 / faceW;
+    const dv = 0.25 / faceH;
+    const blinkIdx = ((py - faceY0) * faceW + (px - faceX0)) * 4;
 
     for (let ei = 0; ei < eyeCenters.length; ei++) {
       const [eu, ev, sideSign] = eyeCenters[ei];
-      // Local eye coords, mirrored horizontally so +ex is always the OUTER canthus!
+      if (Math.abs(lu - eu) > rxBase * 1.95 || Math.abs(lv - ev) > ryBase * 2.15) continue;
+
+      // 2×2 subpixel supersampling inside eye bounds for razor-sharp lashes, irises & glints!
+      const s0 = evaluateOpenEyeSample(lu - du, lv - dv, col, ei, eu, ev, sideSign);
+      const s1 = evaluateOpenEyeSample(lu + du, lv - dv, col, ei, eu, ev, sideSign);
+      const s2 = evaluateOpenEyeSample(lu - du, lv + dv, col, ei, eu, ev, sideSign);
+      const s3 = evaluateOpenEyeSample(lu + du, lv + dv, col, ei, eu, ev, sideSign);
+      const baseBeforeEye = col;
+      col = [
+        (s0[0] + s1[0] + s2[0] + s3[0]) * 0.25,
+        (s0[1] + s1[1] + s2[1] + s3[1]) * 0.25,
+        (s0[2] + s1[2] + s2[2] + s3[2]) * 0.25,
+      ];
+
+      // Encode closed-eyelid RGB + downward eyelid sweep threshold (alpha) into blinkRgba
       const rawX = (lu - eu) / rxBase;
       const rawY = (lv - ev) / ryBase;
       const tilt = f.eyeTilt * 0.65 * (sideSign === 0 ? 0 : sideSign);
@@ -867,138 +1111,45 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
       const sinA = Math.sin(tilt);
       const rx = rawX * cosA + rawY * sinA;
       const ry = -rawX * sinA + rawY * cosA;
-      const ex = sideSign < 0 ? -rx : rx; // +ex outer corner, -ex inner corner
+      const ex = sideSign < 0 ? -rx : rx;
 
-      if (Math.abs(ex) > 1.65 || Math.abs(ry) > 1.75) continue;
+      if (Math.abs(ex) < 1.12) {
+        const { upper, lower } = evaluateEyeShape(f.eyeShape, ex, eyelidOpenness);
+        const topBound = upper + 0.26 + f.eyeliner * 0.12;
+        const botBound = lower - 0.14 - f.eyeliner * 0.06;
+        if (upper > lower && ry <= topBound && ry >= botBound) {
+          // Per-pixel top-to-bottom eyelid sweep progress in [0.02..0.96]
+          const sweepT = clamp((topBound - ry) / Math.max(0.08, topBound - botBound), 0.02, 0.96);
+          let closedCol: Rgb = baseBeforeEye;
 
-      // Evaluate eyelid opening curve (upperLid(ex) and lowerLid(ex)) per EyeShape
-      const { upper, lower, irisScale } = evaluateEyeShape(f.eyeShape, ex);
-      const inHoriz = Math.abs(ex) < 1.04;
-
-      if (f.headFamily === 'mechanical') {
-        const d = Math.hypot(ex * 0.9, ry * 1.05);
-        if (d < 1.05) {
-          if (d > 0.85) col = [30, 38, 46];
-          else if (d > 0.34) col = shadeRgb255(ei % 2 === 1 ? eyeCol2 : eyeCol, 1.05 - d * 0.35);
-          else col = [238, 252, 255];
-        }
-        continue;
-      }
-
-      if (f.headFamily === 'skeletal') {
-        const d = Math.hypot(ex * 0.92, ry * 0.92);
-        if (d < 1.08) {
-          col = [16, 13, 16];
-          if (d < 0.34) col = mixRgb255(col, ei % 2 === 1 ? eyeCol2 : eyeCol, smoothstep(0.34, 0.08, d));
-        }
-        continue;
-      }
-
-      // Upper eyelid crease line above the eye opening
-      if (inHoriz && Math.abs(ry - (upper + 0.36)) < 0.095) {
-        const creaseMask = smoothstep(1.0, 0.55, Math.abs(ex)) * smoothstep(0.095, 0.02, Math.abs(ry - (upper + 0.36)));
-        col = mixRgb255(col, shadeRgb255(skinShadow, 0.64), clamp(creaseMask * 0.52, 0, 0.55));
-      }
-
-      // Winged eyeliner extending slightly past outer corner (+ex)
-      if (f.eyeliner > 0.02 && ex > 0.72 && ex < 1.48) {
-        const wingY = upper + (ex - 0.85) * 0.36;
-        const wingT = (0.12 + f.eyeliner * 0.14) * clamp(1 - (ex - 0.82) / 0.66, 0, 1);
-        if (Math.abs(ry - wingY) < wingT) {
-          const linerCol = mixRgb255([18, 16, 22], makeupCol, 0.25);
-          col = mixRgb255(col, linerCol, clamp(f.eyeliner * 0.95, 0, 0.95));
-        }
-      }
-
-      if (inHoriz && upper > lower) {
-        const distTop = upper - ry;
-        const distBot = ry - lower;
-        const lashThick = 0.17 + f.eyeliner * 0.13 + (f.eyeShape === 'anime_ps1' ? 0.09 : 0);
-        const lowerLashThick = 0.075 + f.eyeliner * 0.07;
-
-        // Inside the eye aperture!
-        if (distTop >= 0 && distBot >= 0) {
-          // 1. Sclera with soft upper eyelid shadow & subtle inner-corner pink warmth
-          const lidAo = smoothstep(0.0, 0.42, distTop);
-          const cornerWarm = smoothstep(0.55, 1.0, Math.abs(ex)) * 0.22;
-          let eyePixel = shadeRgb255(scleraCol, lerp(0.68, 1.02, lidAo));
-          eyePixel = mixRgb255(eyePixel, [215, 168, 162], cornerWarm);
-
-          // 2. Iris & Pupil (centered slightly inside opening)
-          const ix = ex / (0.56 * irisScale);
-          const iy = (ry - (upper + lower) * 0.42) / (0.68 * irisScale);
-          const ir = Math.hypot(ix, iy);
-          const baseIris = ei % 2 === 1 ? eyeCol2 : eyeCol;
-
-          if (ir < 1.04) {
-            const angle = Math.atan2(iy, ix);
-            // Radial iris fibers (classic hand-painted JRPG eye detail!)
-            const fiber =
-              Math.sin(angle * 16 + seedNum * 0.1) * 0.12 +
-              Math.sin(angle * 28 - ir * 4) * 0.07;
-            // Upper-lid iris shadow + lower crescent luminous glow!
-            const upperDark = smoothstep(0.55, -0.35, iy);
-            const crescentGlow = Math.exp(-Math.pow((iy + 0.42) / 0.36, 2)) * (1 - ir * 0.45) * 0.42;
-            let irisPix = shadeRgb255(baseIris, lerp(0.58, 1.16, upperDark) + fiber + crescentGlow);
-
-            // Outer dark limbal ring for crisp PS1 readability
-            const limbal = smoothstep(0.76, 0.98, ir);
-            irisPix = mixRgb255(irisPix, shadeRgb255(baseIris, 0.28), limbal * 0.88);
-
-            // Inner golden/secondary collarette ring
-            if (ir > 0.32 && ir < 0.56) {
-              irisPix = mixRgb255(irisPix, shadeRgb255(eyeCol2, 1.24), 0.28);
+          if (f.headFamily === 'mechanical') {
+            closedCol = shadeRgb255(metal, 0.62 + sweepT * 0.14);
+            if (Math.abs(ry - (upper + lower) * 0.5) < 0.09) closedCol = [22, 28, 36];
+          } else if (f.headFamily === 'skeletal') {
+            closedCol = [16, 13, 16];
+          } else {
+            // Smooth warm closed eyelid skin + optional eyeshadow + graceful curved closed lash line
+            const lidCurve = lerp(0.95, 0.88, sweepT);
+            closedCol = shadeRgb255(baseBeforeEye, lidCurve);
+            if (eyeshadowAmt > 0.01) {
+              closedCol = mixRgb255(closedCol, makeupCol, clamp(eyeshadowAmt * 0.42 * (1 - sweepT * 0.5), 0, 0.48));
             }
-
-            // 6 Pupil Styles
-            let isPupil = false;
-            let pupilCol: Rgb = [14, 15, 22];
-            if (f.pupilStyle === 'round') {
-              isPupil = ir < 0.42;
-            } else if (f.pupilStyle === 'slit') {
-              isPupil = Math.abs(ix) < 0.17 * (1 - iy * iy * 0.45) && Math.abs(iy) < 0.84;
-            } else if (f.pupilStyle === 'ring') {
-              isPupil = ir < 0.48 && ir > 0.26;
-              if (ir <= 0.26) irisPix = shadeRgb255(baseIris, 1.48);
-            } else if (f.pupilStyle === 'cross') {
-              isPupil = (Math.abs(ix) < 0.16 && Math.abs(iy) < 0.72) || (Math.abs(iy) < 0.16 && Math.abs(ix) < 0.72);
-            } else if (f.pupilStyle === 'void') {
-              isPupil = ir < 0.82;
-              pupilCol = [10, 10, 16];
-            } else if (f.pupilStyle === 'cyber') {
-              isPupil = ir < 0.32;
-              if (Math.abs(ir - 0.62) < 0.08) irisPix = [225, 250, 255];
-            }
-
-            if (isPupil) {
-              irisPix = pupilCol;
-            }
-
-            const irisAlpha = smoothstep(1.04, 0.88, ir);
-            eyePixel = mixRgb255(eyePixel, irisPix, irisAlpha);
-
-            // Dual Specular Catchlights (makes the character look ALIVE!)
-            const g1 = Math.hypot(ix + 0.34, iy - 0.38);
-            const g2 = Math.hypot(ix - 0.32, iy + 0.34);
-            if (g1 < 0.26) {
-              eyePixel = mixRgb255(eyePixel, [255, 255, 255], smoothstep(0.26, 0.08, g1));
-            } else if (g2 < 0.14) {
-              eyePixel = mixRgb255(eyePixel, [242, 248, 255], smoothstep(0.14, 0.04, g2) * 0.82);
+            // Resting closed lash arc gracefully follows the lower contour
+            const closedArcY = lower + (upper - lower) * 0.16 - 0.06 * (1 - ex * ex);
+            const lashBand = 0.14 + f.eyeliner * 0.1;
+            const dLash = Math.abs(ry - closedArcY);
+            if (dLash < lashBand && Math.abs(ex) < 1.02) {
+              const lashMask = smoothstep(lashBand, lashBand * 0.22, dLash) * smoothstep(1.02, 0.78, Math.abs(ex));
+              closedCol = mixRgb255(closedCol, [22, 18, 24], clamp(lashMask * 0.95, 0, 0.96));
             }
           }
 
-          col = eyePixel;
-        }
-
-        // Bold upper lash line & subtle lower lash line
-        if (ry >= upper - 0.04 && ry <= upper + lashThick) {
-          const lashDark: Rgb = [22, 18, 24];
-          const mask = smoothstep(upper + lashThick, upper + lashThick * 0.25, ry);
-          col = mixRgb255(col, lashDark, clamp(mask * 0.94, 0, 0.96));
-        } else if (ry <= lower + 0.02 && ry >= lower - lowerLashThick) {
-          const lowerCol = shadeRgb255(eyebrowCol, 0.55);
-          const mask = smoothstep(lower - lowerLashThick, lower, ry);
-          col = mixRgb255(col, lowerCol, clamp(mask * 0.65, 0, 0.72));
+          if (blinkIdx >= 0 && blinkIdx + 3 < blinkRgba.length) {
+            blinkRgba[blinkIdx] = clamp(Math.round(closedCol[0]), 0, 255);
+            blinkRgba[blinkIdx + 1] = clamp(Math.round(closedCol[1]), 0, 255);
+            blinkRgba[blinkIdx + 2] = clamp(Math.round(closedCol[2]), 0, 255);
+            blinkRgba[blinkIdx + 3] = clamp(Math.round(sweepT * 255), 5, 246);
+          }
         }
       }
     }
@@ -1058,6 +1209,11 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     width: size,
     height: size,
     rgba,
+    blinkFace: {
+      width: faceW,
+      height: faceH,
+      rgba: blinkRgba,
+    },
     hash: (h >>> 0).toString(16).padStart(8, '0'),
     regions: ATLAS_REGION_LIST.map((r) => ({
       id: r.id,
@@ -1067,31 +1223,219 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   };
 }
 
+function evaluatePupilStyle(
+  style: PupilStyle,
+  ix: number,
+  iy: number,
+  ir: number,
+  angle: number,
+  baseIris: Rgb,
+): { isPupil: boolean; pupilCol: Rgb; irisOverride: Rgb | null } {
+  const dark: Rgb = [12, 13, 20];
+  switch (style) {
+    case 'slit':
+      return {
+        isPupil: Math.abs(ix) < 0.16 * (1 - iy * iy * 0.45) && Math.abs(iy) < 0.84,
+        pupilCol: dark,
+        irisOverride: null,
+      };
+    case 'ring':
+      return {
+        isPupil: ir < 0.48 && ir > 0.26,
+        pupilCol: dark,
+        irisOverride: ir <= 0.26 ? shadeRgb255(baseIris, 1.52) : null,
+      };
+    case 'cross':
+      return {
+        isPupil:
+          (Math.abs(ix) < 0.15 && Math.abs(iy) < 0.72) ||
+          (Math.abs(iy) < 0.15 && Math.abs(ix) < 0.72),
+        pupilCol: dark,
+        irisOverride: null,
+      };
+    case 'star': {
+      // 4-point arcane star pupil
+      const starR = 0.26 + 0.34 * Math.pow(Math.abs(Math.cos(angle * 2)), 2.2);
+      return {
+        isPupil: ir < starR,
+        pupilCol: dark,
+        irisOverride: Math.abs(ir - starR) < 0.08 ? shadeRgb255(baseIris, 1.48) : null,
+      };
+    }
+    case 'heart': {
+      const hx = ix * 1.9;
+      const hy = (iy - 0.06) * 1.9;
+      const eq = Math.pow(hx * hx + hy * hy - 0.52, 3) - hx * hx * hy * hy * hy * 1.25;
+      return {
+        isPupil: eq < 0,
+        pupilCol: [28, 12, 24],
+        irisOverride: null,
+      };
+    }
+    case 'diamond':
+      return {
+        isPupil: Math.abs(ix) * 1.25 + Math.abs(iy) * 0.85 < 0.56,
+        pupilCol: dark,
+        irisOverride: null,
+      };
+    case 'goat':
+      return {
+        isPupil: Math.abs(iy) < 0.2 * (1 - ix * ix * 0.25) && Math.abs(ix) < 0.68,
+        pupilCol: dark,
+        irisOverride: null,
+      };
+    case 'void':
+      return { isPupil: ir < 0.84, pupilCol: [9, 9, 14], irisOverride: null };
+    case 'cyber':
+      return {
+        isPupil: ir < 0.3,
+        pupilCol: dark,
+        irisOverride: Math.abs(ir - 0.62) < 0.08 ? [225, 250, 255] : null,
+      };
+    case 'round':
+    default:
+      return { isPupil: ir < 0.41, pupilCol: dark, irisOverride: null };
+  }
+}
+
+function applyEyeCatchlight(
+  eyePixel: Rgb,
+  style: EyeHighlightStyle,
+  ix: number,
+  iy: number,
+  ir: number,
+  baseIris: Rgb,
+  glowAmt: number,
+): Rgb {
+  if (style === 'none') return eyePixel;
+
+  if (style === 'anime_sparkle') {
+    const g1 = Math.hypot((ix + 0.36) * 0.92, (iy - 0.4) * 0.92);
+    const g2 = Math.hypot(ix - 0.34, iy + 0.34);
+    const g3 = Math.hypot(ix + 0.14, iy - 0.16);
+    if (g1 < 0.32) {
+      eyePixel = mixRgb255(eyePixel, [255, 255, 255], smoothstep(0.32, 0.1, g1));
+    }
+    if (g2 < 0.18) {
+      eyePixel = mixRgb255(eyePixel, [242, 250, 255], smoothstep(0.18, 0.05, g2) * 0.9);
+    }
+    if (g3 < 0.11) {
+      eyePixel = mixRgb255(eyePixel, [255, 255, 255], smoothstep(0.11, 0.03, g3) * 0.72);
+    }
+    return eyePixel;
+  }
+
+  if (style === 'soft') {
+    const g1 = Math.hypot(ix + 0.3, iy - 0.36);
+    if (g1 < 0.34) {
+      eyePixel = mixRgb255(eyePixel, [250, 252, 255], smoothstep(0.34, 0.04, g1) * 0.78);
+    }
+    return eyePixel;
+  }
+
+  if (style === 'ring') {
+    // Luminous bottom crescent arc + top point
+    const arc = Math.abs(ir - 0.68) < 0.11 && iy < -0.1;
+    if (arc) {
+      const tint = mixRgb255(shadeRgb255(baseIris, 1.65), [255, 255, 255], 0.55 + glowAmt * 0.3);
+      eyePixel = mixRgb255(eyePixel, tint, 0.85);
+    }
+    const g1 = Math.hypot(ix + 0.3, iy - 0.38);
+    if (g1 < 0.2) {
+      eyePixel = mixRgb255(eyePixel, [255, 255, 255], smoothstep(0.2, 0.05, g1));
+    }
+    return eyePixel;
+  }
+
+  // Default: 'dual' crisp classic catchlights
+  const g1 = Math.hypot(ix + 0.33, iy - 0.38);
+  const g2 = Math.hypot(ix - 0.32, iy + 0.35);
+  if (g1 < 0.25) {
+    eyePixel = mixRgb255(eyePixel, [255, 255, 255], smoothstep(0.25, 0.07, g1));
+  } else if (g2 < 0.14) {
+    eyePixel = mixRgb255(eyePixel, [242, 248, 255], smoothstep(0.14, 0.04, g2) * 0.84);
+  }
+  return eyePixel;
+}
+
 function evaluateEyeShape(
   shape: EyeShape,
   ex: number,
+  openness = 1.0,
 ): { upper: number; lower: number; irisScale: number } {
   const x2 = ex * ex;
   const arch = Math.sqrt(Math.max(0, 1 - x2 * 0.96));
+  const open = clamp(openness, 0.25, 1.15);
+
+  let upper = arch * 0.82 + ex * 0.06;
+  let lower = -arch * 0.62 + ex * 0.04;
+  let irisScale = 1.0;
+
   switch (shape) {
     case 'round':
-      return { upper: arch * 0.96, lower: -arch * 0.88, irisScale: 1.05 };
+      upper = arch * 0.96;
+      lower = -arch * 0.88;
+      irisScale = 1.06;
+      break;
     case 'sharp':
-      return { upper: arch * 0.72 + ex * 0.16, lower: -arch * 0.46 + ex * 0.14, irisScale: 0.92 };
+      upper = arch * 0.72 + ex * 0.18;
+      lower = -arch * 0.46 + ex * 0.14;
+      irisScale = 0.92;
+      break;
     case 'anime_ps1':
-      return { upper: arch * 1.12, lower: -arch * 0.96, irisScale: 1.2 };
+      upper = arch * 1.14;
+      lower = -arch * 0.96;
+      irisScale = 1.22;
+      break;
+    case 'heroic':
+      upper = arch * 0.78 + ex * 0.1 - 0.06 * Math.max(0, -ex);
+      lower = -arch * 0.56 + ex * 0.08;
+      irisScale = 0.96;
+      break;
+    case 'fox':
+      upper = arch * 0.74 + ex * 0.32;
+      lower = -arch * 0.44 + ex * 0.26;
+      irisScale = 0.98;
+      break;
+    case 'sleepy':
+      upper = arch * 0.44 - ex * 0.08;
+      lower = -arch * 0.64 - ex * 0.04;
+      irisScale = 1.02;
+      break;
+    case 'doll':
+      upper = arch * 1.24;
+      lower = -arch * 1.08;
+      irisScale = 1.28;
+      break;
     case 'droopy':
-      return { upper: arch * 0.82 - ex * 0.2, lower: -arch * 0.66 - ex * 0.08, irisScale: 1.0 };
+      upper = arch * 0.82 - ex * 0.22;
+      lower = -arch * 0.66 - ex * 0.08;
+      irisScale = 1.0;
+      break;
     case 'wide':
-      return { upper: arch * 1.06, lower: -arch * 0.92, irisScale: 0.88 };
+      upper = arch * 1.08;
+      lower = -arch * 0.92;
+      irisScale = 0.88;
+      break;
     case 'narrow':
-      return { upper: arch * 0.46, lower: -arch * 0.38, irisScale: 0.9 };
+      upper = arch * 0.46;
+      lower = -arch * 0.38;
+      irisScale = 0.9;
+      break;
     case 'cat':
-      return { upper: arch * 0.84 + ex * 0.26, lower: -arch * 0.62 + ex * 0.22, irisScale: 1.08 };
+      upper = arch * 0.84 + ex * 0.26;
+      lower = -arch * 0.62 + ex * 0.22;
+      irisScale = 1.08;
+      break;
     case 'almond':
     default:
-      return { upper: arch * 0.82 + ex * 0.06, lower: -arch * 0.62 + ex * 0.04, irisScale: 1.0 };
+      break;
   }
+
+  // Apply user eyelid openness around the lower eyelid baseline
+  const span = Math.max(0.06, upper - lower);
+  const adjustedUpper = lower + span * open;
+  return { upper: adjustedUpper, lower, irisScale };
 }
 
 /**

@@ -24,34 +24,37 @@ export interface DetailSegments {
 export function getDetailSegments(detail: TopologyDetailLevel): DetailSegments {
   switch (detail) {
     case 'low':
+      // PS1 Autêntico (target 600..2,200 tris)
       return {
         torsoRadial: 8,
-        limbRadial: 6,
-        headRadial: 12,
+        limbRadial: 5,
+        headRadial: 10,
         headStacks: 8,
         hornRadial: 5,
         tailRadial: 5,
         garmentRadial: 8,
       };
     case 'medium':
+      // N64 / Dreamcast (target 1,800..5,500 tris)
       return {
-        torsoRadial: 12,
-        limbRadial: 8,
-        headRadial: 16,
+        torsoRadial: 14,
+        limbRadial: 9,
+        headRadial: 18,
         headStacks: 10,
         hornRadial: 7,
-        tailRadial: 6,
-        garmentRadial: 12,
+        tailRadial: 7,
+        garmentRadial: 14,
       };
     case 'high':
+      // Retrô HD — Quake 1–2 / Half-Life 1 (target 4,000..12,000 tris)
       return {
-        torsoRadial: 16,
-        limbRadial: 10,
-        headRadial: 20,
-        headStacks: 12,
-        hornRadial: 8,
-        tailRadial: 8,
-        garmentRadial: 16,
+        torsoRadial: 22,
+        limbRadial: 14,
+        headRadial: 28,
+        headStacks: 14,
+        hornRadial: 10,
+        tailRadial: 10,
+        garmentRadial: 22,
       };
   }
 }

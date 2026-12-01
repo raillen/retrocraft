@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { evaluateBlinkWeight, SINGLE_BLINK_DURATION_SEC } from '../../animation/blink';
+import { fnv1a32 } from '../../domain/prng';
 import type {
   AnimationClipId,
   BuiltCharacterAsset,
@@ -65,6 +67,10 @@ export class StudioViewport {
   private timerId: number | null = null;
   private lastTimeMs = 0;
   private animTimeAcc = 0;
+  private blinkClockSec = 0;
+  private blinkSeedOffset = 0;
+  private forcedBlinkElapsed: number | null = null;
+  private blinkOverride: number | null = null;
   private renderScheduled = false;
 
   constructor(container: HTMLElement, initialOptions: ViewportOptions) {
@@ -232,11 +238,15 @@ export class StudioViewport {
     }
 
     this.currentAsset = asset;
+    this.blinkSeedOffset = fnv1a32(asset.definition.seed) & 0xffff;
     const fogHex = THEME_BG[this.options.theme];
     const built = buildThreeCharacter(asset, fogHex, false);
     built.wireframeMesh.visible = this.options.showWireframe;
     built.skeletonHelper.visible = this.options.showSkeleton;
     built.socketGroup.visible = this.options.showSockets;
+    if (this.blinkOverride !== null) {
+      built.materialBundle.setBlinkAmount(this.blinkOverride);
+    }
 
     this.character = built;
     this.scene.add(built.rootGroup);
@@ -255,6 +265,25 @@ export class StudioViewport {
       this.requestRender();
     }
     this.syncLoopState();
+  }
+
+  /** Triggers an immediate organic eye-blink preview (works even while paused). */
+  public triggerBlink(): void {
+    if (this.disposed || !this.character) return;
+    this.blinkOverride = null;
+    this.forcedBlinkElapsed = 0;
+    this.syncLoopState();
+    this.requestRender();
+  }
+
+  /** Optionally holds eyelid blink closure at [0..1] (or null to resume normal animation). */
+  public setBlinkOverride(amount: number | null): void {
+    if (this.disposed) return;
+    this.blinkOverride = amount === null ? null : Math.max(0, Math.min(1, amount));
+    if (this.character) {
+      this.character.materialBundle.setBlinkAmount(this.blinkOverride ?? 0);
+    }
+    this.requestRender();
   }
 
   public updateShaderSettings(settings: RetroShaderSettings): void {
@@ -422,9 +451,15 @@ export class StudioViewport {
   }
 
   private needsContinuousLoop(): boolean {
+    const canBlink =
+      this.options.isPlaying &&
+      Boolean(this.currentAsset?.definition.facial.blinkEnabled) &&
+      (this.currentAsset?.definition.facial.eyeCount ?? 0) > 0;
     return (
       this.options.autoRotate ||
-      (this.options.isPlaying && this.options.clipId !== 'rest')
+      (this.options.isPlaying && this.options.clipId !== 'rest') ||
+      canBlink ||
+      this.forcedBlinkElapsed !== null
     );
   }
 
@@ -437,6 +472,9 @@ export class StudioViewport {
       }
     } else {
       this.stopLoop();
+      if (this.character && this.blinkOverride === null) {
+        this.character.materialBundle.setBlinkAmount(0);
+      }
     }
   }
 
@@ -458,7 +496,7 @@ export class StudioViewport {
       this.timerId = window.setTimeout(() => {
         this.timerId = null;
         this.tick();
-      }, 150);
+      }, this.forcedBlinkElapsed !== null ? 45 : 150);
     } else {
       this.rafId = requestAnimationFrame(() => {
         this.rafId = null;
@@ -485,12 +523,42 @@ export class StudioViewport {
       }
     }
 
+    // Advance organic blinking animation
+    if (this.character && this.currentAsset) {
+      if (this.blinkOverride !== null) {
+        this.character.materialBundle.setBlinkAmount(this.blinkOverride);
+      } else {
+        if (this.options.isPlaying) {
+          this.blinkClockSec += dt;
+        }
+        if (this.forcedBlinkElapsed !== null) {
+          this.forcedBlinkElapsed += dt;
+          if (this.forcedBlinkElapsed >= SINGLE_BLINK_DURATION_SEC) {
+            this.forcedBlinkElapsed = null;
+          }
+        }
+        const f = this.currentAsset.definition.facial;
+        const autoTime = this.options.isPlaying && f.blinkEnabled && f.eyeCount > 0 ? this.blinkClockSec : -1;
+        const blinkWeight = evaluateBlinkWeight(
+          autoTime,
+          f.blinkRate ?? 'natural',
+          this.blinkSeedOffset,
+          this.forcedBlinkElapsed,
+        );
+        this.character.materialBundle.setBlinkAmount(blinkWeight);
+      }
+    }
+
     if (this.options.autoRotate) {
       this.controls.update();
     }
 
     this.renderFrame();
-    this.scheduleNextTick();
+    if (this.needsContinuousLoop()) {
+      this.scheduleNextTick();
+    } else {
+      this.stopLoop();
+    }
   }
 
   public requestRender(): void {

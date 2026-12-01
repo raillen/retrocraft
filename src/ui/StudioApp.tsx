@@ -32,12 +32,18 @@ import {
   cloneCharacterDefinition,
   getPresetById,
 } from '../domain/presets';
-import { RENDER_PROFILE_LIST, RENDER_PROFILES } from '../domain/profiles';
+import {
+  MODELING_TIER_LIST,
+  MODELING_TIERS,
+  RENDER_PROFILE_LIST,
+  RENDER_PROFILES,
+} from '../domain/profiles';
 import { randomizeCharacter } from '../domain/randomize';
 import type {
   AnimationClipId,
   BuiltCharacterAsset,
   CharacterDefinition,
+  ModelingTierId,
   RenderProfileId,
 } from '../domain/types';
 import { downloadDataUrlPng } from '../export/exporters';
@@ -76,13 +82,16 @@ declare global {
       presetId: string;
       seed: string;
       profileId: string;
+      modelingTierId: string;
       triangleCount: number;
+      triangleBudgetMax: number;
       boneCount: number;
       socketCount: number;
       nodeCount: number;
       armChainCount: number;
       validationPassed: boolean;
       geometryHash: string;
+      setBlinkOverride?: (amount: number | null) => void;
     };
   }
 }
@@ -131,13 +140,16 @@ export const StudioApp: React.FC = () => {
       presetId: asset.definition.presetId,
       seed: asset.definition.seed,
       profileId: asset.definition.profileId,
+      modelingTierId: asset.modelingTier.id,
       triangleCount: asset.mesh.triangleCount,
+      triangleBudgetMax: asset.modelingTier.triangleBudgetMax,
       boneCount: asset.skeleton.bones.length,
       socketCount: asset.morphology.sockets.length,
       nodeCount: asset.definition.nodes.length,
       armChainCount: asset.morphology.capabilities.armChainCount,
       validationPassed: asset.validation.passed,
       geometryHash: asset.geometryHash,
+      setBlinkOverride: (amount: number | null) => viewportRef.current?.setBlinkOverride(amount),
     };
   }, [asset]);
 
@@ -199,11 +211,26 @@ export const StudioApp: React.FC = () => {
       if (!prof) return;
       handleUpdateDefinition((draft) => {
         draft.profileId = profileId;
+        draft.visual.modelingTier = prof.defaultModelingTier;
         draft.visual.atlasResolution = prof.defaultAtlasResolution;
         draft.visual.topologyDetail = prof.defaultTopologyDetail;
         draft.visual.shader = { ...prof.shader };
       });
       notify(`Perfil aplicado: ${prof.shortLabel}`);
+    },
+    [handleUpdateDefinition, notify],
+  );
+
+  const handleSelectModelingTier = useCallback(
+    (tierId: ModelingTierId) => {
+      const tier = MODELING_TIERS[tierId];
+      if (!tier) return;
+      handleUpdateDefinition((draft) => {
+        draft.visual.modelingTier = tierId;
+        draft.visual.topologyDetail = tier.topologyDetail;
+        draft.visual.atlasResolution = tier.defaultAtlasResolution;
+      });
+      notify(`Modelagem: ${tier.shortLabel} (≤ ${tier.triangleBudgetMax.toLocaleString('pt-BR')} tris)`);
     },
     [handleUpdateDefinition, notify],
   );
@@ -412,129 +439,165 @@ export const StudioApp: React.FC = () => {
           )}
         </div>
 
-        {/* TOP-LEFT FLOATING BAR: Brand + Inline Tabular Telemetry */}
-        <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[calc(100%-22rem)]">
-          <div className="pointer-events-auto flex items-center gap-2 h-10 px-3 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
-            <div className="w-6 h-6 rounded-md bg-[#0f6858] dark:bg-[#14967f] text-white flex items-center justify-center shrink-0">
-              <Boxes className="w-3.5 h-3.5" />
+        {/* UNIFIED TOP FLOATING BAR: Zero-overlap justify-between layout across desktop & mobile */}
+        <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">
+          {/* Left: Brand + Compact Tabular Telemetry */}
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="pointer-events-auto flex items-center gap-2 h-10 px-2.5 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs shrink-0">
+              <div className="w-6 h-6 rounded-md bg-[#0f6858] dark:bg-[#14967f] text-white flex items-center justify-center shrink-0">
+                <Boxes className="w-3.5 h-3.5" />
+              </div>
+              <h1 className="text-xs font-bold tracking-tight text-[#17212b] dark:text-[#e6edf5] whitespace-nowrap">
+                RetroCraft Studio
+              </h1>
+              <button
+                type="button"
+                onClick={() => setAboutOpen(true)}
+                aria-label="Sobre o RetroCraft Studio e atalhos de teclado"
+                title="Sobre e atalhos"
+                className="w-7 h-7 rounded-md flex items-center justify-center text-[#53667a] hover:text-[#17212b] dark:text-[#8f9fb3] dark:hover:text-[#e6edf5] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <h1 className="text-xs font-bold tracking-tight text-[#17212b] dark:text-[#e6edf5] whitespace-nowrap">
-              RetroCraft Studio
-            </h1>
-            <button
-              type="button"
-              onClick={() => setAboutOpen(true)}
-              aria-label="Sobre o RetroCraft Studio e atalhos de teclado"
-              title="Sobre e atalhos"
-              className="w-7 h-7 rounded-md flex items-center justify-center text-[#53667a] hover:text-[#17212b] dark:text-[#8f9fb3] dark:hover:text-[#e6edf5] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-            </button>
-          </div>
 
-          {/* Inline Tabular Stats (no pills, no neon, crisp dividers) */}
-          <div
-            aria-label="Métricas do modelo atual"
-            className="pointer-events-auto hidden sm:flex items-center h-10 px-3 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs text-[11px] font-mono-tabular text-[#334155] dark:text-[#cbd5e1] divide-x divide-[#dce4ec] dark:divide-[#2a3548]"
-          >
-            <span className="pr-2.5 whitespace-nowrap">
-              <strong className="text-[#17212b] dark:text-white">{asset.mesh.triangleCount}</strong>{' '}
-              tris
-            </span>
-            <span className="px-2.5 whitespace-nowrap">
-              <strong className="text-[#17212b] dark:text-white">{definition.nodes.length}</strong>{' '}
-              nós
-            </span>
-            <span className="px-2.5 whitespace-nowrap">
-              <strong className="text-[#17212b] dark:text-white">
-                {asset.skeleton.bones.length}
-              </strong>{' '}
-              ossos
-            </span>
-            <span className="pl-2.5 whitespace-nowrap">
-              <strong className="text-[#17212b] dark:text-white">{meshKb}</strong> KB
-            </span>
-          </div>
-        </div>
-
-        {/* TOP-RIGHT FLOATING BAR: Undo/Redo, Render Profile Selector, Screenshot, Theme, Mobile Drawer */}
-        <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5">
-          <div className="pointer-events-auto hidden sm:flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={!canUndo}
-              title="Desfazer (Ctrl+Z)"
-              aria-label="Desfazer"
-              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] disabled:opacity-35"
+            {/* Inline Tabular Stats (no pills, crisp dividers, responsive so it never collides) */}
+            <div
+              aria-label="Métricas do modelo atual"
+              className="pointer-events-auto hidden sm:flex items-center h-10 px-2.5 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs text-[11px] font-mono-tabular text-[#334155] dark:text-[#cbd5e1] divide-x divide-[#dce4ec] dark:divide-[#2a3548] shrink-0"
             >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={!canRedo}
-              title="Refazer (Ctrl+Y)"
-              aria-label="Refazer"
-              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] disabled:opacity-35"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="pointer-events-auto hidden md:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
-            <label htmlFor="viewport-profile-select" className="sr-only">
-              Perfil de renderização retrô
-            </label>
-            <select
-              id="viewport-profile-select"
-              value={definition.profileId}
-              onChange={(e) => handleSelectProfile(e.target.value as RenderProfileId)}
-              className="h-8 bg-transparent text-xs font-semibold text-[#17212b] dark:text-[#e6edf5] pr-1 focus:outline-none"
-            >
-              {RENDER_PROFILE_LIST.map((prof) => (
-                <option
-                  key={prof.id}
-                  value={prof.id}
-                  className="bg-white dark:bg-[#171d28] text-[#17212b] dark:text-[#e6edf5]"
+              <span className="pr-2 whitespace-nowrap">
+                <strong
+                  className={
+                    asset.mesh.triangleCount > asset.modelingTier.triangleBudgetMax
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-[#17212b] dark:text-white'
+                  }
                 >
-                  {prof.shortLabel}
-                </option>
-              ))}
-            </select>
+                  {asset.mesh.triangleCount}
+                </strong>
+                <span className="text-[#64748b] dark:text-[#94a3b8]">
+                  /{asset.modelingTier.triangleBudgetMax}
+                </span>{' '}
+                tris
+              </span>
+              <span className="hidden 2xl:inline px-2 whitespace-nowrap">
+                <strong className="text-[#17212b] dark:text-white">{definition.nodes.length}</strong>{' '}
+                nós
+              </span>
+              <span className="pl-2 2xl:px-2 whitespace-nowrap">
+                <strong className="text-[#17212b] dark:text-white">
+                  {asset.skeleton.bones.length}
+                </strong>{' '}
+                ossos
+              </span>
+              <span className="hidden 2xl:inline pl-2 whitespace-nowrap">
+                <strong className="text-[#17212b] dark:text-white">{meshKb}</strong> KB
+              </span>
+            </div>
           </div>
 
-          <div className="pointer-events-auto flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5">
-            <button
-              type="button"
-              onClick={handleScreenshot}
-              title="Salvar captura PNG do estúdio"
-              aria-label="Salvar captura PNG"
-              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
-            >
-              <Camera className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-              title={theme === 'light' ? 'Alternar para tema escuro' : 'Alternar para tema claro'}
-              aria-label={theme === 'light' ? 'Ativar tema escuro' : 'Ativar tema claro'}
-              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
-            >
-              {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileInspectorOpen((v) => !v)}
-              aria-label={mobileInspectorOpen ? 'Fechar painel lateral' : 'Abrir painel de personalização'}
-              className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#0f6858] dark:text-[#2dd4bf] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
-            >
-              {mobileInspectorOpen ? (
-                <PanelRightClose className="w-4 h-4" />
-              ) : (
-                <PanelRightOpen className="w-4 h-4" />
-              )}
-            </button>
+          {/* Right: Undo/Redo, Modeling Tier, Render Profile, Screenshot, Theme, Mobile Drawer */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="pointer-events-auto hidden sm:flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                title="Desfazer (Ctrl+Z)"
+                aria-label="Desfazer"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] disabled:opacity-35"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                title="Refazer (Ctrl+Y)"
+                aria-label="Refazer"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] disabled:opacity-35"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="pointer-events-auto hidden lg:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+              <label htmlFor="viewport-tier-select" className="sr-only">
+                Categoria de modelagem e limite de triângulos
+              </label>
+              <select
+                id="viewport-tier-select"
+                value={asset.modelingTier.id}
+                onChange={(e) => handleSelectModelingTier(e.target.value as ModelingTierId)}
+                className="h-8 max-w-[172px] bg-transparent text-xs font-semibold text-[#0f6858] dark:text-[#2dd4bf] pr-1 focus:outline-none truncate"
+              >
+                {MODELING_TIER_LIST.map((tier) => (
+                  <option
+                    key={tier.id}
+                    value={tier.id}
+                    className="bg-white dark:bg-[#171d28] text-[#17212b] dark:text-[#e6edf5]"
+                  >
+                    {tier.shortLabel} (≤ {(tier.triangleBudgetMax / 1000).toFixed(1).replace('.0', '')}k)
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pointer-events-auto hidden md:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+              <label htmlFor="viewport-profile-select" className="sr-only">
+                Perfil de renderização retrô
+              </label>
+              <select
+                id="viewport-profile-select"
+                value={definition.profileId}
+                onChange={(e) => handleSelectProfile(e.target.value as RenderProfileId)}
+                className="h-8 max-w-[144px] bg-transparent text-xs font-semibold text-[#17212b] dark:text-[#e6edf5] pr-1 focus:outline-none truncate"
+              >
+                {RENDER_PROFILE_LIST.map((prof) => (
+                  <option
+                    key={prof.id}
+                    value={prof.id}
+                    className="bg-white dark:bg-[#171d28] text-[#17212b] dark:text-[#e6edf5]"
+                  >
+                    {prof.shortLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="pointer-events-auto flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5">
+              <button
+                type="button"
+                onClick={handleScreenshot}
+                title="Salvar captura PNG do estúdio"
+                aria-label="Salvar captura PNG"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                <Camera className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+                title={theme === 'light' ? 'Alternar para tema escuro' : 'Alternar para tema claro'}
+                aria-label={theme === 'light' ? 'Ativar tema escuro' : 'Ativar tema claro'}
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileInspectorOpen((v) => !v)}
+                aria-label={mobileInspectorOpen ? 'Fechar painel lateral' : 'Abrir painel de personalização'}
+                className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#0f6858] dark:text-[#2dd4bf] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                {mobileInspectorOpen ? (
+                  <PanelRightClose className="w-4 h-4" />
+                ) : (
+                  <PanelRightOpen className="w-4 h-4" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -877,6 +940,7 @@ export const StudioApp: React.FC = () => {
               onToggleLock={handleToggleLock}
               onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
               onCameraPreset={handleCameraPreset}
+              onTriggerBlink={() => viewportRef.current?.triggerBlink()}
             />
           )}
 
@@ -895,6 +959,7 @@ export const StudioApp: React.FC = () => {
               lockedKeys={lockedKeys}
               onToggleLock={handleToggleLock}
               onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
+              onSelectModelingTier={handleSelectModelingTier}
             />
           )}
         </div>

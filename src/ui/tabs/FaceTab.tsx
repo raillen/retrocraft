@@ -1,11 +1,13 @@
 import React from 'react';
-import { Camera, Maximize2 } from 'lucide-react';
+import { Camera, Eye, Maximize2 } from 'lucide-react';
 import type {
   BangsStyle,
+  BlinkRate,
   BrowStyle,
   BuiltCharacterAsset,
   CharacterDefinition,
   EarStyle,
+  EyeHighlightStyle,
   EyeShape,
   FacePaintStyle,
   FacialHairStyle,
@@ -17,7 +19,7 @@ import type {
   ScarStyle,
 } from '../../domain/types';
 import type { CameraPresetId } from '../../adapters/three/StudioViewport';
-import { SectionGroup, SelectControl, SliderControl } from '../components/StudioControls';
+import { SectionGroup, SelectControl, SliderControl, ToggleControl } from '../components/StudioControls';
 
 interface FaceTabProps {
   asset: BuiltCharacterAsset;
@@ -25,6 +27,7 @@ interface FaceTabProps {
   onToggleLock: (key: string) => void;
   onUpdateDefinition: (updater: (draft: CharacterDefinition) => void, label: string) => void;
   onCameraPreset?: (preset: CameraPresetId) => void;
+  onTriggerBlink?: () => void;
 }
 
 const HEAD_FAMILIES: Array<{ value: HeadFamily; label: string }> = [
@@ -88,23 +91,45 @@ const FACIAL_HAIR_STYLES: Array<{ value: FacialHairStyle; label: string }> = [
 ];
 
 const EYE_SHAPES: Array<{ value: EyeShape; label: string }> = [
-  { value: 'almond', label: 'Amendoado' },
+  { value: 'almond', label: 'Amendoado clássico' },
+  { value: 'heroic', label: 'Heroico (N64 / Dreamcast)' },
   { value: 'anime_ps1', label: 'JRPG / Anime PS1' },
+  { value: 'doll', label: 'Grande estilizado (Chibi)' },
   { value: 'round', label: 'Redondo expressivo' },
   { value: 'sharp', label: 'Afiado / Determinado' },
+  { value: 'fox', label: 'Raposa / Astuto' },
+  { value: 'cat', label: 'Felino inclinado' },
+  { value: 'sleepy', label: 'Sonolento / Calmo' },
   { value: 'droopy', label: 'Caído / Melancólico' },
   { value: 'wide', label: 'Aberto / Atento' },
   { value: 'narrow', label: 'Semicerrado / Frio' },
-  { value: 'cat', label: 'Felino inclinado' },
 ];
 
 const PUPIL_STYLES: Array<{ value: PupilStyle; label: string }> = [
   { value: 'round', label: 'Circular clássica' },
   { value: 'slit', label: 'Fenda (felino / réptil)' },
   { value: 'ring', label: 'Anel luminoso (místico)' },
+  { value: 'star', label: 'Estrela arcana' },
+  { value: 'heart', label: 'Coração estilizado' },
+  { value: 'diamond', label: 'Losango / Cristal' },
   { value: 'cross', label: 'Cruz estilizada' },
+  { value: 'goat', label: 'Horizontal (criatura)' },
   { value: 'void', label: 'Abismo escuro' },
   { value: 'cyber', label: 'Óptica cibernética' },
+];
+
+const EYE_HIGHLIGHTS: Array<{ value: EyeHighlightStyle; label: string }> = [
+  { value: 'dual', label: 'Clássico duplo' },
+  { value: 'anime_sparkle', label: 'Estrelado JRPG / Anime' },
+  { value: 'soft', label: 'Reflexo natural suave' },
+  { value: 'ring', label: 'Arco luminoso místico' },
+  { value: 'none', label: 'Sem brilho (sombrio)' },
+];
+
+const BLINK_RATES: Array<{ value: BlinkRate; label: string }> = [
+  { value: 'calm', label: 'Calmo (pausa longa)' },
+  { value: 'natural', label: 'Natural (ritmo humano)' },
+  { value: 'alert', label: 'Alerta (mais frequente)' },
 ];
 
 const BROW_STYLES: Array<{ value: BrowStyle; label: string }> = [
@@ -200,6 +225,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
   onToggleLock,
   onUpdateDefinition,
   onCameraPreset,
+  onTriggerBlink,
 }) => {
   const f = asset.definition.facial;
   const pal = asset.definition.visual.palette;
@@ -313,8 +339,38 @@ export const FaceTab: React.FC<FaceTabProps> = ({
         </div>
       </SectionGroup>
 
-      {/* 2. Eyes & Expression */}
-      <SectionGroup title="Olhos e Expressão" subtitle="Formato, pupila, inclinação e heterocromia" defaultOpen={true}>
+      {/* 2. Eyes, Expression & Blinking */}
+      <SectionGroup
+        title="Olhos, Expressão e Piscada"
+        subtitle="12 formatos, 10 pupilas, brilhos e piscar animado"
+        defaultOpen={true}
+      >
+        <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#e2e8f0] dark:border-[#242e40]">
+          <ToggleControl
+            label="Piscar olhos automaticamente"
+            checked={f.blinkEnabled ?? true}
+            onChange={(v) => setFace('blinkEnabled', v, 'Piscar olhos automaticamente')}
+          />
+          {onTriggerBlink && (
+            <button
+              type="button"
+              onClick={onTriggerBlink}
+              disabled={f.eyeCount <= 0}
+              className="shrink-0 h-7 px-2.5 rounded-md border border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1e2636] text-[#0f6858] dark:text-[#2dd4bf] text-[11px] font-semibold flex items-center gap-1 hover:border-[#0f6858] dark:hover:border-[#2dd4bf] disabled:opacity-40 transition-colors"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Piscar
+            </button>
+          )}
+        </div>
+        {(f.blinkEnabled ?? true) && (
+          <SelectControl
+            label="Ritmo de piscada"
+            value={f.blinkRate ?? 'natural'}
+            options={BLINK_RATES}
+            onChange={(v) => setFace('blinkRate', v, 'Ritmo de piscada')}
+          />
+        )}
         <SliderControl
           label="Quantidade de olhos (0–6)"
           value={f.eyeCount}
@@ -340,7 +396,19 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           label="Pupila"
           value={f.pupilStyle}
           options={PUPIL_STYLES}
+          lockKey="facial.pupilStyle"
+          locked={lockedKeys.has('facial.pupilStyle')}
+          onToggleLock={onToggleLock}
           onChange={(v) => setFace('pupilStyle', v, 'Estilo da pupila')}
+        />
+        <SelectControl
+          label="Brilho ocular (Catchlight)"
+          value={f.eyeHighlight ?? 'dual'}
+          options={EYE_HIGHLIGHTS}
+          lockKey="facial.eyeHighlight"
+          locked={lockedKeys.has('facial.eyeHighlight')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => setFace('eyeHighlight', v, 'Estilo de brilho ocular')}
         />
         <SliderControl
           label="Tamanho dos olhos"
@@ -354,6 +422,32 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           locked={lockedKeys.has('facial.eyeScale')}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('eyeScale', v, 'Tamanho dos olhos')}
+        />
+        <SliderControl
+          label="Tamanho da íris"
+          value={f.irisSize ?? 1.0}
+          min={0.7}
+          max={1.35}
+          step={0.03}
+          unit="×"
+          defaultValue={1.0}
+          lockKey="facial.irisSize"
+          locked={lockedKeys.has('facial.irisSize')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => setFace('irisSize', v, 'Tamanho da íris')}
+        />
+        <SliderControl
+          label="Abertura das pálpebras"
+          value={f.eyelidOpenness ?? 1.0}
+          min={0.3}
+          max={1.15}
+          step={0.03}
+          unit="×"
+          defaultValue={1.0}
+          lockKey="facial.eyelidOpenness"
+          locked={lockedKeys.has('facial.eyelidOpenness')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => setFace('eyelidOpenness', v, 'Abertura das pálpebras')}
         />
         <SliderControl
           label="Espaçamento"
@@ -389,8 +483,35 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           min={0}
           max={1}
           step={0.05}
-          defaultValue={0.2}
+          defaultValue={0.25}
           onChange={(v) => setFace('eyeliner', v, 'Delineador')}
+        />
+        <SliderControl
+          label="Sombra nos olhos (Maquiagem)"
+          value={f.eyeshadow ?? 0}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0}
+          onChange={(v) => setFace('eyeshadow', v, 'Sombra nos olhos')}
+        />
+        <SliderControl
+          label="Olheiras / Profundidade"
+          value={f.eyeBags ?? 0}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0}
+          onChange={(v) => setFace('eyeBags', v, 'Olheiras e profundidade')}
+        />
+        <SliderControl
+          label="Brilho místico da íris"
+          value={f.eyeGlow ?? 0}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0}
+          onChange={(v) => setFace('eyeGlow', v, 'Brilho místico da íris')}
         />
         <div className="grid grid-cols-2 gap-1.5 mt-1.5">
           <InlineColorPicker

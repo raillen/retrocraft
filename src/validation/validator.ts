@@ -1,5 +1,6 @@
 import type {
   CompiledSkeleton,
+  ModelingTierDefinition,
   ProceduralMeshData,
   RenderProfileDefinition,
   ResolvedMorphology,
@@ -15,6 +16,7 @@ export function validateBuiltAsset(
   skeleton: CompiledSkeleton,
   morph: ResolvedMorphology,
   profile: RenderProfileDefinition,
+  modelingTier?: ModelingTierDefinition,
 ): ValidationReport {
   const issues: ValidationIssue[] = [];
   let nonFiniteValues = 0;
@@ -141,20 +143,23 @@ export function validateBuiltAsset(
     });
   }
 
-  // 5. Check triangle budget vs profile
-  if (mesh.triangleCount > profile.triangleBudgetMax) {
+  // 5. Check triangle budget vs active Modeling Tier
+  const budgetMax = modelingTier ? modelingTier.triangleBudgetMax : profile.triangleBudgetMax;
+  const tierLabel = modelingTier ? modelingTier.shortLabel : profile.shortLabel;
+  const tierId = modelingTier ? modelingTier.id : profile.defaultModelingTier;
+  if (mesh.triangleCount > budgetMax) {
     issues.push({
       id: 'budget-over',
       severity: 'warning',
       category: 'budget',
-      message: `Malha com ${mesh.triangleCount} tris excede teto do perfil ${profile.shortLabel} (${profile.triangleBudgetMax} tris).`,
+      message: `Malha com ${mesh.triangleCount} tris excede o teto da categoria ${tierLabel} (${budgetMax} tris).`,
     });
   } else {
     issues.push({
       id: 'budget-ok',
       severity: 'pass',
       category: 'budget',
-      message: `Orçamento respeitado: ${mesh.triangleCount} / ${profile.triangleBudgetMax} tris (${profile.shortLabel}).`,
+      message: `Orçamento respeitado: ${mesh.triangleCount} / ${budgetMax} tris (${tierLabel}).`,
     });
   }
 
@@ -183,7 +188,9 @@ export function validateBuiltAsset(
     errorCount,
     warningCount,
     triangleCount: mesh.triangleCount,
-    triangleBudgetMax: profile.triangleBudgetMax,
+    triangleBudgetMax: budgetMax,
+    modelingTierId: tierId,
+    modelingTierLabel: tierLabel,
     vertexCount: mesh.vertexCount,
     boneCount: skeleton.bones.length,
     socketCount: morph.sockets.length,

@@ -8,6 +8,7 @@ import type {
 import {
   createAtlasCanvasTexture,
   createAtlasDataTexture,
+  createBlinkFaceDataTexture,
   createRetroCharacterMaterial,
   type RetroMaterialBundle,
 } from './ps1Material';
@@ -19,6 +20,7 @@ export interface BuiltThreeCharacter {
   rootBone: THREE.Bone;
   materialBundle: RetroMaterialBundle;
   texture: THREE.Texture;
+  blinkTexture: THREE.DataTexture;
   wireframeMesh: THREE.LineSegments;
   skeletonHelper: THREE.SkeletonHelper;
   socketGroup: THREE.Group;
@@ -49,13 +51,19 @@ export function buildThreeCharacter(
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
-  // 2. Material & procedural atlas texture
+  // 2. Material, procedural atlas texture & animated blink face map
   const nearest = definition.visual.shader.enabled && definition.visual.shader.nearestFilter;
   const texture = useCanvasTextureForExport
     ? createAtlasCanvasTexture(atlas, nearest)
     : createAtlasDataTexture(atlas, nearest);
+  const blinkTexture = createBlinkFaceDataTexture(atlas.blinkFace, nearest);
 
-  const materialBundle = createRetroCharacterMaterial(texture, definition.visual.shader, fogHex);
+  const materialBundle = createRetroCharacterMaterial(
+    texture,
+    blinkTexture,
+    definition.visual.shader,
+    fogHex,
+  );
 
   // 3. Three.js Bone hierarchy matching compiledSkel exactly
   const threeBones: THREE.Bone[] = compiledSkel.bones.map((b) => {
@@ -140,6 +148,7 @@ export function buildThreeCharacter(
     wireGeo.dispose();
     wireMat.dispose();
     texture.dispose();
+    blinkTexture.dispose();
     materialBundle.material.dispose();
     skeleton.dispose();
     socketGroup.traverse((obj) => {
@@ -158,6 +167,7 @@ export function buildThreeCharacter(
     rootBone,
     materialBundle,
     texture,
+    blinkTexture,
     wireframeMesh,
     skeletonHelper,
     socketGroup,

@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { ProceduralAtlasData, RetroShaderSettings } from '../../domain/types';
+import type {
+  ProceduralAtlasData,
+  ProceduralBlinkFaceData,
+  RetroShaderSettings,
+} from '../../domain/types';
 
 export interface RetroMaterialUniforms {
   uRetroEnabled: { value: number };
@@ -11,12 +15,15 @@ export interface RetroMaterialUniforms {
   uDistanceFog: { value: number };
   uFogDensity: { value: number };
   uFogColor: { value: THREE.Color };
+  uBlinkMap: { value: THREE.Texture };
+  uBlinkAmount: { value: number };
 }
 
 export interface RetroMaterialBundle {
   material: THREE.MeshStandardMaterial;
   uniforms: RetroMaterialUniforms;
   updateSettings: (settings: RetroShaderSettings, fogHex: string) => void;
+  setBlinkAmount: (amount: number) => void;
 }
 
 /**
@@ -39,6 +46,32 @@ export function createAtlasDataTexture(
   tex.generateMipmaps = !nearestFilter;
   tex.magFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
   tex.minFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Converts ProceduralBlinkFaceData (RGB = closed eyelid, A = vertical blink sweep threshold)
+ * into a compact DataTexture matching the face UV quadrant [0..0.5] x [0.5..1.0].
+ */
+export function createBlinkFaceDataTexture(
+  blinkFace: ProceduralBlinkFaceData,
+  nearestFilter: boolean,
+): THREE.DataTexture {
+  const tex = new THREE.DataTexture(
+    new Uint8Array(blinkFace.rgba),
+    blinkFace.width,
+    blinkFace.height,
+    THREE.RGBAFormat,
+    THREE.UnsignedByteType,
+  );
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.flipY = false;
+  tex.generateMipmaps = false;
+  tex.magFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
+  tex.minFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.needsUpdate = true;
@@ -81,6 +114,7 @@ export function createAtlasCanvasTexture(
  */
 export function createRetroCharacterMaterial(
   map: THREE.Texture,
+  blinkMap: THREE.Texture,
   initialSettings: RetroShaderSettings,
   fogHex = '#e8edf2',
 ): RetroMaterialBundle {
@@ -94,6 +128,8 @@ export function createRetroCharacterMaterial(
     uDistanceFog: { value: initialSettings.distanceFog ? 1 : 0 },
     uFogDensity: { value: initialSettings.fogDensity },
     uFogColor: { value: new THREE.Color(fogHex) },
+    uBlinkMap: { value: blinkMap },
+    uBlinkAmount: { value: 0 },
   };
 
   const material = new THREE.MeshStandardMaterial({
@@ -116,6 +152,8 @@ export function createRetroCharacterMaterial(
     shader.uniforms.uDistanceFog = uniforms.uDistanceFog;
     shader.uniforms.uFogDensity = uniforms.uFogDensity;
     shader.uniforms.uFogColor = uniforms.uFogColor;
+    shader.uniforms.uBlinkMap = uniforms.uBlinkMap;
+    shader.uniforms.uBlinkAmount = uniforms.uBlinkAmount;
 
     // Vertex Shader: PS1 clip-space vertex snapping & subtle affine UV warp using Three.js r176 MAP_UV
     shader.vertexShader = shader.vertexShader
@@ -160,6 +198,8 @@ export function createRetroCharacterMaterial(
         uniform float uDistanceFog;
         uniform float uFogDensity;
         uniform vec3 uFogColor;
+        uniform sampler2D uBlinkMap;
+        uniform float uBlinkAmount;
         varying vec3 vRetroAffineUv;
         varying float vRetroViewDepth;
 
@@ -196,6 +236,19 @@ export function createRetroCharacterMaterial(
             sampleUv = clamp(vMapUv + uvDelta * uAffineStrength, vec2(0.002), vec2(0.998));
           }
           vec4 sampledDiffuseColor = texture2D( map, sampleUv );
+          if (uBlinkAmount > 0.005 && sampleUv.x < 0.5 && sampleUv.y >= 0.5) {
+            vec2 faceUv = vec2(sampleUv.x * 2.0, (sampleUv.y - 0.5) * 2.0);
+            vec4 blinkSample = texture2D( uBlinkMap, faceUv );
+            if (blinkSample.a > 0.015 && uBlinkAmount >= blinkSample.a) {
+              // Convert sRGB closed eyelid color to linear space to match Three.js sampledDiffuseColor
+              vec3 closedLin = pow(blinkSample.rgb, vec3(2.2));
+              float edgeDist = uBlinkAmount - blinkSample.a;
+              if (edgeDist < 0.13 && uBlinkAmount < 0.96) {
+                closedLin *= mix(0.2, 1.0, edgeDist / 0.13);
+              }
+              sampledDiffuseColor.rgb = closedLin;
+            }
+          }
           diffuseColor *= sampledDiffuseColor;
         #endif`,
       )
@@ -216,7 +269,7 @@ export function createRetroCharacterMaterial(
       );
   };
 
-  material.customProgramCacheKey = () => 'retrocraft-ps1-standard-v2';
+  material.customProgramCacheKey = () => 'retrocraft-ps1-standard-v3-blink';
 
   const updateSettings = (settings: RetroShaderSettings, fogHexNext: string) => {
     uniforms.uRetroEnabled.value = settings.enabled ? 1 : 0;
@@ -245,8 +298,17 @@ export function createRetroCharacterMaterial(
         material.map.minFilter = nextMin;
         material.map.needsUpdate = true;
       }
+      if (blinkMap.magFilter !== nextMag) {
+        blinkMap.magFilter = nextMag;
+        blinkMap.minFilter = nextMag;
+        blinkMap.needsUpdate = true;
+      }
     }
   };
 
-  return { material, uniforms, updateSettings };
+  const setBlinkAmount = (amount: number) => {
+    uniforms.uBlinkAmount.value = Math.max(0, Math.min(1, amount));
+  };
+
+  return { material, uniforms, updateSettings, setBlinkAmount };
 }

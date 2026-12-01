@@ -179,8 +179,10 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
     profile: {
       id: asset.profile.id,
       name: asset.profile.name,
+      modelingTierId: asset.modelingTier.id,
+      modelingTierName: asset.modelingTier.name,
       triangleCount: asset.mesh.triangleCount,
-      triangleBudgetMax: asset.profile.triangleBudgetMax,
+      triangleBudgetMax: asset.modelingTier.triangleBudgetMax,
       boneCount: asset.skeleton.bones.length,
       socketCount: asset.morphology.sockets.length,
     },

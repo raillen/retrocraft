@@ -78,12 +78,30 @@ export type EyeShape =
   | 'round'
   | 'sharp'
   | 'anime_ps1'
+  | 'heroic'
+  | 'fox'
+  | 'sleepy'
+  | 'doll'
   | 'droopy'
   | 'wide'
   | 'narrow'
   | 'cat';
 
-export type PupilStyle = 'round' | 'slit' | 'ring' | 'cross' | 'void' | 'cyber';
+export type PupilStyle =
+  | 'round'
+  | 'slit'
+  | 'ring'
+  | 'cross'
+  | 'star'
+  | 'heart'
+  | 'diamond'
+  | 'goat'
+  | 'void'
+  | 'cyber';
+
+export type EyeHighlightStyle = 'dual' | 'anime_sparkle' | 'soft' | 'ring' | 'none';
+
+export type BlinkRate = 'calm' | 'natural' | 'alert';
 
 export type BrowStyle =
   | 'natural'
@@ -292,9 +310,13 @@ export type RenderProfileId =
   | 'retro-enhanced'
   | 'clean-gate';
 
+export type ModelingTierId = 'ps1-authentic' | 'n64-dreamcast' | 'retro-hd';
+
 export type AnimationClipId = 'idle' | 'walk' | 'run' | 'jump' | 'rest';
 
 export type TopologyDetailLevel = 'low' | 'medium' | 'high';
+
+export type AtlasResolution = 64 | 128 | 256 | 512 | 1024;
 
 export interface RetroShaderSettings {
   enabled: boolean;
@@ -359,14 +381,22 @@ export interface FacialConfig {
   browRidge: number; // 0..1
   snoutLength: number; // 0..1.4
 
-  // Eyes
+  // Eyes & Blinking
   eyeCount: number; // 0..6
   eyeShape: EyeShape;
   pupilStyle: PupilStyle;
+  eyeHighlight: EyeHighlightStyle;
   eyeScale: number; // 0.65..1.6
+  irisSize: number; // 0.7..1.35
   eyeSpacing: number; // 0.7..1.35
   eyeHeight: number; // -0.08..0.08
   eyeTilt: number; // -0.4..0.4 (canthal tilt)
+  eyelidOpenness: number; // 0.25..1.15
+  eyeshadow: number; // 0..1
+  eyeBags: number; // 0..1
+  eyeGlow: number; // 0..1
+  blinkEnabled: boolean;
+  blinkRate: BlinkRate;
 
   // Eyebrows
   browStyle: BrowStyle;
@@ -423,7 +453,8 @@ export interface StyleConfig {
 }
 
 export interface VisualConfig {
-  atlasResolution: 64 | 128 | 256 | 512;
+  modelingTier: ModelingTierId;
+  atlasResolution: AtlasResolution;
   topologyDetail: TopologyDetailLevel;
   clothPattern: ClothPattern;
   fabricDetail: number; // 0..1
@@ -447,14 +478,27 @@ export interface CharacterDefinition {
   visual: VisualConfig;
 }
 
+export interface ModelingTierDefinition {
+  id: ModelingTierId;
+  name: string;
+  shortLabel: string;
+  eraTag: string;
+  description: string;
+  triangleBudgetMax: number;
+  triangleTargetRange: [number, number];
+  topologyDetail: TopologyDetailLevel;
+  defaultAtlasResolution: AtlasResolution;
+}
+
 export interface RenderProfileDefinition {
   id: RenderProfileId;
   name: string;
   shortLabel: string;
   description: string;
+  defaultModelingTier: ModelingTierId;
   triangleBudgetMax: number;
   triangleTargetRange: [number, number];
-  defaultAtlasResolution: 64 | 128 | 256 | 512;
+  defaultAtlasResolution: AtlasResolution;
   defaultTopologyDetail: TopologyDetailLevel;
   shader: RetroShaderSettings;
 }
@@ -587,10 +631,18 @@ export interface ProceduralMeshData {
   boundsMax: Vec3;
 }
 
+export interface ProceduralBlinkFaceData {
+  width: number;
+  height: number;
+  /** RGB = closed eyelid & resting lash appearance; A = per-pixel vertical blink threshold (0 = non-eye, 1..255 = top-to-bottom lid sweep) */
+  rgba: Uint8ClampedArray;
+}
+
 export interface ProceduralAtlasData {
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
+  blinkFace: ProceduralBlinkFaceData;
   hash: string;
   regions: Array<{
     id: string;
@@ -631,6 +683,8 @@ export interface ValidationReport {
   warningCount: number;
   triangleCount: number;
   triangleBudgetMax: number;
+  modelingTierId: ModelingTierId;
+  modelingTierLabel: string;
   vertexCount: number;
   boneCount: number;
   socketCount: number;
@@ -645,6 +699,7 @@ export interface ValidationReport {
 export interface BuiltCharacterAsset {
   definition: CharacterDefinition;
   profile: RenderProfileDefinition;
+  modelingTier: ModelingTierDefinition;
   morphology: ResolvedMorphology;
   skeleton: CompiledSkeleton;
   mesh: ProceduralMeshData;

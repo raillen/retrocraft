@@ -10,6 +10,7 @@ import type {
   CharacterDefinition,
   ClothPattern,
   EarStyle,
+  EyeHighlightStyle,
   EyeShape,
   EyewearStyle,
   FacePaintStyle,
@@ -40,8 +41,34 @@ const HEAD_FAMILIES: HeadFamily[] = [
   'skeletal',
   'mechanical',
 ];
-const EYE_SHAPES: EyeShape[] = ['almond', 'round', 'sharp', 'anime_ps1', 'droopy', 'wide', 'narrow', 'cat'];
-const PUPIL_STYLES: PupilStyle[] = ['round', 'round', 'round', 'slit', 'ring', 'cross', 'cyber'];
+const EYE_SHAPES: EyeShape[] = [
+  'almond',
+  'round',
+  'sharp',
+  'anime_ps1',
+  'heroic',
+  'fox',
+  'sleepy',
+  'doll',
+  'droopy',
+  'wide',
+  'narrow',
+  'cat',
+];
+const PUPIL_STYLES: PupilStyle[] = [
+  'round',
+  'round',
+  'round',
+  'slit',
+  'ring',
+  'cross',
+  'star',
+  'heart',
+  'diamond',
+  'goat',
+  'cyber',
+];
+const EYE_HIGHLIGHTS: EyeHighlightStyle[] = ['dual', 'dual', 'anime_sparkle', 'soft', 'ring', 'none'];
 const BROW_STYLES: BrowStyle[] = ['natural', 'arched', 'thick', 'thin', 'stern', 'bushy', 'scarred'];
 const NOSE_STYLES: NoseStyle[] = ['straight', 'button', 'aquiline', 'broad', 'snub', 'long', 'flat'];
 const MOUTH_STYLES: MouthStyle[] = ['neutral', 'smile', 'smirk', 'serious', 'frown', 'grin', 'fangs'];
@@ -197,8 +224,13 @@ export function randomizeCharacter(
   if (unlocked('facial.eyeCount')) next.facial.eyeCount = rng.pick([2, 2, 2, 2, 1, 3, 4]);
   if (unlocked('facial.eyeShape')) next.facial.eyeShape = rng.pick(EYE_SHAPES);
   if (unlocked('facial.pupilStyle')) next.facial.pupilStyle = rng.pick(PUPIL_STYLES);
-  if (unlocked('facial.eyeScale')) next.facial.eyeScale = Number(rng.range(0.85, 1.35).toFixed(2));
+  if (unlocked('facial.eyeHighlight')) next.facial.eyeHighlight = rng.pick(EYE_HIGHLIGHTS);
+  if (unlocked('facial.eyeScale')) next.facial.eyeScale = Number(rng.range(0.85, 1.32).toFixed(2));
+  if (unlocked('facial.irisSize')) next.facial.irisSize = Number(rng.range(0.84, 1.2).toFixed(2));
   if (unlocked('facial.eyeTilt')) next.facial.eyeTilt = Number(rng.range(-0.18, 0.22).toFixed(2));
+  if (unlocked('facial.eyelidOpenness')) next.facial.eyelidOpenness = Number(rng.range(0.72, 1.08).toFixed(2));
+  if (unlocked('facial.eyeshadow')) next.facial.eyeshadow = rng.next() > 0.6 ? Number(rng.range(0.15, 0.55).toFixed(2)) : 0;
+  if (unlocked('facial.eyeBags')) next.facial.eyeBags = rng.next() > 0.7 ? Number(rng.range(0.15, 0.5).toFixed(2)) : 0;
   if (unlocked('facial.browStyle')) next.facial.browStyle = rng.pick(BROW_STYLES);
   if (unlocked('facial.noseStyle')) {
     next.facial.noseStyle =

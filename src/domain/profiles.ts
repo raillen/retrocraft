@@ -1,9 +1,66 @@
-import type { RenderProfileDefinition, RenderProfileId } from './types';
+import type {
+  ModelingTierDefinition,
+  ModelingTierId,
+  RenderProfileDefinition,
+  RenderProfileId,
+} from './types';
 
 /**
- * Six render & hardware profiles based on docs/02-ps1.md, docs/08-shaders.md, and ADR-03.
- * Note: 'clean-gate' proves the critical gate — silhouette, proportions, and hand-painted atlas
- * must stand convincingly with zero retro shader artifacts active.
+ * Three explicit procedural modeling quality tiers with dedicated triangle budgets
+ * and tessellation targets:
+ * 1. PS1 Autêntico (up to 2,200 tris)
+ * 2. N64 / Dreamcast (up to 5,500 tris)
+ * 3. Retrô HD — Quake 1–2 / Half-Life 1 (up to 12,000 tris)
+ */
+export const MODELING_TIERS: Record<ModelingTierId, ModelingTierDefinition> = {
+  'ps1-authentic': {
+    id: 'ps1-authentic',
+    name: 'PS1 Autêntico',
+    shortLabel: 'PS1 Autêntico',
+    eraTag: 'PlayStation 1 · até 2.200 tris',
+    description:
+      'Orçamento clássico de PlayStation 1 (até 2.200 tris), facetas econômicas bem definidas e atlas 256².',
+    triangleBudgetMax: 2200,
+    triangleTargetRange: [600, 2200],
+    topologyDetail: 'low',
+    defaultAtlasResolution: 256,
+  },
+  'n64-dreamcast': {
+    id: 'n64-dreamcast',
+    name: 'N64 / Dreamcast',
+    shortLabel: 'N64 / Dreamcast',
+    eraTag: 'N64 & Dreamcast · até 5.500 tris',
+    description:
+      'Silhueta esculpida de geração N64/Dreamcast (até 5.500 tris), contornos mais suaves e atlas nítido 512².',
+    triangleBudgetMax: 5500,
+    triangleTargetRange: [1800, 5500],
+    topologyDetail: 'medium',
+    defaultAtlasResolution: 512,
+  },
+  'retro-hd': {
+    id: 'retro-hd',
+    name: 'Retrô HD (Quake 1–2 / Half-Life 1)',
+    shortLabel: 'Retrô HD (Quake / HL1)',
+    eraTag: 'Quake 1–2 / HL1 HD · até 12.000 tris',
+    description:
+      'Modelagem retrô de alta densidade inspirada em Quake 1–2 e Half-Life 1 HD (até 12.000 tris) com textura 1024².',
+    triangleBudgetMax: 12000,
+    triangleTargetRange: [4000, 12000],
+    topologyDetail: 'high',
+    defaultAtlasResolution: 1024,
+  },
+};
+
+export const MODELING_TIER_LIST: ModelingTierDefinition[] = [
+  MODELING_TIERS['ps1-authentic'],
+  MODELING_TIERS['n64-dreamcast'],
+  MODELING_TIERS['retro-hd'],
+];
+
+/**
+ * Six render & shader profiles based on docs/02-ps1.md, docs/08-shaders.md, and ADR-03.
+ * Each profile pairs with a default ModelingTierId, while users can freely override the
+ * Modeling Tier independently (e.g., Retrô HD mesh + PS1 Horror shader or Clean Gate).
  */
 export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> = {
   'ps1-authentic': {
@@ -11,9 +68,10 @@ export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> =
     name: 'PS1 Autêntico (1996)',
     shortLabel: 'PS1 Autêntico',
     description:
-      'Orçamento clássico de protagonista PS1, grade 320×240, UV afim sutil, 15-bit + Bayer 4×4 e filtro nearest.',
-    triangleBudgetMax: 1950,
-    triangleTargetRange: [500, 1950],
+      'Grade 320×240, UV afim sutil, quantização 15-bit + Bayer 4×4 e filtro nearest sobre malha PS1 (≤ 2.200 tris).',
+    defaultModelingTier: 'ps1-authentic',
+    triangleBudgetMax: 2200,
+    triangleTargetRange: [600, 2200],
     defaultAtlasResolution: 256,
     defaultTopologyDetail: 'low',
     shader: {
@@ -33,21 +91,22 @@ export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> =
   },
   'ps1-stylized': {
     id: 'ps1-stylized',
-    name: 'PS1 Estilizado (JRPG / Vagrant Story)',
-    shortLabel: 'PS1 Estilizado',
+    name: 'N64 / Dreamcast (JRPG Estilizado)',
+    shortLabel: 'N64 / Dreamcast',
     description:
-      'Silhueta esculpida estilo PS1 tardio (FF8/Vagrant Story), textura pintada 256² nearest, snap discreto e dither suave.',
-    triangleBudgetMax: 3800,
-    triangleTargetRange: [900, 3800],
-    defaultAtlasResolution: 256,
+      'Silhueta esculpida estilo N64/Dreamcast e PS1 tardio (≤ 5.500 tris), textura 512² nítida, snap discreto e dither suave.',
+    defaultModelingTier: 'n64-dreamcast',
+    triangleBudgetMax: 5500,
+    triangleTargetRange: [1800, 5500],
+    defaultAtlasResolution: 512,
     defaultTopologyDetail: 'medium',
     shader: {
       enabled: true,
       vertexSnap: true,
-      snapGridX: 480,
-      snapGridY: 360,
+      snapGridX: 540,
+      snapGridY: 405,
       affineUv: true,
-      affineStrength: 0.16,
+      affineStrength: 0.12,
       colorQuantize15Bit: true,
       bayerDither: true,
       nearestFilter: true,
@@ -61,9 +120,10 @@ export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> =
     name: 'PS1 Horror (Low-Res + Neblina)',
     shortLabel: 'PS1 Horror',
     description:
-      'Grade agressiva 240×180, UV afim pronunciada, dither marcante, sombreamento facetado e neblina.',
+      'Grade agressiva 240×180, UV afim pronunciada, dither marcante, sombreamento facetado e neblina (≤ 2.200 tris).',
+    defaultModelingTier: 'ps1-authentic',
     triangleBudgetMax: 2200,
-    triangleTargetRange: [450, 2200],
+    triangleTargetRange: [500, 2200],
     defaultAtlasResolution: 128,
     defaultTopologyDetail: 'low',
     shader: {
@@ -83,13 +143,14 @@ export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> =
   },
   'pc-1995': {
     id: 'pc-1995',
-    name: 'PC Software 1995–99',
-    shortLabel: 'PC 1995–99',
+    name: 'PC Clássico / Dreamcast Limpo',
+    shortLabel: 'PC 1995–99 / DC',
     description:
-      'Estética low-poly de PC clássico sem jitter agressivo, textura pintada nearest 256² e paleta quantizada.',
-    triangleBudgetMax: 3800,
-    triangleTargetRange: [900, 3800],
-    defaultAtlasResolution: 256,
+      'Estética retrô sem jitter de vértices, textura pintada nearest 512² e paleta suave (≤ 5.500 tris).',
+    defaultModelingTier: 'n64-dreamcast',
+    triangleBudgetMax: 5500,
+    triangleTargetRange: [1800, 5500],
+    defaultAtlasResolution: 512,
     defaultTopologyDetail: 'medium',
     shader: {
       enabled: true,
@@ -108,13 +169,14 @@ export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> =
   },
   'retro-enhanced': {
     id: 'retro-enhanced',
-    name: 'Retrô Aprimorado (PS2 / Indie HD)',
-    shortLabel: 'Retrô Aprimorado',
+    name: 'Retrô HD (Quake 1–2 / Half-Life 1)',
+    shortLabel: 'Retrô HD (Quake / HL1)',
     description:
-      'Topologia mais rica e esculpida, atlas 512² nítido (nearest), sem artefatos de jitter ou UV afim.',
-    triangleBudgetMax: 6500,
-    triangleTargetRange: [1400, 6500],
-    defaultAtlasResolution: 512,
+      'Topologia densa esculpida (≤ 12.000 tris) e atlas 1024² nítido estilo Quake 1–2 / Half-Life 1 HD sem artefatos de jitter.',
+    defaultModelingTier: 'retro-hd',
+    triangleBudgetMax: 12000,
+    triangleTargetRange: [4000, 12000],
+    defaultAtlasResolution: 1024,
     defaultTopologyDetail: 'high',
     shader: {
       enabled: true,
@@ -136,9 +198,10 @@ export const RENDER_PROFILES: Record<RenderProfileId, RenderProfileDefinition> =
     name: 'Sem Efeitos (Gate ADR-03)',
     shortLabel: 'Sem Efeitos (Gate)',
     description:
-      'Desativa todos os efeitos retrô para inspecionar forma pura, anatomia esculpida e pintura base.',
-    triangleBudgetMax: 6500,
-    triangleTargetRange: [500, 6500],
+      'Desativa todos os efeitos retrô para inspecionar forma pura, anatomia esculpida e pintura base em alta nitidez.',
+    defaultModelingTier: 'n64-dreamcast',
+    triangleBudgetMax: 12000,
+    triangleTargetRange: [600, 12000],
     defaultAtlasResolution: 512,
     defaultTopologyDetail: 'medium',
     shader: {

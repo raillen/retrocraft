@@ -181,10 +181,18 @@ function defaultFacial(over: Partial<FacialConfig> = {}): FacialConfig {
     eyeCount: 2,
     eyeShape: 'almond',
     pupilStyle: 'round',
+    eyeHighlight: 'dual',
     eyeScale: 1.04,
+    irisSize: 1.0,
     eyeSpacing: 1.0,
     eyeHeight: 0.0,
     eyeTilt: 0.05,
+    eyelidOpenness: 1.0,
+    eyeshadow: 0.0,
+    eyeBags: 0.0,
+    eyeGlow: 0.0,
+    blinkEnabled: true,
+    blinkRate: 'natural',
     browStyle: 'natural',
     browThickness: 1.0,
     browHeight: 0.0,
@@ -267,6 +275,7 @@ function makeVisual(
 ) {
   const profile = RENDER_PROFILES[profileId];
   return {
+    modelingTier: profile.defaultModelingTier,
     atlasResolution: profile.defaultAtlasResolution,
     topologyDetail: profile.defaultTopologyDetail,
     clothPattern: surface.clothPattern ?? 'woven_linen',

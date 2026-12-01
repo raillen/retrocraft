@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { evaluateBlinkWeight, evaluateSingleBlinkCurve, SINGLE_BLINK_DURATION_SEC } from './animation/blink';
 import { evaluateProceduralPose } from './animation/locomotion';
 import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './domain/presets';
 import { createSeededStream } from './domain/prng';
+import { MODELING_TIERS } from './domain/profiles';
 import { randomizeCharacter } from './domain/randomize';
 import type {
   BackpackStyle,
   BottomGarment,
   ClothPattern,
+  EyeHighlightStyle,
+  EyeShape,
   EyewearStyle,
   HairStyle,
   HeadFamily,
   HelmetStyle,
+  ModelingTierId,
+  PupilStyle,
   TopGarment,
 } from './domain/types';
 import { hasExtraArmPair, toggleExtraArmPair, toggleHornPair } from './morphology/graph';
@@ -44,8 +50,8 @@ test('All 10 curated presets build cleanly with zero errors, valid normals, acyc
     assert.ok(asset.mesh.triangleCount > 300, `${preset.id}: mesh should have sculpted geometry`);
     assert.ok(asset.skeleton.bones.length >= 12, `${preset.id}: skeleton should have full bone hierarchy`);
     assert.ok(
-      asset.mesh.triangleCount <= asset.profile.triangleBudgetMax,
-      `${preset.id}: exceeded profile budget (${asset.mesh.triangleCount} > ${asset.profile.triangleBudgetMax})`,
+      asset.mesh.triangleCount <= asset.modelingTier.triangleBudgetMax,
+      `${preset.id}: exceeded tier budget (${asset.mesh.triangleCount} > ${asset.modelingTier.triangleBudgetMax} for ${asset.modelingTier.id})`,
     );
 
     // Verify unit-length normals
@@ -261,3 +267,102 @@ test('Lock-aware deterministic randomizer respects locked parameter paths', () =
   assert.equal(rand1.visual.palette.skin, base.visual.palette.skin);
   assert.notEqual(rand1.seed, base.seed);
 });
+
+test('Three modeling tiers (PS1 Autêntico, N64/Dreamcast, Retrô HD) scale topology cleanly within their triangle budgets', () => {
+  const tiers: ModelingTierId[] = ['ps1-authentic', 'n64-dreamcast', 'retro-hd'];
+  const counts: Record<string, number> = {};
+
+  for (const tierId of tiers) {
+    const def = getPresetById('humanoid-ps1').create();
+    def.visual.modelingTier = tierId;
+    def.visual.atlasResolution = 64;
+    const asset = buildCharacter(def);
+
+    assert.equal(asset.modelingTier.id, tierId);
+    assert.equal(asset.validation.errorCount, 0, `${tierId}: errors ${JSON.stringify(asset.validation.issues)}`);
+    assert.ok(asset.validation.passed, `${tierId}: validation should pass`);
+    assert.ok(
+      asset.mesh.triangleCount <= MODELING_TIERS[tierId].triangleBudgetMax,
+      `${tierId}: exceeded tier budget (${asset.mesh.triangleCount} > ${MODELING_TIERS[tierId].triangleBudgetMax})`,
+    );
+    counts[tierId] = asset.mesh.triangleCount;
+  }
+
+  assert.ok(
+    counts['ps1-authentic'] < counts['n64-dreamcast'] && counts['n64-dreamcast'] < counts['retro-hd'],
+    `Expected strictly ascending tris across tiers, got ${JSON.stringify(counts)}`,
+  );
+  assert.ok(counts['retro-hd'] > 3800, `Retrô HD tier should surpass legacy 3800-tri cap (got ${counts['retro-hd']})`);
+});
+
+test('All 12 eye shapes, 10 pupil styles, 5 highlights, and blinkFace eyelid mask build cleanly', () => {
+  const shapes: EyeShape[] = [
+    'almond', 'round', 'sharp', 'heroic', 'fox', 'anime_large',
+    'narrow', 'sleepy', 'doll', 'cat', 'button', 'visor_glow',
+  ];
+  const pupils: PupilStyle[] = [
+    'round', 'slit', 'wide', 'star', 'heart', 'diamond', 'cross', 'goat', 'glow_ring', 'void',
+  ];
+  const highlights: EyeHighlightStyle[] = ['dual', 'anime_sparkle', 'soft', 'ring', 'none'];
+
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 128;
+
+  for (let i = 0; i < shapes.length; i++) {
+    const def = cloneCharacterDefinition(base);
+    def.facial.eyeShape = shapes[i];
+    def.facial.pupilStyle = pupils[i % pupils.length];
+    def.facial.eyeHighlight = highlights[i % highlights.length];
+    def.facial.irisSize = 0.9 + (i % 3) * 0.15;
+    def.facial.eyelidOpenness = 0.8 + (i % 3) * 0.12;
+    def.facial.eyeshadow = (i % 4) * 0.25;
+    def.facial.eyeBags = (i % 3) * 0.3;
+    def.facial.eyeGlow = i % 2 === 0 ? 0 : 0.45;
+    const asset = buildCharacter(def);
+
+    assert.equal(asset.validation.errorCount, 0, `eyeShape=${shapes[i]} error`);
+    const bf = asset.atlas.blinkFace;
+    assert.equal(bf.width, 64, 'blinkFace should match half atlas width (face quadrant)');
+    assert.equal(bf.height, 64, 'blinkFace should match half atlas height (face quadrant)');
+
+    let maskPixels = 0;
+    for (let p = 3; p < bf.rgba.length; p += 4) {
+      if (bf.rgba[p] > 0) maskPixels++;
+    }
+    assert.ok(maskPixels > 12, `eyeShape=${shapes[i]} should paint non-empty blinkFace aperture mask`);
+  }
+
+  // Zero-eye character must produce an empty blinkFace mask
+  const faceless = cloneCharacterDefinition(base);
+  faceless.facial.eyeCount = 0;
+  const facelessAsset = buildCharacter(faceless);
+  let facelessMask = 0;
+  for (let p = 3; p < facelessAsset.atlas.blinkFace.rgba.length; p += 4) {
+    if (facelessAsset.atlas.blinkFace.rgba[p] > 0) facelessMask++;
+  }
+  assert.equal(facelessMask, 0, 'eyeCount=0 must produce empty blinkFace mask');
+});
+
+test('Deterministic organic blink curve closes cleanly, peaks at 1.0, and supports forced blink preview', () => {
+  assert.equal(evaluateSingleBlinkCurve(-0.1), 0);
+  assert.equal(evaluateSingleBlinkCurve(0), 0);
+  assert.equal(evaluateSingleBlinkCurve(0.08), 1, 'Hold window around 65–100ms must reach full closure (1.0)');
+  assert.equal(evaluateSingleBlinkCurve(SINGLE_BLINK_DURATION_SEC + 0.01), 0);
+
+  // Negative timeSec (auto-blink disabled) stays open unless forcedBlinkElapsed is active
+  assert.equal(evaluateBlinkWeight(-1, 'natural', 0, null), 0);
+  assert.equal(evaluateBlinkWeight(-1, 'natural', 0, 0.08), 1);
+
+  // Sampling over 8 seconds with natural rate must produce at least one complete blink peak
+  let maxWeight = 0;
+  let openSamples = 0;
+  for (let t = 0; t < 8.0; t += 0.02) {
+    const w = evaluateBlinkWeight(t, 'natural', 42, null);
+    assert.ok(w >= 0 && w <= 1, `Blink weight out of range: ${w}`);
+    if (w > maxWeight) maxWeight = w;
+    if (w < 0.01) openSamples++;
+  }
+  assert.ok(maxWeight > 0.95, `Expected full blink peak within 8s, got max=${maxWeight}`);
+  assert.ok(openSamples > 300, 'Eyes should remain open most of the time between blinks');
+});
+
