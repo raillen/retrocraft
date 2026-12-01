@@ -1,0 +1,33 @@
+{
+  "affine_proof": {
+    "cases": 2000,
+    "max_error": 3.3306690738754696e-16,
+    "max_difference_from_perspective": 0.5071651637880861
+  },
+  "quantization_proof": {
+    "cases": 4096,
+    "levels": 32,
+    "minimum": 0,
+    "maximum": 31
+  },
+  "loft_proof": {
+    "cases": 98,
+    "triangles_checked": 9310,
+    "invariants": "edge incidence, opposite orientation, Euler characteristic, nonzero triangle area"
+  },
+  "seed_proof": {
+    "cases": 1000,
+    "invariant": "independent stable streams in Python implementation only"
+  },
+  "sphere_fit": {
+    "cases": 1000,
+    "max_clearance_error": 2.636779683484747e-16,
+    "scope": "analytic sphere only, no garment mesh or animation"
+  },
+  "skin_weights": {
+    "cases": 1000,
+    "max_normalization_error": 2.220446049250313e-16,
+    "max_weight_removed": 0.5986078176413945,
+    "scope": "normalization, not deformation quality"
+  }
+}
