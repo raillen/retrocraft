@@ -366,3 +366,340 @@ test('Deterministic organic blink curve closes cleanly, peaks at 1.0, and suppor
   assert.ok(openSamples > 300, 'Eyes should remain open most of the time between blinks');
 });
 
+// Helper: Pure-JS Linear Blend Skinning evaluator for animated deformation tests
+function rotateVecByQuat(v: [number, number, number], q: [number, number, number, number]): [number, number, number] {
+  const [vx, vy, vz] = v;
+  const [qx, qy, qz, qw] = q;
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  return [
+    vx + qw * tx + (qy * tz - qz * ty),
+    vy + qw * ty + (qz * tx - qx * tz),
+    vz + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+
+function mulQuat(a: [number, number, number, number], b: [number, number, number, number]): [number, number, number, number] {
+  const [ax, ay, az, aw] = a;
+  const [bx, by, bz, bw] = b;
+  return [
+    aw * bx + ax * bw + ay * bz - az * by,
+    aw * by - ax * bz + ay * bw + az * bx,
+    aw * bz + ax * by - ay * bx + az * bw,
+    aw * bw - ax * bx - ay * by - az * bz,
+  ];
+}
+
+function evaluateSkinnedPositions(
+  asset: ReturnType<typeof buildCharacter>,
+  clipId: 'rest' | 'idle' | 'walk' | 'run' | 'jump',
+  phase01: number,
+): Float32Array {
+  const pose = evaluateProceduralPose(clipId, phase01, asset.skeleton, asset.morphology.capabilities);
+  const bones = asset.skeleton.bones;
+  const worldPos: Array<[number, number, number]> = new Array(bones.length);
+  const worldQuat: Array<[number, number, number, number]> = new Array(bones.length);
+
+  for (let i = 0; i < bones.length; i++) {
+    const b = bones[i];
+    const localRot = pose.boneRotations[b.id] ?? [0, 0, 0, 1];
+    const lp: [number, number, number] =
+      b.role === 'pelvis'
+        ? [
+            b.localPosition[0] + pose.pelvisOffset[0],
+            b.localPosition[1] + pose.pelvisOffset[1],
+            b.localPosition[2] + pose.pelvisOffset[2],
+          ]
+        : [b.localPosition[0], b.localPosition[1], b.localPosition[2]];
+
+    if (b.parentIndex < 0) {
+      worldPos[i] = lp;
+      worldQuat[i] = localRot;
+    } else {
+      const pq = worldQuat[b.parentIndex];
+      const pp = worldPos[b.parentIndex];
+      const rp = rotateVecByQuat(lp, pq);
+      worldPos[i] = [pp[0] + rp[0], pp[1] + rp[1], pp[2] + rp[2]];
+      worldQuat[i] = mulQuat(pq, localRot);
+    }
+  }
+
+  const pos = asset.mesh.positions;
+  const si = asset.mesh.skinIndices;
+  const sw = asset.mesh.skinWeights;
+  const out = new Float32Array(pos.length);
+  const vCount = pos.length / 3;
+
+  for (let v = 0; v < vCount; v++) {
+    const vx = pos[v * 3];
+    const vy = pos[v * 3 + 1];
+    const vz = pos[v * 3 + 2];
+    let ox = 0;
+    let oy = 0;
+    let oz = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = sw[v * 4 + k];
+      if (w <= 1e-6) continue;
+      const bi = si[v * 4 + k];
+      const b = bones[bi];
+      const rel: [number, number, number] = [vx - b.head[0], vy - b.head[1], vz - b.head[2]];
+      const rot = rotateVecByQuat(rel, worldQuat[bi]);
+      ox += w * (worldPos[bi][0] + rot[0]);
+      oy += w * (worldPos[bi][1] + rot[1]);
+      oz += w * (worldPos[bi][2] + rot[2]);
+    }
+    out[v * 3] = ox;
+    out[v * 3 + 1] = oy;
+    out[v * 3 + 2] = oz;
+  }
+
+  return out;
+}
+
+test('Capes anchor snugly over shoulders with front clasps/yoke and zero detached floating gap', () => {
+  const capedPresets = CHARACTER_PRESETS.filter((p) => p.create().style.cape !== 'none');
+  assert.ok(capedPresets.length >= 5, 'Expected multiple curated presets with capes');
+
+  for (const preset of capedPresets) {
+    const def = preset.create();
+    def.visual.atlasResolution = 64;
+    const asset = buildCharacter(def);
+    const scaleH = asset.morphology.capabilities.totalHeight / 1.75;
+    const pelvisY = asset.morphology.metrics.pelvisY;
+    const torsoTopY = asset.morphology.metrics.torsoTopY;
+    const torsoH = torsoTopY - pelvisY;
+
+    const capePart = asset.mesh.parts.find((p) => p.id.startsWith('garment_cape_'));
+    const bodyTorso = asset.mesh.parts.find((p) => p.id === 'body_torso');
+    assert.ok(capePart && bodyTorso, `${preset.id}: expected cape and body_torso parts`);
+    if (!capePart || !bodyTorso) continue;
+
+    let frontAnchorVerts = 0;
+    let maxCapeBackZAtShoulder = -Infinity;
+    let minBodyBackZAtShoulder = Infinity;
+
+    for (let v = bodyTorso.vertexStart; v < bodyTorso.vertexStart + bodyTorso.vertexCount; v++) {
+      const y = asset.mesh.positions[v * 3 + 1];
+      const z = asset.mesh.positions[v * 3 + 2];
+      if (y >= pelvisY + torsoH * 0.8 && y <= torsoTopY) {
+        if (z < minBodyBackZAtShoulder) minBodyBackZAtShoulder = z;
+      }
+    }
+
+    for (let v = capePart.vertexStart; v < capePart.vertexStart + capePart.vertexCount; v++) {
+      const y = asset.mesh.positions[v * 3 + 1];
+      const z = asset.mesh.positions[v * 3 + 2];
+      if (y >= pelvisY + torsoH * 0.72 && y <= torsoTopY + 0.05 * scaleH) {
+        if (z > 0.04 * scaleH) frontAnchorVerts++;
+        if (y >= pelvisY + torsoH * 0.84 && y <= pelvisY + torsoH * 0.91 && z < 0) {
+          if (z > maxCapeBackZAtShoulder) maxCapeBackZAtShoulder = z;
+        }
+      }
+    }
+
+    assert.ok(
+      frontAnchorVerts >= 16,
+      `${preset.id}: cape must wrap over shoulders with front mantle/clasps (found ${frontAnchorVerts} front anchor vertices)`,
+    );
+    const backGap = minBodyBackZAtShoulder - maxCapeBackZAtShoulder;
+    assert.ok(
+      backGap < 0.055 * scaleH,
+      `${preset.id}: cape shoulder back floats too far from body (gap=${backGap.toFixed(4)}m)`,
+    );
+  }
+});
+
+test('All 11 top garments have anatomically fitted necklines/collars bound to head_primary/neck without capsule blow-out', () => {
+  const tops: TopGarment[] = [
+    'tshirt',
+    'tunic',
+    'shirt_collar',
+    'vest',
+    'jacket',
+    'hoodie',
+    'trench_coat',
+    'armor_cuirass',
+    'chainmail',
+    'robe',
+    'crop_top',
+  ];
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 64;
+
+  for (const top of tops) {
+    const def = cloneCharacterDefinition(base);
+    def.style.top = top;
+    const asset = buildCharacter(def);
+    const scaleH = asset.morphology.capabilities.totalHeight / 1.75;
+    const torsoTopY = asset.morphology.metrics.torsoTopY;
+    const neckBoneIdx = asset.skeleton.idToIndex['head_primary/neck'];
+    assert.ok(neckBoneIdx !== undefined, 'head_primary/neck bone must exist');
+
+    const topPart = asset.mesh.parts.find((p) => p.id === `garment_top_${top}`);
+    assert.ok(topPart, `Missing garment_top_${top}`);
+    if (!topPart) continue;
+
+    let maxFrontLateralR = 0;
+    let neckVerts = 0;
+    let neckBoneBoundVerts = 0;
+
+    for (let v = topPart.vertexStart; v < topPart.vertexStart + topPart.vertexCount; v++) {
+      const x = asset.mesh.positions[v * 3];
+      const y = asset.mesh.positions[v * 3 + 1];
+      const z = asset.mesh.positions[v * 3 + 2];
+
+      if (y >= torsoTopY - 0.002 * scaleH) {
+        neckVerts++;
+        // Exclude hoodie's rear draped cowl bulge when measuring front/lateral neck fit
+        if (!(top === 'hoodie' && z < -0.05 * scaleH)) {
+          const r = Math.hypot(x, z);
+          if (r > maxFrontLateralR) maxFrontLateralR = r;
+        }
+        for (let k = 0; k < 4; k++) {
+          if (
+            asset.mesh.skinIndices[v * 4 + k] === neckBoneIdx &&
+            asset.mesh.skinWeights[v * 4 + k] > 0.05
+          ) {
+            neckBoneBoundVerts++;
+            break;
+          }
+        }
+      }
+    }
+
+    assert.ok(neckVerts >= 8, `top=${top}: expected fitted neckline vertices near torsoTopY`);
+    assert.ok(
+      maxFrontLateralR < 0.118 * scaleH,
+      `top=${top}: neckline too wide/unfitted (maxR=${maxFrontLateralR.toFixed(4)}m >= ${(0.118 * scaleH).toFixed(4)}m)`,
+    );
+    assert.ok(
+      neckBoneBoundVerts >= 6,
+      `top=${top}: neckline/collar must bind to head_primary/neck (found ${neckBoneBoundVerts} verts)`,
+    );
+  }
+});
+
+test('Belts clear top and bottom garments across rest, walk, run, and jump without dynamic interpenetration', () => {
+  const beltedPresets = CHARACTER_PRESETS.filter((p) => p.create().style.belt !== 'none');
+  assert.ok(beltedPresets.length >= 8, 'Expected belted presets');
+
+  const poses: Array<{ clip: 'rest' | 'walk' | 'run' | 'jump'; phase: number }> = [
+    { clip: 'rest', phase: 0 },
+    { clip: 'walk', phase: 0.25 },
+    { clip: 'run', phase: 0.25 },
+    { clip: 'run', phase: 0.75 },
+    { clip: 'jump', phase: 0.12 },
+  ];
+
+  for (const preset of beltedPresets) {
+    const def = preset.create();
+    def.visual.atlasResolution = 64;
+    const asset = buildCharacter(def);
+    const scaleH = asset.morphology.capabilities.totalHeight / 1.75;
+    const pelvisY = asset.morphology.metrics.pelvisY;
+    const torsoH = asset.morphology.metrics.torsoTopY - pelvisY;
+    const beltY = pelvisY + torsoH * 0.2;
+    const beltHalfH = (def.style.belt === 'sash' ? 0.044 : 0.03) * scaleH;
+
+    const beltPart = asset.mesh.parts.find((p) => p.id.startsWith('accessory_belt_'));
+    const garmentParts = asset.mesh.parts.filter(
+      (p) => p.id.startsWith('garment_top_') || p.id.startsWith('garment_bottom_'),
+    );
+    assert.ok(beltPart, `${preset.id}: expected belt part`);
+    if (!beltPart || garmentParts.length === 0) continue;
+
+    // Compare belt & garment vertices within the matched mid-belt slice (|y - beltY| <= 0.35 * beltHalfH)
+    // so conical waist tapers (e.g. wide hip -> narrow waist) are tested apples-to-apples at the same height.
+    const sliceTol = beltHalfH * 0.55;
+    const beltVerts: number[] = [];
+    for (let v = beltPart.vertexStart; v < beltPart.vertexStart + beltPart.vertexCount; v++) {
+      const y = asset.mesh.positions[v * 3 + 1];
+      if (Math.abs(y - beltY) <= sliceTol) {
+        beltVerts.push(v);
+      }
+    }
+    const torsoBoneSet = new Set(
+      asset.skeleton.bones
+        .filter((b) => b.nodeId === 'torso_main')
+        .map((b) => b.index),
+    );
+    const clothVerts: number[] = [];
+    for (const gp of garmentParts) {
+      for (let v = gp.vertexStart; v < gp.vertexStart + gp.vertexCount; v++) {
+        const y = asset.mesh.positions[v * 3 + 1];
+        const primaryBone = asset.mesh.skinIndices[v * 4];
+        if (Math.abs(y - beltY) <= sliceTol && torsoBoneSet.has(primaryBone)) {
+          clothVerts.push(v);
+        }
+      }
+    }
+    assert.ok(beltVerts.length >= 8, `${preset.id}: expected belt strap vertices at beltY`);
+    if (clothVerts.length === 0) continue;
+
+    for (const sample of poses) {
+      const skinned = evaluateSkinnedPositions(asset, sample.clip, sample.phase);
+
+      // Compute true posed waist centroid from symmetric torso cloth vertices (unaffected by asymmetric sash tail)
+      let cx = 0;
+      let cz = 0;
+      for (const v of clothVerts) {
+        cx += skinned[v * 3];
+        cz += skinned[v * 3 + 2];
+      }
+      cx /= clothVerts.length;
+      cz /= clothVerts.length;
+
+      // Build sorted angular loop of the belt's mid-ring vertices around (cx, cz)
+      // (keeping the inner envelope per unique angle so buckles/pouches outside the strap don't mask strap clearance)
+      const beltPts: Array<{ ang: number; r: number }> = [];
+      for (const v of beltVerts) {
+        const dx = skinned[v * 3] - cx;
+        const dz = skinned[v * 3 + 2] - cz;
+        beltPts.push({ ang: Math.atan2(dz, dx), r: Math.hypot(dx, dz) });
+      }
+      beltPts.sort((a, b) => a.ang - b.ang);
+
+      // Deduplicate closely-spaced seam/buckle angles keeping minimum radius (the strap surface itself)
+      const loop: Array<{ ang: number; r: number }> = [];
+      for (const pt of beltPts) {
+        if (loop.length > 0 && Math.abs(pt.ang - loop[loop.length - 1].ang) < 0.04) {
+          if (pt.r < loop[loop.length - 1].r) loop[loop.length - 1].r = pt.r;
+        } else {
+          loop.push({ ...pt });
+        }
+      }
+      assert.ok(loop.length >= 6, `${preset.id}: expected closed belt polygon loop`);
+
+      const evalBeltRadiusAt = (ang: number): number => {
+        const n = loop.length;
+        for (let i = 0; i < n; i++) {
+          const a = loop[i];
+          const b = loop[(i + 1) % n];
+          const bAng = i === n - 1 ? b.ang + Math.PI * 2 : b.ang;
+          const qAng = ang < loop[0].ang ? ang + Math.PI * 2 : ang;
+          if (qAng >= a.ang && qAng <= bAng) {
+            const span = Math.max(1e-5, bAng - a.ang);
+            const t = (qAng - a.ang) / span;
+            return a.r + (b.r - a.r) * t;
+          }
+        }
+        return loop[0].r;
+      };
+
+      for (const v of clothVerts) {
+        const dx = skinned[v * 3] - cx;
+        const dz = skinned[v * 3 + 2] - cz;
+        const rCloth = Math.hypot(dx, dz);
+        const ang = Math.atan2(dz, dx);
+        const rBelt = evalBeltRadiusAt(ang);
+        assert.ok(
+          rBelt >= rCloth + 0.002 * scaleH,
+          `${preset.id} [${sample.clip}@${sample.phase}] ang=${ang.toFixed(2)}: clothing clips belt (beltR=${rBelt.toFixed(4)}m < clothR=${rCloth.toFixed(4)}m)`,
+        );
+      }
+    }
+  }
+});
+
+

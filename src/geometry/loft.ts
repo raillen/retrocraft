@@ -33,6 +33,10 @@ export interface LoftRing {
   /** Optional axial tilt (oblique anatomical cut per docs/04-geometry.md) */
   tiltZ?: number;
   tiltX?: number;
+  /** Optional parabolic arch along frame normal N (curves capes/mantles around shoulders) */
+  archN?: number;
+  /** Skip auxiliary capsule SDF conforming on this specific ring (preserves tailored necklines/waists) */
+  skipConform?: boolean;
 }
 
 export interface UvRect {
@@ -229,7 +233,8 @@ export class ProceduralMeshBuilder {
 
         // N corresponds to +Z/front-ish or outward normal, B to lateral X
         const localB = ring.rx * signedPow(sinT, exp) * mod;
-        const localN = ring.rz * signedPow(cosT, exp) * mod;
+        const archShift = (ring.archN ?? 0) * sinT * sinT;
+        const localN = ring.rz * signedPow(cosT, exp) * mod + archShift;
         const axialShift =
           (ring.tiltZ ?? 0) * cosT * ring.rz + (ring.tiltX ?? 0) * sinT * ring.rx;
 
@@ -239,7 +244,7 @@ export class ProceduralMeshBuilder {
         );
 
         // Optional auxiliary capsule SDF conforming (ADR-02 / ADR-05)
-        if (conformCapsules && conformCapsules.length > 0) {
+        if (!ring.skipConform && conformCapsules && conformCapsules.length > 0) {
           for (const cap of conformCapsules) {
             const sdf = capsuleSdf(pos, cap);
             if (sdf.dist < conformOffset) {

@@ -137,20 +137,22 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     },
   );
 
+  const hipHalfD = clamp(0.098 * (totalHeight / 1.75) * (0.8 + p.chestDepth * 0.2), 0.065, 0.25);
+
   capsules.push(
     {
       id: 'cap_pelvis',
       nodeId: 'torso_main',
       a: [0, pelvisY - 0.02, 0],
       b: spinePos,
-      radius: Math.max(waistHalfW, hipHalfW) * 0.84,
+      radius: Math.min(Math.max(waistHalfW, hipHalfW) * 0.78, hipHalfD * 0.94),
     },
     {
       id: 'cap_chest',
       nodeId: 'torso_main',
       a: spinePos,
-      b: [0, torsoTopY - 0.02, leanZ],
-      radius: Math.max(chestHalfW * 0.8, chestHalfD * 1.08),
+      b: [0, pelvisY + torsoHeight * 0.74, leanZ * 0.74],
+      radius: Math.min(chestHalfW * 0.74, chestHalfD * 0.94),
     },
   );
 
@@ -689,9 +691,9 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const hasCape = s.cape !== 'none';
   if (hasCape) {
     const capeLen = s.cape === 'long_cape' ? torsoHeight + rawLegH * 0.62 : torsoHeight * 0.82;
-    const capeTop: Vec3 = [0, shoulderY + 0.015, leanZ * 0.85 - chestHalfD * 0.96];
-    const capeMid: Vec3 = [0, capeTop[1] - capeLen * 0.5, capeTop[2] - 0.055];
-    const capeHem: Vec3 = [0, Math.max(0.08, capeTop[1] - capeLen), capeTop[2] - 0.11];
+    const capeTop: Vec3 = [0, pelvisY + torsoHeight * 0.87, leanZ * 0.87 - chestHalfD * 0.90];
+    const capeMid: Vec3 = [0, capeTop[1] - capeLen * 0.48, capeTop[2] - 0.045];
+    const capeHem: Vec3 = [0, Math.max(0.08, capeTop[1] - capeLen), capeTop[2] - 0.085];
 
     bones.push(
       {

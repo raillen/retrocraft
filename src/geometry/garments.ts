@@ -6,7 +6,7 @@ import type {
   TopGarment,
   Vec3,
 } from '../domain/types';
-import { chainSkinWeights } from '../rigging/skeleton';
+import { chainSkinWeights, type SkinInfluence } from '../rigging/skeleton';
 import { ATLAS_REGIONS } from '../textures/atlasLayout';
 import { getDetailSegments } from './body';
 import type { LoftRing, ProceduralMeshBuilder, UvRect } from './loft';
@@ -59,7 +59,7 @@ export function buildGarmentsAndAccessories(
   const pelvisBone = boneIdx(skel, 'torso_main/pelvis');
   const spineBone = boneIdx(skel, 'torso_main/spine', pelvisBone);
   const chestBone = boneIdx(skel, 'torso_main/chest', spineBone);
-  const neckBone = boneIdx(skel, 'torso_main/neck', chestBone);
+  const neckBone = boneIdx(skel, 'head_primary/neck', chestBone);
   const headBone = boneIdx(skel, 'head_primary/head', neckBone);
 
   const pelvisY = morph.metrics.pelvisY;
@@ -74,12 +74,114 @@ export function buildGarmentsAndAccessories(
   const hipW = clamp(0.135 * scaleH * p.hipWidth, 0.08, 0.34);
   const hipD = clamp(0.098 * scaleH * (0.8 + p.chestDepth * 0.2), 0.065, 0.25);
 
+  // Exact anatomical neck dimensions matching body.ts so collars, necklines, neckwear & cape yokes fit flush
+  const neckThick = clamp(p.neckThickness ?? 1.0, 0.7, 1.45);
+  const neckR = clamp(
+    Math.min(chestW * 0.35, morph.metrics.headRadiusX * 0.5) * neckThick,
+    0.034,
+    0.13,
+  );
+  const neckBaseRx = lerp(chestW * 0.42, neckR * 1.24, 0.65);
+  const neckBaseRz = neckR * 1.18;
+
   const torsoCapsules = morph.capsules.filter((c) => c.nodeId === 'torso_main');
   const armNodes = morph.nodes.filter((n) => n.family === 'arm');
   const legNodes = morph.nodes.filter((n) => n.family === 'leg');
 
-  const torsoChain = [pelvisBone, spineBone, chestBone];
-  const torsoStops = [0.34, 0.68];
+  // Unified torso skinning matching body.ts (torsoStops = [0.26, 0.6, 0.9]) so body, top,
+  // bottom waistband, and belt deform in lockstep during idle/walk/run/jump with zero shear.
+  const fullTorsoChain = [pelvisBone, spineBone, chestBone, neckBone];
+  const bodyTorsoStops = [0.26, 0.6, 0.9];
+  const torsoSkinAt = (yFrac: number, allowNeck = false): SkinInfluence[] => {
+    const t = clamp(yFrac * 0.95 + 0.06, 0.0, allowNeck ? 0.95 : 0.78);
+    return chainSkinWeights(t, fullTorsoChain, bodyTorsoStops, 0.13);
+  };
+
+  // Shared anatomical body center-Z and radii across hip -> waist band (yFrac 0.03..0.36)
+  const bodyCenterZAt = (yFrac: number): number => {
+    if (yFrac <= 0.03) return -0.004 * scaleH;
+    if (yFrac <= 0.19) {
+      const t = clamp((yFrac - 0.03) / 0.16, 0, 1);
+      return lerp(-0.004 * scaleH, leanZ * 0.16 + 0.004 * scaleH, t);
+    }
+    const t = clamp((yFrac - 0.19) / 0.17, 0, 1);
+    return lerp(leanZ * 0.16 + 0.004 * scaleH, leanZ * 0.36 + 0.006 * scaleH, t);
+  };
+
+  const bodyTorsoRadiusAt = (yFrac: number): { rx: number; rz: number } => {
+    const rx03 = hipW * 1.02;
+    const rz03 = hipD * 1.08;
+    const rx19 = lerp(hipW, waistW, 0.62);
+    const rz19 = lerp(hipD, waistD, 0.6) * 1.03;
+    const rx36 = waistW * (1.0 - p.musculature * 0.05);
+    const rz36 = waistD * 0.96;
+    if (yFrac <= 0.19) {
+      const t = clamp((yFrac - 0.03) / 0.16, 0, 1);
+      return { rx: lerp(rx03, rx19, t), rz: lerp(rz03, rz19, t) };
+    }
+    const t = clamp((yFrac - 0.19) / 0.17, 0, 1);
+    return { rx: lerp(rx19, rx36, t), rz: lerp(rz19, rz36, t) };
+  };
+
+  // Shared garment metadata used by Top, Bottom, Belt, Neckwear, and Cape for strict radial layering
+  const isArmorTop = s.top === 'armor_cuirass';
+  const isChainTop = s.top === 'chainmail';
+  const isRobeTop = s.top === 'robe';
+  const isCoatTop = s.top === 'trench_coat';
+  const isTunicTop = s.top === 'tunic';
+  const isJacketTop = s.top === 'jacket';
+  const isHoodieTop = s.top === 'hoodie';
+  const isVestTop = s.top === 'vest';
+  const isCropTop = s.top === 'crop_top';
+  const isCollarShirtTop = s.top === 'shirt_collar';
+  const hasSkirtBottom =
+    s.bottom === 'skirt_short' || s.bottom === 'skirt_long' || s.bottom === 'kilt';
+  const hasBelt = s.belt !== 'none';
+
+  const topEase =
+    s.top === 'none'
+      ? 0
+      : isArmorTop
+        ? 0.026 * scaleH
+        : isCoatTop || isJacketTop || isHoodieTop
+          ? 0.023 * scaleH
+          : isRobeTop || isTunicTop
+            ? 0.019 * scaleH
+            : 0.015 * scaleH;
+  const topExp =
+    s.top === 'none' ? 0.9 : isArmorTop ? 0.74 : isJacketTop || isCoatTop ? 0.82 : 0.9;
+  const bottomEase =
+    s.bottom === 'none' ? 0 : s.bottom === 'armor_greaves' ? 0.018 * scaleH : 0.013 * scaleH;
+
+  // Belt vertical stations (shared by Top cinch rings, Bottom waistband, and Belt rings)
+  const beltFrac = 0.2;
+  const beltY = pelvisY + torsoH * beltFrac;
+  const beltH = (s.belt === 'sash' ? 0.044 : 0.03) * scaleH;
+  const beltBotFrac = clamp((beltY - beltH - pelvisY) / torsoH, 0.08, 0.16);
+  const beltTopFrac = clamp((beltY + beltH - pelvisY) / torsoH, 0.24, 0.32);
+
+  // Compute top garment radii inside the waist/belt zone (cinches cleanly when a cloth top wears a belt)
+  const topWaistRadiusAt = (yFrac: number): { rx: number; rz: number } => {
+    const b = bodyTorsoRadiusAt(yFrac);
+    const cinchFactor =
+      hasBelt && !isArmorTop ? (1.0 - 0.045 * Math.exp(-Math.pow((yFrac - beltFrac) / 0.075, 2))) : 1.0;
+    const baseMultX = isArmorTop ? 1.1 : isHoodieTop ? 1.12 : 1.07;
+    const baseMultZ = isArmorTop ? 1.12 : isHoodieTop ? 1.14 : 1.09;
+    const easeScale = hasBelt && !isArmorTop ? 0.82 : 1.0;
+    // Guarantee top always stays outside bottom waistband at the belt line
+    const minOverBottomX =
+      s.bottom !== 'none'
+        ? b.rx * (hasSkirtBottom ? 1.04 : 1.03) + bottomEase * 0.85 + 0.004 * scaleH
+        : b.rx + 0.006 * scaleH;
+    const minOverBottomZ =
+      s.bottom !== 'none'
+        ? b.rz * (hasSkirtBottom ? 1.05 : 1.04) + bottomEase * 0.85 + 0.004 * scaleH
+        : b.rz + 0.006 * scaleH;
+    return {
+      rx: Math.max(minOverBottomX, b.rx * baseMultX * cinchFactor + topEase * easeScale),
+      rz: Math.max(minOverBottomZ, b.rz * baseMultZ * cinchFactor + topEase * easeScale),
+    };
+  };
 
   // Shared anatomical bust/pectoral profile modulation for tops
   const bustLift = p.chestBust * 0.22 + p.musculature * 0.08;
@@ -91,19 +193,19 @@ export function buildGarmentsAndAccessories(
   };
 
   // =========================================================================
-  // 1. TOP GARMENT (12 styles + 6 sleeve styles + collars/lapels/trims)
+  // 1. TOP GARMENT (12 styles + 6 sleeve styles + fitted necklines & collars)
   // =========================================================================
   if (s.top !== 'none') {
-    const isArmor = s.top === 'armor_cuirass';
-    const isChain = s.top === 'chainmail';
-    const isRobe = s.top === 'robe';
-    const isCoat = s.top === 'trench_coat';
-    const isTunic = s.top === 'tunic';
-    const isJacket = s.top === 'jacket';
-    const isHoodie = s.top === 'hoodie';
-    const isVest = s.top === 'vest';
-    const isCrop = s.top === 'crop_top';
-    const isCollarShirt = s.top === 'shirt_collar';
+    const isArmor = isArmorTop;
+    const isChain = isChainTop;
+    const isRobe = isRobeTop;
+    const isCoat = isCoatTop;
+    const isTunic = isTunicTop;
+    const isJacket = isJacketTop;
+    const isHoodie = isHoodieTop;
+    const isVest = isVestTop;
+    const isCrop = isCropTop;
+    const isCollarShirt = isCollarShirtTop;
 
     const uvRect: UvRect = isArmor
       ? ATLAS_REGIONS.metal.uv
@@ -111,120 +213,258 @@ export function buildGarmentsAndAccessories(
         ? ATLAS_REGIONS.metal.uv
         : ATLAS_REGIONS.primaryCloth.uv;
 
-    const ease = isArmor
-      ? 0.028 * scaleH
-      : isCoat || isJacket || isHoodie
-        ? 0.025 * scaleH
-        : isRobe || isTunic
-          ? 0.02 * scaleH
-          : 0.015 * scaleH;
-
-    const exp = isArmor ? 0.72 : isJacket || isCoat ? 0.82 : 0.9;
-
-    const hasSkirtBottom =
-      s.bottom === 'skirt_short' || s.bottom === 'skirt_long' || s.bottom === 'kilt';
+    const ease = topEase;
+    const exp = topExp;
 
     const hemY = isRobe
       ? pelvisY - morph.capabilities.legLength * 0.62
       : isCoat
         ? pelvisY - morph.capabilities.legLength * 0.48
         : (isTunic || isChain) && !hasSkirtBottom
-          ? pelvisY - torsoH * 0.24
+          ? pelvisY - torsoH * 0.15
           : isCrop
             ? pelvisY + torsoH * 0.36
             : isJacket || isHoodie
-              ? pelvisY - torsoH * 0.06
-              : pelvisY + torsoH * 0.08;
+              ? pelvisY - torsoH * 0.04
+              : hasSkirtBottom
+                ? pelvisY + torsoH * beltBotFrac
+                : pelvisY + torsoH * 0.08;
 
     const hemFlare = isRobe
       ? 1.58
       : isCoat
-        ? 1.44
+        ? 1.46
         : (isTunic || isChain) && !hasSkirtBottom
-          ? 1.32
+          ? 1.36
           : isJacket
-            ? 1.12
-            : 1.02;
+            ? 1.14
+            : 1.04;
     const isOpenFront = isJacket || isCoat || isVest;
 
-    // 7-station sculpted torso garment loft
+    // Measure outer upper-thigh trouser envelope so tunic/coat/jacket lower hems never clip thighs
+    const bottomWidthMult =
+      s.bottom === 'baggy_pants'
+        ? 1.32
+        : s.bottom === 'cargo_pants'
+          ? 1.16
+          : s.bottom === 'armor_greaves'
+            ? 1.14
+            : 1.04;
+    let legHipOuterX = hipW * 1.06 + bottomEase;
+    let legHipOuterZ = hipD * 1.1 + bottomEase;
+    if (s.bottom !== 'none') {
+      for (const legNode of legNodes) {
+        const tb = skel.bones[boneIdx(skel, `${legNode.id}/thigh`)];
+        if (!tb) continue;
+        const lThick = (legNode.parameters.thicknessScale ?? 1.0) * p.legThickness;
+        const lR = clamp(0.068 * scaleH * lThick, 0.036, 0.15);
+        const ox = Math.abs(tb.head[0]) + lR * 1.12 * bottomWidthMult + bottomEase;
+        const oz = Math.abs(tb.head[2]) + lR * 1.14 * bottomWidthMult + bottomEase;
+        if (ox > legHipOuterX) legHipOuterX = ox;
+        if (oz > legHipOuterZ) legHipOuterZ = oz;
+      }
+    }
+
+    // Sculpted torso garment loft with aligned belt-cinch rings and anatomical trapezius/neck slope
     const topRings: LoftRing[] = [];
     if (!isCrop) {
-      topRings.push({
-        center: [0, hemY, -0.004 * scaleH],
-        rx: hipW * hemFlare + ease,
-        rz: hipD * hemFlare + ease,
-        exponent: exp,
-        twist: Math.PI,
-        vCoord: 0.0,
-        profileMod: isOpenFront
-          ? (theta) => {
-              const frontSplit = Math.pow(Math.max(0, Math.cos(theta)), 6);
-              return 1 - frontSplit * 0.06;
-            }
-          : undefined,
-        influences: [{ boneIndex: pelvisBone, weight: 1 }],
-      });
-      if (isRobe || isCoat) {
+      if (!hasSkirtBottom || isRobe || isCoat) {
+        const hemRx =
+          s.bottom !== 'none'
+            ? Math.max(hipW * hemFlare + ease, legHipOuterX + 0.018 * scaleH)
+            : hipW * hemFlare + ease;
+        const hemRz =
+          s.bottom !== 'none'
+            ? Math.max(
+                hipD * (hemFlare + (isTunic || isChain ? 0.09 : 0.04)) + ease,
+                legHipOuterZ + 0.026 * scaleH,
+              )
+            : hipD * hemFlare + ease;
         topRings.push({
-          center: [0, lerp(hemY, pelvisY + torsoH * 0.06, 0.5), -0.001 * scaleH],
-          rx: hipW * lerp(hemFlare, 1.16, 0.52) + ease,
-          rz: hipD * lerp(hemFlare, 1.16, 0.52) + ease,
+          center: [0, hemY, isTunic || isChain ? 0.004 * scaleH : -0.002 * scaleH],
+          rx: hemRx,
+          rz: hemRz,
           exponent: exp,
           twist: Math.PI,
-          vCoord: 0.16,
+          vCoord: 0.0,
+          skipConform: true,
+          profileMod: isOpenFront
+            ? (theta) => {
+                const frontSplit = Math.pow(Math.max(0, Math.cos(theta)), 6);
+                return 1 - frontSplit * 0.06;
+              }
+            : undefined,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         });
+        if (isRobe || isCoat) {
+          topRings.push({
+            center: [0, lerp(hemY, pelvisY + torsoH * 0.04, 0.5), 0.002 * scaleH],
+            rx: Math.max(hipW * lerp(hemFlare, 1.16, 0.52) + ease, legHipOuterX + 0.014 * scaleH),
+            rz: Math.max(hipD * lerp(hemFlare, 1.18, 0.52) + ease, legHipOuterZ + 0.018 * scaleH),
+            exponent: exp,
+            twist: Math.PI,
+            vCoord: 0.14,
+            skipConform: true,
+            influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          });
+        }
+        if (hemY < pelvisY + torsoH * 0.05) {
+          topRings.push({
+            center: [0, pelvisY + torsoH * 0.04, bodyCenterZAt(0.04)],
+            rx:
+              s.bottom !== 'none'
+                ? Math.max(hipW * 1.13 + ease, legHipOuterX + 0.011 * scaleH)
+                : hipW * 1.11 + ease,
+            rz:
+              s.bottom !== 'none'
+                ? Math.max(hipD * 1.15 + ease, legHipOuterZ + 0.012 * scaleH)
+                : hipD * 1.12 + ease,
+            exponent: exp,
+            twist: Math.PI,
+            vCoord: 0.22,
+            skipConform: true,
+            influences: torsoSkinAt(0.04),
+          });
+        }
       }
-      topRings.push({
-        center: [0, pelvisY + torsoH * 0.08, 0.002 * scaleH],
-        rx: hipW * 1.09 + ease,
-        rz: hipD * 1.11 + ease,
-        exponent: exp,
-        twist: Math.PI,
-        vCoord: 0.28,
-        influences: chainSkinWeights(0.2, torsoChain, torsoStops, 0.14),
-      });
+
+      // Explicit aligned belt-zone rings matching belt & bottom waistband skinning 1:1
+      const wBot = topWaistRadiusAt(beltBotFrac);
+      const wMid = topWaistRadiusAt(beltFrac);
+      const wTop = topWaistRadiusAt(beltTopFrac);
+      topRings.push(
+        {
+          center: [0, pelvisY + torsoH * beltBotFrac, bodyCenterZAt(beltBotFrac)],
+          rx: wBot.rx,
+          rz: wBot.rz,
+          exponent: exp,
+          twist: Math.PI,
+          vCoord: 0.28,
+          skipConform: true,
+          influences: torsoSkinAt(beltBotFrac),
+        },
+        {
+          center: [0, beltY, bodyCenterZAt(beltFrac)],
+          rx: wMid.rx,
+          rz: wMid.rz,
+          exponent: exp,
+          twist: Math.PI,
+          vCoord: 0.34,
+          skipConform: true,
+          influences: torsoSkinAt(beltFrac),
+        },
+      );
+      if (def.visual.topologyDetail !== 'low') {
+        topRings.push({
+          center: [0, pelvisY + torsoH * beltTopFrac, bodyCenterZAt(beltTopFrac)],
+          rx: wTop.rx,
+          rz: wTop.rz,
+          exponent: exp,
+          twist: Math.PI,
+          vCoord: 0.4,
+          skipConform: true,
+          influences: torsoSkinAt(beltTopFrac),
+        });
+      }
     }
+
+    const neckEase = isArmor
+      ? 0.009 * scaleH
+      : isHoodie || isCoat || isJacket
+        ? 0.008 * scaleH
+        : 0.005 * scaleH;
+    const neckOpenScale =
+      isCrop || isVest ? 1.16 : s.top === 'tshirt' || isTunic || isRobe ? 1.09 : 1.07;
+    const neckTiltZ = isCrop || isVest ? -0.26 : isTunic || isRobe || s.top === 'tshirt' ? -0.22 : -0.15;
+    const neckRimY = torsoTopY + (isCrop || isVest ? 0.0 : 0.012) * scaleH;
+    const neckRimRx = neckR * neckOpenScale + neckEase;
+    const neckRimRz = neckR * (neckOpenScale - 0.01) + neckEase;
+    const neckRimInf = torsoSkinAt(0.94, true);
 
     topRings.push(
       {
-        center: [0, pelvisY + torsoH * 0.36, leanZ * 0.34],
-        rx: waistW * (isArmor ? 1.14 : isHoodie ? 1.16 : 1.08) + ease,
-        rz: waistD * (isArmor ? 1.16 : isHoodie ? 1.18 : 1.1) + ease,
+        center: [0, pelvisY + torsoH * 0.38, leanZ * 0.38 + 0.005 * scaleH],
+        rx: waistW * (isArmor ? 1.12 : isHoodie ? 1.14 : 1.07) + ease,
+        rz: waistD * (isArmor ? 1.14 : isHoodie ? 1.16 : 1.09) + ease,
         exponent: exp,
         twist: Math.PI,
         vCoord: isCrop ? 0.0 : 0.48,
-        influences: chainSkinWeights(0.46, torsoChain, torsoStops, 0.16),
+        skipConform: true,
+        influences: torsoSkinAt(0.38),
       },
       {
-        center: [0, pelvisY + torsoH * 0.62, leanZ * 0.62 + 0.006 * scaleH],
-        rx: lerp(waistW, chestW, 0.62) * 1.08 + ease,
-        rz: lerp(waistD, chestD, 0.62) * 1.12 + ease,
+        center: [0, pelvisY + torsoH * 0.62, leanZ * 0.62 + 0.007 * scaleH],
+        rx: lerp(waistW, chestW, 0.62) * 1.07 + ease,
+        rz: lerp(waistD, chestD, 0.62) * 1.11 + ease,
         exponent: exp,
         twist: Math.PI,
-        vCoord: 0.68,
+        vCoord: 0.66,
         profileMod: chestMod,
-        influences: chainSkinWeights(0.66, torsoChain, torsoStops, 0.14),
+        influences: torsoSkinAt(0.62),
       },
       {
-        center: [0, pelvisY + torsoH * 0.84, leanZ * 0.84 + 0.008 * scaleH],
-        rx: chestW * (1.08 + p.musculature * 0.07) + ease,
-        rz: chestD * (1.12 + p.musculature * 0.08) + ease,
+        center: [0, pelvisY + torsoH * 0.82, leanZ * 0.82 + 0.008 * scaleH],
+        rx: chestW * (1.06 + p.musculature * 0.06) + ease,
+        rz: chestD * (1.09 + p.musculature * 0.07) + ease,
         exponent: exp,
+        twist: Math.PI,
+        vCoord: 0.78,
+        profileMod: chestMod,
+        influences: torsoSkinAt(0.82),
+      },
+      // Clavicle & shoulder girdle
+      {
+        center: [0, pelvisY + torsoH * 0.9, leanZ * 0.9 + 0.004 * scaleH],
+        rx: chestW * (1.0 + p.musculature * 0.05) + ease * 0.62,
+        rz: chestD * 0.85 + ease * 0.62,
+        exponent: 0.88,
         twist: Math.PI,
         vCoord: 0.86,
-        profileMod: chestMod,
-        influences: chainSkinWeights(0.86, torsoChain, torsoStops, 0.14),
+        tiltZ: 0.14,
+        skipConform: true,
+        influences: [
+          { boneIndex: chestBone, weight: 0.92 },
+          { boneIndex: neckBone, weight: 0.08 },
+        ],
       },
+      // Contoured trapezius slope bridging smoothly from shoulders into neck base (no flat horizontal shelf!)
       {
-        center: [0, torsoTopY + 0.004 * scaleH, leanZ],
-        rx: chestW * 0.56 + ease * 0.65,
-        rz: chestD * 0.58 + ease * 0.65,
+        center: [0, pelvisY + torsoH * 0.965, leanZ * 0.965 + 0.003 * scaleH],
+        rx: lerp(chestW * 0.82, neckRimRx, 0.56) + ease * 0.35,
+        rz: lerp(chestD * 0.76, neckRimRz, 0.56) + ease * 0.35,
         exponent: 0.92,
         twist: Math.PI,
+        vCoord: 0.92,
+        tiltZ: 0.04,
+        skipConform: true,
+        influences: [
+          { boneIndex: chestBone, weight: 0.72 },
+          { boneIndex: neckBone, weight: 0.28 },
+        ],
+      },
+      // Tailored neckline rim hugging the anatomical neck column closely (higher at nape, dipped in front)
+      {
+        center: [0, neckRimY, leanZ + 0.002 * scaleH],
+        rx: neckRimRx,
+        rz: neckRimRz,
+        exponent: 0.95,
+        twist: Math.PI,
+        vCoord: 0.97,
+        tiltZ: neckTiltZ,
+        skipConform: true,
+        influences: neckRimInf,
+      },
+      // Folded inner neckline return sealing flush against the neck skin (zero flat cap or gaping hole)
+      {
+        center: [0, neckRimY - 0.007 * scaleH, leanZ + 0.001 * scaleH],
+        rx: neckR * 0.9,
+        rz: neckR * 0.9,
+        exponent: 0.96,
+        twist: Math.PI,
         vCoord: 1.0,
-        influences: [{ boneIndex: chestBone, weight: 1 }],
+        tiltZ: neckTiltZ,
+        skipConform: true,
+        influences: neckRimInf,
       },
     );
 
@@ -234,34 +474,57 @@ export function buildGarmentsAndAccessories(
       radialSegments: seg.torsoRadial,
       uvRect,
       capStart: false,
-      capEnd: true,
+      capEnd: false,
       hintNormal: [0, 0, 1],
       fallbackBoneIndex: spineBone,
       conformCapsules: torsoCapsules,
-      conformOffset: ease * 0.82,
-      taubinIterations: 1,
+      conformOffset: ease * 0.75,
+      taubinIterations: 0,
     });
 
     // Under-shirt chest panel for open-front jackets / trench coats / vests
+    // Strictly stays inside outer top & above belt, with matching torsoSkinAt weights and fitted neckline
     if (isOpenFront) {
+      const underTopY = neckRimY - 0.003 * scaleH;
       const underRings: LoftRing[] = [
         {
-          center: [0, pelvisY + torsoH * 0.28, leanZ * 0.28 + 0.005 * scaleH],
-          rx: waistW * 0.78,
-          rz: waistD * 1.06 + ease * 0.55,
+          center: [0, pelvisY + torsoH * Math.max(0.28, beltTopFrac + 0.02), bodyCenterZAt(0.28) + 0.003 * scaleH],
+          rx: waistW * 0.76,
+          rz: bodyTorsoRadiusAt(0.28).rz * 1.05 + ease * 0.45,
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.25,
-          influences: [{ boneIndex: spineBone, weight: 1 }],
+          influences: torsoSkinAt(0.28),
         },
         {
-          center: [0, pelvisY + torsoH * 0.78, leanZ * 0.78 + 0.008 * scaleH],
-          rx: chestW * 0.68,
-          rz: chestD * 1.08 + ease * 0.55,
+          center: [0, pelvisY + torsoH * 0.62, leanZ * 0.62 + 0.009 * scaleH],
+          rx: lerp(waistW, chestW, 0.62) * 0.74,
+          rz: lerp(waistD, chestD, 0.62) * 1.12 + ease * 0.65,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.85,
-          influences: [{ boneIndex: chestBone, weight: 1 }],
+          vCoord: 0.62,
+          profileMod: chestMod,
+          influences: torsoSkinAt(0.62),
+        },
+        {
+          center: [0, pelvisY + torsoH * 0.84, leanZ * 0.84 + 0.009 * scaleH],
+          rx: chestW * 0.68,
+          rz: chestD * 1.07 + ease * 0.55,
+          exponent: 0.88,
+          twist: Math.PI,
+          vCoord: 0.84,
+          profileMod: chestMod,
+          influences: torsoSkinAt(0.84),
+        },
+        {
+          center: [0, underTopY, leanZ + 0.003 * scaleH],
+          rx: neckBaseRx * 1.02 + 0.006 * scaleH,
+          rz: neckBaseRz * 1.02 + 0.006 * scaleH,
+          exponent: 0.94,
+          twist: Math.PI,
+          vCoord: 1.0,
+          tiltZ: -0.18,
+          influences: neckRimInf,
         },
       ];
       builder.addLoft({
@@ -274,30 +537,55 @@ export function buildGarmentsAndAccessories(
         fallbackBoneIndex: chestBone,
       });
 
-      // Sculpted folded lapels on jacket / trench coat
+      // Sculpted folded lapels on jacket / trench coat riding cleanly outside the chest wall into the collar
       if (isJacket || isCoat) {
+        const frontSurfaceZ = (xAbs: number, rx: number, rz: number, baseZ: number, applyChestMod: boolean): number => {
+          const u = clamp(xAbs / Math.max(1e-4, rx), 0, 0.92);
+          const sZ = Math.pow(Math.max(0.04, 1 - Math.pow(u, 2 / exp)), exp / 2);
+          const theta = Math.atan2(u, Math.max(0.05, sZ));
+          const mod = applyChestMod ? chestMod(theta) : 1.0;
+          return baseZ + rz * sZ * mod;
+        };
+        const rx56 = lerp(waistW, chestW, 0.56) * 1.07 + ease;
+        const rz56 = lerp(waistD, chestD, 0.56) * 1.11 + ease;
+        const x56 = chestW * 0.18;
+        const z56 = frontSurfaceZ(x56, rx56, rz56, leanZ * 0.56 + 0.007 * scaleH, true) + 0.008 * scaleH;
+
+        const rx82 = chestW * (1.06 + p.musculature * 0.06) + ease;
+        const rz82 = chestD * (1.09 + p.musculature * 0.07) + ease;
+        const x82 = chestW * 0.28;
+        const z82 = frontSurfaceZ(x82, rx82, rz82, leanZ * 0.82 + 0.008 * scaleH, true) + 0.01 * scaleH;
+
+        const xTop = neckRimRx * 0.78;
+        const zTop =
+          frontSurfaceZ(xTop, neckRimRx + 0.006 * scaleH, neckRimRz + 0.006 * scaleH, leanZ + 0.002 * scaleH, false) +
+          0.009 * scaleH;
+
         for (const sign of [-1, 1] as const) {
           const lapelRings: LoftRing[] = [
             {
-              center: [sign * chestW * 0.2, pelvisY + torsoH * 0.56, leanZ * 0.56 + chestD * 1.1 + ease],
-              rx: 0.018 * scaleH,
-              rz: 0.011 * scaleH,
+              center: [sign * x56, pelvisY + torsoH * 0.56, z56],
+              rx: 0.016 * scaleH,
+              rz: 0.01 * scaleH,
               vCoord: 0.0,
-              influences: [{ boneIndex: chestBone, weight: 1 }],
+              skipConform: true,
+              influences: torsoSkinAt(0.56),
             },
             {
-              center: [sign * chestW * 0.34, pelvisY + torsoH * 0.82, leanZ * 0.82 + chestD * 1.04 + ease],
-              rx: 0.036 * scaleH,
-              rz: 0.014 * scaleH,
+              center: [sign * x82, pelvisY + torsoH * 0.82, z82],
+              rx: 0.03 * scaleH,
+              rz: 0.012 * scaleH,
               vCoord: 0.6,
-              influences: [{ boneIndex: chestBone, weight: 1 }],
+              skipConform: true,
+              influences: torsoSkinAt(0.82),
             },
             {
-              center: [sign * chestW * 0.26, torsoTopY + 0.012 * scaleH, leanZ + chestD * 0.55],
-              rx: 0.028 * scaleH,
-              rz: 0.016 * scaleH,
+              center: [sign * xTop, torsoTopY + 0.006 * scaleH, zTop],
+              rx: 0.022 * scaleH,
+              rz: 0.011 * scaleH,
               vCoord: 1.0,
-              influences: [{ boneIndex: chestBone, weight: 1 }],
+              skipConform: true,
+              influences: neckRimInf,
             },
           ];
           builder.addLoft({
@@ -313,40 +601,123 @@ export function buildGarmentsAndAccessories(
       }
     }
 
-    // Collar / Hoodie bunched hood / Armor gorget rim
-    if (isCollarShirt || isJacket || isCoat || isArmor || isHoodie) {
-      const neckR = clamp(0.056 * scaleH * p.neckThickness, 0.036, 0.12);
-      const collarH = isCoat ? 0.058 * scaleH : isArmor ? 0.034 * scaleH : 0.038 * scaleH;
+    // Fitted double-walled Collars / Hoodie Cowl / Armor Gorget / Ribbed Neckline Trim
+    // (No flat horizontal capEnd; every collar wraps anatomically with higher nape & dipped front throat)
+    const hasRaisedCollar = isCollarShirt || isJacket || isCoat || isArmor || isHoodie;
+    const hasRibbedTrim = s.top === 'tshirt' || isTunic || isRobe || isChain;
+    if (hasRaisedCollar || hasRibbedTrim) {
+      const collarH = isCoat
+        ? 0.046 * scaleH
+        : isHoodie
+          ? 0.042 * scaleH
+          : isJacket
+            ? 0.032 * scaleH
+            : isCollarShirt
+              ? 0.028 * scaleH
+              : isArmor
+                ? 0.026 * scaleH
+                : 0.014 * scaleH;
+      const collarTiltZ = isCoat
+        ? -0.32
+        : isCollarShirt
+          ? -0.28
+          : isJacket || isHoodie
+            ? -0.24
+            : isArmor
+              ? -0.14
+              : -0.17;
+      const collarTopRx = isHoodie
+        ? neckR * 1.3 + neckEase
+        : isCoat
+          ? neckR * 1.24 + neckEase
+          : isArmor
+            ? neckR * 1.2 + neckEase
+            : hasRaisedCollar
+              ? neckR * 1.16 + neckEase
+              : neckRimRx + 0.003 * scaleH;
+      const collarTopRz = isHoodie
+        ? neckR * 1.36 + neckEase
+        : isCoat
+          ? neckR * 1.24 + neckEase
+          : isArmor
+            ? neckR * 1.19 + neckEase
+            : hasRaisedCollar
+              ? neckR * 1.15 + neckEase
+              : neckRimRz + 0.003 * scaleH;
+      const collarUpperInf: SkinInfluence[] = [
+        { boneIndex: chestBone, weight: 0.4 },
+        { boneIndex: neckBone, weight: 0.6 },
+      ];
+      const hoodMod = isHoodie
+        ? (theta: number) => 1 + Math.max(0, -Math.cos(theta)) * 0.36
+        : undefined;
+
+      const collarBaseY = neckRimY - 0.007 * scaleH;
       const collarRings: LoftRing[] = [
+        // Base seated snugly onto upper trapezius/neckline slope
         {
-          center: [0, torsoTopY - 0.005 * scaleH, leanZ],
-          rx: neckR * 1.38 + ease * 0.6,
-          rz: neckR * 1.34 + ease * 0.6,
-          exponent: 0.9,
+          center: [0, collarBaseY, leanZ + 0.002 * scaleH],
+          rx: neckRimRx + 0.006 * scaleH,
+          rz: neckRimRz + 0.006 * scaleH,
+          exponent: 0.93,
           twist: Math.PI,
           vCoord: 0.0,
-          influences: [{ boneIndex: chestBone, weight: 1 }],
-        },
-        {
-          center: [0, torsoTopY + collarH, leanZ - (isHoodie ? 0.025 * scaleH : 0.006 * scaleH)],
-          rx: neckR * (isHoodie ? 1.65 : isCoat ? 1.52 : 1.34) + ease * 0.5,
-          rz: neckR * (isHoodie ? 1.85 : isCoat ? 1.48 : 1.3) + ease * 0.5,
-          exponent: 0.9,
-          twist: Math.PI,
-          vCoord: 1.0,
-          profileMod: isHoodie ? (theta) => 1 + Math.max(0, -Math.cos(theta)) * 0.45 : undefined,
+          tiltZ: collarTiltZ * 0.7,
           influences: [
-            { boneIndex: chestBone, weight: 0.6 },
-            { boneIndex: neckBone, weight: 0.4 },
+            { boneIndex: chestBone, weight: 0.72 },
+            { boneIndex: neckBone, weight: 0.28 },
           ],
         },
+        // Outer sculpted collar wall hugging the neck contour
+        {
+          center: [0, neckRimY + collarH, leanZ - (isHoodie ? 0.012 * scaleH : 0.001 * scaleH)],
+          rx: collarTopRx,
+          rz: collarTopRz,
+          exponent: 0.94,
+          twist: Math.PI,
+          vCoord: 0.58,
+          tiltZ: collarTiltZ,
+          profileMod: hoodMod,
+          influences: collarUpperInf,
+        },
       ];
+      if (hasRaisedCollar || def.visual.topologyDetail !== 'low') {
+        // Rolled top crest lip (gives real thickness instead of a razor-thin or flat-capped cylinder)
+        collarRings.push({
+          center: [0, neckRimY + collarH + 0.001 * scaleH, leanZ - (isHoodie ? 0.008 * scaleH : 0.0)],
+          rx: Math.max(neckR * 1.01, collarTopRx - 0.007 * scaleH),
+          rz: Math.max(neckR * 1.01, collarTopRz - 0.007 * scaleH),
+          exponent: 0.95,
+          twist: Math.PI,
+          vCoord: 0.78,
+          tiltZ: collarTiltZ,
+          profileMod: isHoodie ? (theta) => 1 + Math.max(0, -Math.cos(theta)) * 0.2 : undefined,
+          influences: collarUpperInf,
+        });
+      }
+      // Inner return tucked flush against the neck column
+      collarRings.push({
+        center: [0, collarBaseY + 0.002 * scaleH, leanZ + 0.001 * scaleH],
+        rx: neckR * 0.9,
+        rz: neckR * 0.9,
+        exponent: 0.96,
+        twist: Math.PI,
+        vCoord: 1.0,
+        tiltZ: collarTiltZ * 0.65,
+        influences: neckRimInf,
+      });
       builder.addLoft({
         rings: collarRings,
-        radialSegments: Math.max(8, seg.limbRadial),
-        uvRect: isArmor ? ATLAS_REGIONS.metal.uv : isCollarShirt ? ATLAS_REGIONS.secondaryCloth.uv : uvRect,
+        radialSegments: def.visual.topologyDetail === 'low' ? seg.limbRadial : Math.max(8, seg.limbRadial),
+        uvRect: isArmor
+          ? ATLAS_REGIONS.metal.uv
+          : isCollarShirt || s.top === 'tshirt' || isTunic || isRobe
+            ? ATLAS_REGIONS.secondaryCloth.uv
+            : isChain
+              ? ATLAS_REGIONS.accent.uv
+              : uvRect,
         capStart: false,
-        capEnd: true,
+        capEnd: false,
         hintNormal: [0, 0, 1],
         fallbackBoneIndex: chestBone,
       });
@@ -484,7 +855,7 @@ export function buildGarmentsAndAccessories(
     builder.beginPart(`garment_bottom_${s.bottom}`, 'Vestimenta Inferior', 'torso_main', 'garment');
     const isGreaves = s.bottom === 'armor_greaves';
     const uvBottom = isGreaves ? ATLAS_REGIONS.metal.uv : ATLAS_REGIONS.secondaryCloth.uv;
-    const ease = isGreaves ? 0.02 * scaleH : 0.015 * scaleH;
+    const ease = bottomEase;
 
     const isLegged =
       s.bottom === 'pants' ||
@@ -494,11 +865,14 @@ export function buildGarmentsAndAccessories(
       s.bottom === 'armor_greaves';
 
     if (isLegged) {
-      // Continuous pelvis & waistband bridge so hips/crotch are 100% clothed with zero skin gaps
+      // Continuous pelvis & waistband bridge aligned with beltY & unified torsoSkinAt so
+      // pants/shorts/greaves deform in lockstep with top garments and belts without shear.
+      const bBeltBot = bodyTorsoRadiusAt(beltBotFrac);
+      const bBeltMid = bodyTorsoRadiusAt(beltFrac);
       const pelvisBridge: LoftRing[] = [
         {
-          center: [0, pelvisY - 0.068 * scaleH, 0],
-          rx: hipW * 0.96 + ease,
+          center: [0, pelvisY - 0.068 * scaleH, -0.004 * scaleH],
+          rx: hipW * 0.95 + ease,
           rz: hipD * 0.96 + ease,
           exponent: 0.9,
           twist: Math.PI,
@@ -506,25 +880,31 @@ export function buildGarmentsAndAccessories(
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
         {
-          center: [0, pelvisY + 0.012 * scaleH, 0.002 * scaleH],
-          rx: hipW * 1.08 + ease,
-          rz: hipD * 1.12 + ease,
+          center: [0, pelvisY + torsoH * 0.04, bodyCenterZAt(0.04)],
+          rx: hipW * 1.06 + ease,
+          rz: hipD * 1.1 + ease,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.16,
-          influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          vCoord: 0.14,
+          influences: torsoSkinAt(0.04),
         },
         {
-          center: [0, pelvisY + torsoH * 0.18, leanZ * 0.14],
-          rx: lerp(hipW, waistW, 0.55) * 1.07 + ease,
-          rz: lerp(hipD, waistD, 0.55) * 1.09 + ease,
+          center: [0, pelvisY + torsoH * beltBotFrac, bodyCenterZAt(beltBotFrac)],
+          rx: bBeltBot.rx * 1.03 + ease * 0.85,
+          rz: bBeltBot.rz * 1.04 + ease * 0.85,
+          exponent: 0.88,
+          twist: Math.PI,
+          vCoord: 0.22,
+          influences: torsoSkinAt(beltBotFrac),
+        },
+        {
+          center: [0, beltY, bodyCenterZAt(beltFrac)],
+          rx: bBeltMid.rx * 1.03 + ease * 0.85,
+          rz: bBeltMid.rz * 1.04 + ease * 0.85,
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.28,
-          influences: [
-            { boneIndex: pelvisBone, weight: 0.72 },
-            { boneIndex: spineBone, weight: 0.28 },
-          ],
+          influences: torsoSkinAt(beltFrac),
         },
       ];
       builder.addLoft({
@@ -554,14 +934,14 @@ export function buildGarmentsAndAccessories(
 
         const rings: LoftRing[] = [
           {
-            center: [thighBone.head[0], thighBone.head[1] + 0.025 * scaleH, thighBone.head[2]],
-            rx: legR * 1.12 * widthMult + ease,
-            rz: legR * 1.14 * widthMult + ease,
+            center: [thighBone.head[0], thighBone.head[1] + 0.016 * scaleH, thighBone.head[2]],
+            rx: legR * 1.08 * widthMult + ease,
+            rz: legR * 1.1 * widthMult + ease,
             exponent: isGreaves ? 0.76 : 0.9,
             vCoord: 0.2,
             influences: [
-              { boneIndex: pelvisBone, weight: 0.25 },
-              { boneIndex: thighBone.index, weight: 0.75 },
+              { boneIndex: pelvisBone, weight: 0.45 },
+              { boneIndex: thighBone.index, weight: 0.55 },
             ],
           },
           {
@@ -720,34 +1100,54 @@ export function buildGarmentsAndAccessories(
           ? (theta: number) => 0.42 + 0.66 * Math.abs(Math.cos(theta))
           : (theta: number) => 1 + 0.03 * Math.cos(theta * 8);
 
-      const skirtEase = ease + 0.012 * scaleH;
+      const skirtEase = ease + 0.01 * scaleH;
+      const bBeltMid = bodyTorsoRadiusAt(beltFrac);
+      const bBeltBot = bodyTorsoRadiusAt(beltBotFrac);
       const skirtRings: LoftRing[] = [
         {
-          center: [0, pelvisY + torsoH * 0.18, 0.003 * scaleH],
-          rx: hipW * 1.1 + skirtEase,
-          rz: hipD * 1.12 + skirtEase,
+          center: [0, beltY, bodyCenterZAt(beltFrac)],
+          rx: bBeltMid.rx * 1.04 + ease * 0.85,
+          rz: bBeltMid.rz * 1.05 + ease * 0.85,
           exponent: 0.9,
           twist: Math.PI,
           vCoord: 0.0,
+          influences: torsoSkinAt(beltFrac),
+        },
+        {
+          center: [0, pelvisY + torsoH * beltBotFrac, bodyCenterZAt(beltBotFrac)],
+          rx: bBeltBot.rx * 1.05 + ease * 0.95,
+          rz: bBeltBot.rz * 1.06 + ease * 0.95,
+          exponent: 0.9,
+          twist: Math.PI,
+          vCoord: 0.1,
+          influences: torsoSkinAt(beltBotFrac),
+        },
+        {
+          center: [0, pelvisY + torsoH * 0.03, bodyCenterZAt(0.03)],
+          rx: hipW * 1.1 + skirtEase,
+          rz: hipD * 1.12 + skirtEase,
+          exponent: 0.88,
+          twist: Math.PI,
+          vCoord: 0.22,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
         {
-          center: [0, pelvisY - drop * 0.32, 0],
-          rx: hipW * lerp(1.08, flare, 0.45) + ease,
-          rz: hipD * lerp(1.1, flare, 0.45) + ease,
+          center: [0, pelvisY - drop * 0.34, 0],
+          rx: hipW * lerp(1.1, flare, 0.45) + ease,
+          rz: hipD * lerp(1.12, flare, 0.45) + ease,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.38,
+          vCoord: 0.48,
           profileMod: pleatFn,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
         {
-          center: [0, pelvisY - drop * 0.7, 0],
-          rx: hipW * lerp(1.08, flare, 0.8) + ease,
-          rz: hipD * lerp(1.1, flare, 0.8) + ease,
+          center: [0, pelvisY - drop * 0.72, 0],
+          rx: hipW * lerp(1.1, flare, 0.8) + ease,
+          rz: hipD * lerp(1.12, flare, 0.8) + ease,
           exponent: 0.86,
           twist: Math.PI,
-          vCoord: 0.74,
+          vCoord: 0.78,
           profileMod: pleatFn,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
@@ -764,7 +1164,7 @@ export function buildGarmentsAndAccessories(
       ];
       builder.addLoft({
         rings: skirtRings,
-        radialSegments: Math.max(12, seg.garmentRadial),
+        radialSegments: Math.max(10, seg.garmentRadial),
         uvRect: uvBottom,
         capStart: false,
         capEnd: false,
@@ -998,53 +1398,126 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 5. BELT / UTILITY BELT / SASH / ARMOR TASSETS
+  // 5. BELT / UTILITY BELT / SASH / ARMOR TASSETS (envelope-cleared & skin-locked)
   // =========================================================================
   if (s.belt !== 'none') {
     builder.beginPart(`accessory_belt_${s.belt}`, 'Cinto / Faixa', 'torso_main', 'accessory');
-    const beltY = pelvisY + torsoH * 0.2;
     const isSash = s.belt === 'sash';
     const isTassets = s.belt === 'armor_tassets';
     const isUtility = s.belt === 'utility_belt';
-    const beltH = (isSash ? 0.048 : 0.032) * scaleH;
-    const ease = 0.042 * scaleH;
     const uvBelt = isTassets ? ATLAS_REGIONS.metal.uv : isSash ? ATLAS_REGIONS.secondaryCloth.uv : ATLAS_REGIONS.accent.uv;
 
-    const beltRings: LoftRing[] = [
-      {
-        center: [0, beltY - beltH, leanZ * 0.16],
-        rx: waistW * 1.15 + ease,
-        rz: waistD * 1.17 + ease,
-        exponent: 0.86,
-        twist: Math.PI,
-        vCoord: 0.0,
-        influences: [{ boneIndex: pelvisBone, weight: 1 }],
-      },
-      {
-        center: [0, beltY, leanZ * 0.18],
-        rx: waistW * 1.18 + ease,
-        rz: waistD * 1.2 + ease,
-        exponent: 0.86,
-        twist: Math.PI,
-        vCoord: 0.5,
-        influences: [
-          { boneIndex: pelvisBone, weight: 0.82 },
-          { boneIndex: spineBone, weight: 0.18 },
-        ],
-      },
-      {
-        center: [0, beltY + beltH, leanZ * 0.2],
-        rx: waistW * 1.14 + ease,
-        rz: waistD * 1.16 + ease,
-        exponent: 0.86,
-        twist: Math.PI,
-        vCoord: 1.0,
-        influences: [
-          { boneIndex: pelvisBone, weight: 0.65 },
-          { boneIndex: spineBone, weight: 0.35 },
-        ],
-      },
-    ];
+    // Exact outer garment envelope at any yFrac inside the belt band so the belt NEVER clips clothing
+    const outerEnvelopeAt = (yFrac: number): { rx: number; rz: number; z: number } => {
+      const b = bodyTorsoRadiusAt(yFrac);
+      let rx = b.rx + 0.005 * scaleH;
+      let rz = b.rz + 0.005 * scaleH;
+      if (s.bottom !== 'none') {
+        const botMultX = hasSkirtBottom ? 1.05 : 1.03;
+        const botMultZ = hasSkirtBottom ? 1.06 : 1.04;
+        rx = Math.max(rx, b.rx * botMultX + bottomEase * 0.95);
+        rz = Math.max(rz, b.rz * botMultZ + bottomEase * 0.95);
+      }
+      if (s.top !== 'none' && !isCropTop) {
+        const tEnv = topWaistRadiusAt(yFrac);
+        rx = Math.max(rx, tEnv.rx);
+        rz = Math.max(rz, tEnv.rz);
+      }
+      return { rx, rz, z: bodyCenterZAt(yFrac) };
+    };
+
+    const envBot = outerEnvelopeAt(beltBotFrac);
+    const envMid = outerEnvelopeAt(beltFrac);
+    const envTop = outerEnvelopeAt(beltTopFrac);
+
+    const beltBotInf = torsoSkinAt(beltBotFrac);
+    const beltMidInf = torsoSkinAt(beltFrac);
+    const beltTopInf = torsoSkinAt(beltTopFrac);
+
+    // Match or undercut garment superellipse exponent so boxy armor corners never poke through!
+    const beltExp = Math.min(0.84, topExp);
+    const innerPad = 0.005 * scaleH;
+    const outerPad = (isTassets ? 0.017 : isSash ? 0.015 : 0.016) * scaleH;
+
+    // Beveled strap on medium/high, crisp 3-ring strap on low (PS1 triangle budget)
+    const beltRings: LoftRing[] =
+      def.visual.topologyDetail === 'low'
+        ? [
+            {
+              center: [0, beltY - beltH, envBot.z],
+              rx: envBot.rx + outerPad,
+              rz: envBot.rz + outerPad,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 0.0,
+              influences: beltBotInf,
+            },
+            {
+              center: [0, beltY, envMid.z],
+              rx: envMid.rx + outerPad + 0.003 * scaleH,
+              rz: envMid.rz + outerPad + 0.003 * scaleH,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 0.5,
+              influences: beltMidInf,
+            },
+            {
+              center: [0, beltY + beltH, envTop.z],
+              rx: envTop.rx + outerPad,
+              rz: envTop.rz + outerPad,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 1.0,
+              influences: beltTopInf,
+            },
+          ]
+        : [
+            {
+              center: [0, beltY - beltH, envBot.z],
+              rx: envBot.rx + innerPad,
+              rz: envBot.rz + innerPad,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 0.0,
+              influences: beltBotInf,
+            },
+            {
+              center: [0, beltY - beltH * 0.78, envBot.z],
+              rx: envBot.rx + outerPad,
+              rz: envBot.rz + outerPad,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 0.2,
+              influences: beltBotInf,
+            },
+            {
+              center: [0, beltY, envMid.z],
+              rx: envMid.rx + outerPad + 0.003 * scaleH,
+              rz: envMid.rz + outerPad + 0.003 * scaleH,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 0.5,
+              influences: beltMidInf,
+            },
+            {
+              center: [0, beltY + beltH * 0.78, envTop.z],
+              rx: envTop.rx + outerPad,
+              rz: envTop.rz + outerPad,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 0.8,
+              influences: beltTopInf,
+            },
+            {
+              center: [0, beltY + beltH, envTop.z],
+              rx: envTop.rx + innerPad,
+              rz: envTop.rz + innerPad,
+              exponent: beltExp,
+              twist: Math.PI,
+              vCoord: 1.0,
+              influences: beltTopInf,
+            },
+          ];
     builder.addLoft({
       rings: beltRings,
       radialSegments: seg.torsoRadial,
@@ -1055,25 +1528,28 @@ export function buildGarmentsAndAccessories(
       fallbackBoneIndex: pelvisBone,
     });
 
-    // Sculpted buckle (for leather / utility / tassets)
+    const beltFrontZ = envMid.z + envMid.rz + outerPad + 0.003 * scaleH;
+    const beltSideX = Math.max(envBot.rx, envMid.rx) + outerPad;
+
+    // Sculpted buckle (skin-locked to beltBotInf / beltTopInf so it NEVER shears into clothing during run/walk!)
     if (!isSash) {
-      const bZ = leanZ * 0.18 + waistD * 1.2 + ease + 0.008 * scaleH;
+      const bZ = beltFrontZ + 0.008 * scaleH;
       const bRings: LoftRing[] = [
         {
-          center: [0, beltY - beltH * 1.1, bZ],
-          rx: 0.034 * scaleH,
-          rz: 0.014 * scaleH,
+          center: [0, beltY - beltH * 1.02, bZ],
+          rx: 0.032 * scaleH,
+          rz: 0.011 * scaleH,
           exponent: 0.65,
           vCoord: 0.0,
-          influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          influences: beltBotInf,
         },
         {
-          center: [0, beltY + beltH * 1.1, bZ],
-          rx: 0.034 * scaleH,
-          rz: 0.014 * scaleH,
+          center: [0, beltY + beltH * 1.02, bZ],
+          rx: 0.032 * scaleH,
+          rz: 0.011 * scaleH,
           exponent: 0.65,
           vCoord: 1.0,
-          influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          influences: beltTopInf,
         },
       ];
       builder.addLoft({
@@ -1086,21 +1562,26 @@ export function buildGarmentsAndAccessories(
         fallbackBoneIndex: pelvisBone,
       });
     } else {
-      // Hanging sash tail on left hip
+      // Hanging sash tail on left hip flush outside the belt strap and gently following left thigh stride
+      const leftThighIdx = boneIdx(skel, 'leg_l/thigh', pelvisBone);
+      const hipOuterX = Math.max(beltSideX, hipW * (hasSkirtBottom || isRobeTop ? 1.24 : 1.15) + Math.max(topEase, bottomEase)) + 0.018 * scaleH;
       const sashTail: LoftRing[] = [
         {
-          center: [waistW * 1.02 + ease, beltY - 0.01 * scaleH, leanZ * 0.16 + waistD * 0.55],
-          rx: 0.032 * scaleH,
-          rz: 0.012 * scaleH,
+          center: [beltSideX + 0.014 * scaleH, beltY - beltH * 0.25, envBot.z + envBot.rz * 0.28],
+          rx: 0.012 * scaleH,
+          rz: 0.022 * scaleH,
           vCoord: 0.0,
-          influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          influences: beltBotInf,
         },
         {
-          center: [hipW * 1.24 + ease, pelvisY - morph.capabilities.legLength * 0.24, waistD * 0.42],
-          rx: 0.044 * scaleH,
-          rz: 0.01 * scaleH,
+          center: [hipOuterX + 0.018 * scaleH, pelvisY - morph.capabilities.legLength * 0.24, envBot.z + envBot.rz * 0.24],
+          rx: 0.011 * scaleH,
+          rz: 0.034 * scaleH,
           vCoord: 1.0,
-          influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          influences: [
+            { boneIndex: pelvisBone, weight: 0.76 },
+            { boneIndex: leftThighIdx, weight: 0.24 },
+          ],
         },
       ];
       builder.addLoft({
@@ -1114,25 +1595,27 @@ export function buildGarmentsAndAccessories(
       });
     }
 
-    // Utility pouches around hips (sleek low-profile)
+    // Utility pouches seated squarely ON the belt strap (never dangling into the flared tunic/hip skirt)
     if (isUtility) {
+      const pouchOuterX = Math.max(envBot.rx, envMid.rx) + outerPad + 0.014 * scaleH;
       for (const sign of [-1, 1] as const) {
+        const pz = envMid.z + envMid.rz * 0.18;
         const pouchRings: LoftRing[] = [
           {
-            center: [sign * (waistW * 1.16 + ease + 0.006 * scaleH), beltY - 0.036 * scaleH, 0.024 * scaleH],
-            rx: 0.014 * scaleH,
-            rz: 0.028 * scaleH,
+            center: [sign * (pouchOuterX + 0.004 * scaleH), beltY - beltH * 0.85, pz],
+            rx: 0.013 * scaleH,
+            rz: 0.025 * scaleH,
             exponent: 0.68,
             vCoord: 0.0,
-            influences: [{ boneIndex: pelvisBone, weight: 1 }],
+            influences: beltBotInf,
           },
           {
-            center: [sign * (waistW * 1.16 + ease + 0.006 * scaleH), beltY + 0.022 * scaleH, 0.024 * scaleH],
-            rx: 0.014 * scaleH,
-            rz: 0.028 * scaleH,
+            center: [sign * pouchOuterX, beltY + beltH * 0.78, pz],
+            rx: 0.012 * scaleH,
+            rz: 0.024 * scaleH,
             exponent: 0.68,
             vCoord: 1.0,
-            influences: [{ boneIndex: pelvisBone, weight: 1 }],
+            influences: beltTopInf,
           },
         ];
         builder.addLoft({
@@ -1147,25 +1630,36 @@ export function buildGarmentsAndAccessories(
       }
     }
 
-    // Armored hip tassets plates
+    // Armored hip tassets plates (clear hips/skirts and gently pivot with thighs during run/walk/jump)
     if (isTassets) {
-      for (const sign of [-1, 1] as const) {
+      const hipEnvelopeX =
+        Math.max(
+          beltSideX,
+          hipW * (hasSkirtBottom || isRobeTop ? 1.24 : 1.14) + Math.max(topEase, bottomEase),
+        ) + 0.012 * scaleH;
+      for (const side of ['left', 'right'] as const) {
+        const sign = side === 'left' ? 1 : -1;
+        const tag = side === 'left' ? 'l' : 'r';
+        const thighIdx = boneIdx(skel, `leg_${tag}/thigh`, pelvisBone);
         const tassetRings: LoftRing[] = [
           {
-            center: [sign * (hipW * 1.14 + ease * 0.7), beltY - beltH, 0.01 * scaleH],
-            rx: 0.022 * scaleH,
-            rz: hipD * 0.92,
+            center: [sign * (beltSideX + 0.008 * scaleH), beltY - beltH * 0.7, envBot.z + 0.006 * scaleH],
+            rx: 0.018 * scaleH,
+            rz: Math.max(envBot.rz * 0.78, hipD * 0.72),
             exponent: 0.68,
             vCoord: 0.0,
-            influences: [{ boneIndex: pelvisBone, weight: 1 }],
+            influences: beltBotInf,
           },
           {
-            center: [sign * (hipW * 1.32 + ease * 0.7), pelvisY - morph.capabilities.legLength * 0.2, 0.01 * scaleH],
-            rx: 0.018 * scaleH,
-            rz: hipD * 0.78,
+            center: [sign * (hipEnvelopeX + 0.028 * scaleH), pelvisY - morph.capabilities.legLength * 0.21, envBot.z + 0.008 * scaleH],
+            rx: 0.016 * scaleH,
+            rz: hipD * 0.72,
             exponent: 0.68,
             vCoord: 1.0,
-            influences: [{ boneIndex: pelvisBone, weight: 1 }],
+            influences: [
+              { boneIndex: pelvisBone, weight: 0.68 },
+              { boneIndex: thighIdx, weight: 0.32 },
+            ],
           },
         ];
         builder.addLoft({
@@ -1183,44 +1677,58 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 6. NECKWEAR (scarf, necklace, choker, collar_fur)
+  // 6. NECKWEAR (scarf, necklace, choker, collar_fur — fitted to anatomical neckR)
   // =========================================================================
   if (s.neckwear !== 'none') {
     builder.beginPart(`accessory_neck_${s.neckwear}`, 'Pescoço', 'torso_main', 'accessory');
-    const neckR = clamp(0.056 * scaleH * p.neckThickness, 0.036, 0.12);
-    const nInf = [
+    const nInf: SkinInfluence[] = [
       { boneIndex: chestBone, weight: 0.55 },
       { boneIndex: neckBone, weight: 0.45 },
     ];
+    const collarPad = s.top !== 'none' ? topEase * 0.55 + 0.012 * scaleH : 0.006 * scaleH;
 
     if (s.neckwear === 'scarf' || s.neckwear === 'collar_fur') {
       const isFur = s.neckwear === 'collar_fur';
+      const scRx = neckBaseRx * (isFur ? 1.56 : 1.32) + collarPad;
+      const scRz = neckBaseRz * (isFur ? 1.48 : 1.28) + collarPad;
       const scRings: LoftRing[] = [
         {
-          center: [0, torsoTopY - 0.01 * scaleH, leanZ],
-          rx: neckR * (isFur ? 2.15 : 1.72),
-          rz: neckR * (isFur ? 1.95 : 1.62),
-          exponent: 0.85,
+          center: [0, torsoTopY - 0.012 * scaleH, leanZ + 0.002 * scaleH],
+          rx: scRx,
+          rz: scRz,
+          exponent: 0.86,
           twist: Math.PI,
           vCoord: 0.0,
-          profileMod: isFur ? (theta) => 1 + 0.1 * Math.cos(theta * 9) : undefined,
+          tiltZ: -0.14,
+          profileMod: isFur ? (theta) => 1 + 0.09 * Math.cos(theta * 9) : undefined,
           influences: [{ boneIndex: chestBone, weight: 1 }],
         },
         {
-          center: [0, torsoTopY + 0.045 * scaleH, leanZ + 0.004 * scaleH],
-          rx: neckR * (isFur ? 2.25 : 1.76),
-          rz: neckR * (isFur ? 2.0 : 1.66),
+          center: [0, torsoTopY + 0.036 * scaleH, leanZ + 0.003 * scaleH],
+          rx: scRx * 1.04,
+          rz: scRz * 1.04,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.55,
-          profileMod: isFur ? (theta) => 1 + 0.12 * Math.sin(theta * 11) : undefined,
+          vCoord: 0.5,
+          tiltZ: -0.12,
+          profileMod: isFur ? (theta) => 1 + 0.1 * Math.sin(theta * 11) : undefined,
           influences: nInf,
         },
         {
-          center: [0, torsoTopY + 0.08 * scaleH, leanZ + 0.002 * scaleH],
-          rx: neckR * (isFur ? 1.72 : 1.48),
-          rz: neckR * (isFur ? 1.6 : 1.45),
+          center: [0, torsoTopY + 0.056 * scaleH, leanZ + 0.002 * scaleH],
+          rx: neckBaseRx * 1.12 + collarPad * 0.5,
+          rz: neckBaseRz * 1.12 + collarPad * 0.5,
           exponent: 0.9,
+          twist: Math.PI,
+          vCoord: 0.82,
+          tiltZ: -0.12,
+          influences: nInf,
+        },
+        {
+          center: [0, torsoTopY + 0.038 * scaleH, leanZ + 0.001 * scaleH],
+          rx: neckR * 0.96,
+          rz: neckR * 0.96,
+          exponent: 0.94,
           twist: Math.PI,
           vCoord: 1.0,
           influences: nInf,
@@ -1231,27 +1739,27 @@ export function buildGarmentsAndAccessories(
         radialSegments: 12,
         uvRect: isFur ? ATLAS_REGIONS.hair.uv : ATLAS_REGIONS.accent.uv,
         capStart: false,
-        capEnd: true,
+        capEnd: false,
         hintNormal: [0, 0, 1],
         fallbackBoneIndex: chestBone,
       });
 
-      // Trailing scarf tail in front/back
+      // Trailing scarf tail clearing chest + top garment
       if (!isFur) {
         const tailRings: LoftRing[] = [
           {
-            center: [neckR * 0.7, torsoTopY + 0.01 * scaleH, leanZ + chestD * 0.85],
-            rx: 0.036 * scaleH,
-            rz: 0.014 * scaleH,
+            center: [neckR * 0.65, torsoTopY + 0.004 * scaleH, leanZ + neckBaseRz + collarPad + 0.012 * scaleH],
+            rx: 0.032 * scaleH,
+            rz: 0.012 * scaleH,
             vCoord: 0.0,
             influences: [{ boneIndex: chestBone, weight: 1 }],
           },
           {
-            center: [neckR * 0.9, pelvisY + torsoH * 0.52, leanZ * 0.55 + chestD * 1.24],
-            rx: 0.044 * scaleH,
-            rz: 0.012 * scaleH,
+            center: [neckR * 0.85, pelvisY + torsoH * 0.56, leanZ * 0.56 + chestD * 1.2 + topEase + 0.016 * scaleH],
+            rx: 0.04 * scaleH,
+            rz: 0.011 * scaleH,
             vCoord: 1.0,
-            influences: [{ boneIndex: chestBone, weight: 1 }],
+            influences: torsoSkinAt(0.56),
           },
         ];
         builder.addLoft({
@@ -1266,22 +1774,24 @@ export function buildGarmentsAndAccessories(
       }
     } else if (s.neckwear === 'choker' || s.neckwear === 'necklace') {
       const isChoker = s.neckwear === 'choker';
-      const baseY = torsoTopY + (isChoker ? 0.042 : 0.012) * scaleH;
+      const baseY = torsoTopY + (isChoker ? 0.042 : 0.014) * scaleH;
       const bandRings: LoftRing[] = [
         {
-          center: [0, baseY - 0.012 * scaleH, leanZ],
-          rx: neckR * (isChoker ? 1.18 : 1.38),
-          rz: neckR * (isChoker ? 1.16 : 1.38),
+          center: [0, baseY - 0.01 * scaleH, leanZ + 0.002 * scaleH],
+          rx: isChoker ? neckR * 1.12 : neckBaseRx * 1.1 + collarPad * 0.7,
+          rz: isChoker ? neckR * 1.12 : neckBaseRz * 1.1 + collarPad * 0.7,
           twist: Math.PI,
           vCoord: 0.0,
+          tiltZ: isChoker ? 0 : -0.18,
           influences: nInf,
         },
         {
-          center: [0, baseY + 0.012 * scaleH, leanZ],
-          rx: neckR * (isChoker ? 1.18 : 1.26),
-          rz: neckR * (isChoker ? 1.16 : 1.26),
+          center: [0, baseY + 0.01 * scaleH, leanZ + 0.002 * scaleH],
+          rx: isChoker ? neckR * 1.12 : neckBaseRx * 1.04 + collarPad * 0.5,
+          rz: isChoker ? neckR * 1.12 : neckBaseRz * 1.04 + collarPad * 0.5,
           twist: Math.PI,
           vCoord: 1.0,
+          tiltZ: isChoker ? 0 : -0.16,
           influences: nInf,
         },
       ];
@@ -1295,13 +1805,13 @@ export function buildGarmentsAndAccessories(
         fallbackBoneIndex: neckBone,
       });
 
-      // Pendant gem / medallion
-      const pendY = isChoker ? baseY : torsoTopY - 0.032 * scaleH;
-      const pendZ = leanZ + (isChoker ? neckR * 1.24 : chestD * 0.96);
+      // Pendant gem / medallion seated proud of chest/garment surface
+      const pendY = isChoker ? baseY : torsoTopY - 0.036 * scaleH;
+      const pendZ = leanZ + (isChoker ? neckR * 1.18 : chestD * 0.94 + topEase + 0.014 * scaleH);
       const pendRings: LoftRing[] = [
-        { center: [0, pendY - 0.022 * scaleH, pendZ], rx: 0.008 * scaleH, rz: 0.008 * scaleH, vCoord: 0.0, influences: [{ boneIndex: chestBone, weight: 1 }] },
-        { center: [0, pendY, pendZ + 0.006 * scaleH], rx: 0.02 * scaleH, rz: 0.012 * scaleH, vCoord: 0.5, influences: [{ boneIndex: chestBone, weight: 1 }] },
-        { center: [0, pendY + 0.02 * scaleH, pendZ], rx: 0.008 * scaleH, rz: 0.008 * scaleH, vCoord: 1.0, influences: [{ boneIndex: chestBone, weight: 1 }] },
+        { center: [0, pendY - 0.02 * scaleH, pendZ], rx: 0.007 * scaleH, rz: 0.007 * scaleH, vCoord: 0.0, influences: [{ boneIndex: chestBone, weight: 1 }] },
+        { center: [0, pendY, pendZ + 0.006 * scaleH], rx: 0.018 * scaleH, rz: 0.011 * scaleH, vCoord: 0.5, influences: [{ boneIndex: chestBone, weight: 1 }] },
+        { center: [0, pendY + 0.018 * scaleH, pendZ], rx: 0.007 * scaleH, rz: 0.007 * scaleH, vCoord: 1.0, influences: [{ boneIndex: chestBone, weight: 1 }] },
       ];
       builder.addLoft({
         rings: pendRings,
@@ -1317,7 +1827,7 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 7. CAPE / MANTLE (4 active styles + sculpted drape curvature)
+  // 7. CAPE / MANTLE (sculpted shoulder yoke + front clasps/strap + curved back drape)
   // =========================================================================
   if (s.cape !== 'none') {
     const capeTopBone = skel.bones[boneIdx(skel, 'garment_cape/cape_top', chestBone)];
@@ -1330,53 +1840,236 @@ export function buildGarmentsAndAccessories(
     const isLong = s.cape === 'long_cape';
     const isTattered = s.cape === 'tattered_cape';
 
-    const topW = chestW * (isMantle ? 1.18 : 1.02);
-    const hemW = chestW * (isLong ? 1.56 : isMantle ? 1.42 : 1.32);
-    const thick = 0.014 * scaleH;
-
-    const endPos = isMantle ? lerp3(pTop, pMid, 0.82) : pHem;
-    const midPos = lerp3(pTop, endPos, 0.48);
+    const garmentPad = s.top !== 'none' ? topEase : 0.004 * scaleH;
+    const yokePad = garmentPad + 0.009 * scaleH;
 
     builder.beginPart(`garment_cape_${s.cape}`, 'Capa', 'torso_main', 'garment');
-    const capeRings: LoftRing[] = [
+
+    // 7A. Continuous shoulder mantle / collar yoke wrapping over trapezius & both shoulders
+    // Higher in front across clavicles (+tiltZ), draping lower over shoulder blades to meet the cape
+    const yokeLowFrac = isMantle ? 0.78 : 0.84;
+    const yokeLowY = pelvisY + torsoH * yokeLowFrac;
+    const yokeShoulderY = pelvisY + torsoH * 0.915;
+    const yokeNeckY = torsoTopY + 0.013 * scaleH;
+    const yokeNeckRx = neckR * 1.18 + (s.top !== 'none' ? 0.01 : 0.005) * scaleH;
+    const yokeNeckRz = neckR * 1.16 + (s.top !== 'none' ? 0.01 : 0.005) * scaleH;
+    const yokeNeckInf: SkinInfluence[] = [
+      { boneIndex: chestBone, weight: 0.7 },
+      { boneIndex: neckBone, weight: 0.3 },
+    ];
+
+    const yokeBustClear = (theta: number) => {
+      const front = Math.max(0, Math.cos(theta));
+      return 1 + front * (0.04 + bustLift * 0.55);
+    };
+
+    // Sample mid-fabric vCoord (0.35..0.85) so the mantle never puts a bottom-hem border stripe across the chest
+    const yokeRings: LoftRing[] = [
       {
-        center: pTop,
-        rx: topW,
-        rz: thick,
-        exponent: 0.58,
+        center: [0, yokeLowY, leanZ * yokeLowFrac + 0.005 * scaleH],
+        rx: chestW * (isMantle ? 1.12 : 1.06) + yokePad,
+        rz: chestD * (isMantle ? 1.07 : 1.0) + yokePad,
+        exponent: 0.86,
         twist: Math.PI,
-        vCoord: 0.0,
+        vCoord: 0.36,
+        tiltZ: isMantle ? 0.16 : 0.24,
+        profileMod: yokeBustClear,
         influences: [{ boneIndex: chestBone, weight: 1 }],
       },
       {
-        center: [midPos[0], midPos[1], midPos[2] - 0.018 * scaleH],
-        rx: lerp(topW, hemW, 0.54),
-        rz: thick * 1.25,
-        exponent: 0.56,
+        center: [0, yokeShoulderY, leanZ * 0.915 + 0.004 * scaleH],
+        rx: chestW * (1.02 + p.musculature * 0.05) + yokePad * 0.88,
+        rz: chestD * 0.89 + yokePad * 0.88,
+        exponent: 0.88,
         twist: Math.PI,
+        vCoord: 0.62,
+        tiltZ: 0.13,
+        influences: [{ boneIndex: chestBone, weight: 1 }],
+      },
+      {
+        center: [0, yokeNeckY, leanZ + 0.002 * scaleH],
+        rx: yokeNeckRx,
+        rz: yokeNeckRz,
+        exponent: 0.94,
+        twist: Math.PI,
+        vCoord: 0.84,
+        tiltZ: -0.2,
+        influences: yokeNeckInf,
+      },
+    ];
+    if (def.visual.topologyDetail !== 'low') {
+      yokeRings.push({
+        center: [0, yokeNeckY - 0.007 * scaleH, leanZ + 0.001 * scaleH],
+        rx: neckR * 0.93,
+        rz: neckR * 0.93,
+        exponent: 0.96,
+        twist: Math.PI,
+        vCoord: 0.9,
+        tiltZ: -0.2,
+        influences: yokeNeckInf,
+      });
+    }
+    builder.addLoft({
+      rings: yokeRings,
+      radialSegments: def.visual.topologyDetail === 'low' ? seg.limbRadial : Math.max(8, seg.limbRadial),
+      uvRect: ATLAS_REGIONS.primaryCloth.uv,
+      capStart: false,
+      capEnd: false,
+      hintNormal: [0, 0, 1],
+      fallbackBoneIndex: chestBone,
+    });
+
+    // 7B. Twin front clavicle clasps/brooches + curved fastening strap anchoring cape to the torso/clothing
+    const claspY = pelvisY + torsoH * 0.89;
+    const claspX = chestW * 0.35;
+    const frontSurfaceZ =
+      leanZ * 0.89 +
+      0.005 * scaleH +
+      chestD * (0.94 + bustLift * 0.25) +
+      yokePad +
+      0.006 * scaleH;
+    const claspInf: SkinInfluence[] = [{ boneIndex: chestBone, weight: 1 }];
+
+    for (const sign of [-1, 1] as const) {
+      const broochR = 0.017 * scaleH;
+      const broochRings: LoftRing[] = [
+        {
+          center: [sign * claspX, claspY, frontSurfaceZ - 0.006 * scaleH],
+          rx: broochR,
+          rz: broochR,
+          exponent: 0.85,
+          vCoord: 0.0,
+          influences: claspInf,
+        },
+        {
+          center: [sign * claspX, claspY, frontSurfaceZ + 0.009 * scaleH],
+          rx: broochR * 0.72,
+          rz: broochR * 0.72,
+          exponent: 0.88,
+          vCoord: 1.0,
+          influences: claspInf,
+        },
+      ];
+      builder.addLoft({
+        rings: broochRings,
+        radialSegments: 5,
+        uvRect: ATLAS_REGIONS.metal.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: chestBone,
+      });
+    }
+
+    // Fastening chain / collar strap spanning across the front sternum between the twin clasps
+    const strapRings: LoftRing[] = [
+      {
+        center: [-claspX, claspY, frontSurfaceZ + 0.004 * scaleH],
+        rx: 0.007 * scaleH,
+        rz: 0.008 * scaleH,
+        vCoord: 0.0,
+        influences: claspInf,
+      },
+      {
+        center: [0, claspY - 0.016 * scaleH, frontSurfaceZ + 0.012 * scaleH],
+        rx: 0.008 * scaleH,
+        rz: 0.009 * scaleH,
         vCoord: 0.5,
-        profileMod: (theta) => 1 + 0.08 * Math.cos(theta * 4),
+        influences: claspInf,
+      },
+      {
+        center: [claspX, claspY, frontSurfaceZ + 0.004 * scaleH],
+        rx: 0.007 * scaleH,
+        rz: 0.008 * scaleH,
+        vCoord: 1.0,
+        influences: claspInf,
+      },
+    ];
+    builder.addLoft({
+      rings: strapRings,
+      radialSegments: 4,
+      uvRect: ATLAS_REGIONS.metal.uv,
+      capStart: true,
+      capEnd: true,
+      hintNormal: [0, 1, 0],
+      fallbackBoneIndex: chestBone,
+    });
+
+    // 7C. Curved hanging cape drape flush-anchored inside the rear of the shoulder yoke
+    // Uses archN curvature so left/right top corners wrap FORWARD around the shoulders (zero floating gap!)
+    const topW = chestW * (isMantle ? 1.04 : 0.94) + garmentPad;
+    const hemW = chestW * (isLong ? 1.48 : isMantle ? 1.34 : 1.26) + garmentPad;
+    const thick = 0.011 * scaleH;
+
+    const backAnchorY = pelvisY + torsoH * 0.87;
+    const backAnchorZ =
+      leanZ * 0.87 + 0.004 * scaleH - (chestD * 0.89 + yokePad - 0.003 * scaleH);
+    const hipClearBackZ =
+      -0.004 * scaleH - (hipD * 1.16 + Math.max(garmentPad, bottomEase) + 0.026 * scaleH);
+
+    const endPos = isMantle ? lerp3(pTop, pMid, 0.82) : pHem;
+    const y1 = lerp(backAnchorY, endPos[1], 0.22);
+    const y2 = lerp(backAnchorY, endPos[1], 0.56);
+    const z1 = Math.min(backAnchorZ - 0.014 * scaleH, hipClearBackZ + 0.012 * scaleH);
+    const z2 = Math.min(backAnchorZ - 0.036 * scaleH, hipClearBackZ - 0.014 * scaleH);
+    const z3 = Math.min(backAnchorZ - 0.066 * scaleH, hipClearBackZ - 0.038 * scaleH);
+
+    const capeRings: LoftRing[] = [
+      {
+        center: [0, backAnchorY, backAnchorZ],
+        rx: topW,
+        rz: thick,
+        exponent: 0.62,
+        twist: Math.PI,
+        vCoord: 0.0,
+        archN: -chestD * 0.44,
+        influences: [{ boneIndex: chestBone, weight: 1 }],
+      },
+      {
+        center: [0, y1, z1],
+        rx: lerp(topW, hemW, 0.24),
+        rz: thick * 1.15,
+        exponent: 0.6,
+        twist: Math.PI,
+        vCoord: 0.24,
+        archN: -chestD * 0.3,
         influences: [
-          { boneIndex: capeTopBone.index, weight: 0.65 },
-          { boneIndex: capeHemBone.index, weight: 0.35 },
+          { boneIndex: chestBone, weight: 0.72 },
+          { boneIndex: capeTopBone.index, weight: 0.28 },
         ],
       },
       {
-        center: [endPos[0], endPos[1], endPos[2] - 0.024 * scaleH],
+        center: [0, y2, z2],
+        rx: lerp(topW, hemW, 0.62),
+        rz: thick * 1.2,
+        exponent: 0.58,
+        twist: Math.PI,
+        vCoord: 0.6,
+        archN: -chestD * 0.16,
+        profileMod: (theta) => 1 + 0.07 * Math.cos(theta * 4),
+        influences: [
+          { boneIndex: chestBone, weight: 0.14 },
+          { boneIndex: capeTopBone.index, weight: 0.56 },
+          { boneIndex: capeHemBone.index, weight: 0.3 },
+        ],
+      },
+      {
+        center: [0, endPos[1], z3],
         rx: hemW,
-        rz: thick * 1.1,
+        rz: thick * 1.05,
         exponent: 0.56,
         twist: Math.PI,
         vCoord: 1.0,
+        archN: -chestD * 0.08,
         profileMod: isTattered
           ? (theta) => 0.85 + 0.24 * Math.abs(Math.sin(theta * 5))
-          : (theta) => 1 + 0.1 * Math.cos(theta * 6),
+          : (theta) => 1 + 0.09 * Math.cos(theta * 6),
         influences: [{ boneIndex: capeHemBone.index, weight: 1 }],
       },
     ];
     builder.addLoft({
       rings: capeRings,
-      radialSegments: 10,
+      radialSegments: def.visual.topologyDetail === 'low' ? seg.limbRadial : Math.max(8, seg.limbRadial),
       uvRect: ATLAS_REGIONS.primaryCloth.uv,
       capStart: true,
       capEnd: true,
