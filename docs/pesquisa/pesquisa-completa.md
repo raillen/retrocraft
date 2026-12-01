@@ -8,7 +8,7 @@ A recomendação provisória é um núcleo TypeScript independente do renderer, 
 
 **Ordem de investigação:** (1) contratos anatômicos e CharsCraft; (2) pipeline PS1 e arte; (3) topologia e UV; (4) roupa, cabelo e encaixes; (5) esqueleto e locomoção; (6) exportação e qualidade; (7) experimentos e decisões. O gate crítico é uma silhueta convincente sem qualquer efeito retrô ativado, seguida de um humanoide animado e um corpo com quatro braços sem hardcoding de slots.
 
-![Arquitetura conceitual](architecture.svg)
+![Arquitetura conceitual](../architecture.svg)
 
 ### Classificação de evidências
 - **V**: fonte externa localizada ou código diretamente inspecionado; não significa execução independente.
@@ -88,7 +88,7 @@ Os links de Vagrant Story são capturas originais catalogadas por plataforma (se
 
 **P — contrato anatômico.** Adotar árvore dirigida de componentes para o esqueleto e grafo separado de restrições (simetria, contato, compatibilidade). Um grafo anatômico livre facilita experimentação, mas ciclos e conexões arbitrárias tornam união e rigging imprevisíveis. Templates fixos são baratos, porém incapazes de múltiplos membros. A estratégia intermediária é gramática tipada: body plan fornece sockets e regras, usuários instanciam peças, limites e restrições verificam plausibilidade. A árvore de transformação tem raiz única; restrições podem ser cíclicas, mas não são dependências de build.
 
-![Blueprint anatômico](anatomy.svg)
+![Blueprint anatômico](../anatomy.svg)
 
 ```ts
 type ComponentId = string;

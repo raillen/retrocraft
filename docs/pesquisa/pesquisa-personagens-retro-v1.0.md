@@ -24,7 +24,7 @@ A recomendação provisória é um núcleo TypeScript independente do renderer, 
 
 **Ordem de investigação:** (1) contratos anatômicos e CharsCraft; (2) pipeline PS1 e arte; (3) topologia e UV; (4) roupa, cabelo e encaixes; (5) esqueleto e locomoção; (6) exportação e qualidade; (7) experimentos e decisões. O gate crítico é uma silhueta convincente sem qualquer efeito retrô ativado, seguida de um humanoide animado e um corpo com quatro braços sem hardcoding de slots.
 
-![Arquitetura conceitual](architecture.svg)
+![Arquitetura conceitual](../architecture.svg)
 
 ### Classificação de evidências
 - **V**: fonte externa localizada ou código diretamente inspecionado; não significa execução independente.
@@ -112,7 +112,7 @@ Os links de Vagrant Story são capturas originais catalogadas por plataforma (se
 
 **P — contrato anatômico.** Adotar árvore dirigida de componentes para o esqueleto e grafo separado de restrições (simetria, contato, compatibilidade). Um grafo anatômico livre facilita experimentação, mas ciclos e conexões arbitrárias tornam união e rigging imprevisíveis. Templates fixos são baratos, porém incapazes de múltiplos membros. A estratégia intermediária é gramática tipada: body plan fornece sockets e regras, usuários instanciam peças, limites e restrições verificam plausibilidade. A árvore de transformação tem raiz única; restrições podem ser cíclicas, mas não são dependências de build.
 
-![Blueprint anatômico](anatomy.svg)
+![Blueprint anatômico](../anatomy.svg)
 
 ```ts
 type ComponentId = string;
@@ -1281,7 +1281,7 @@ Exemplo: `head.muzzleLength` visível apenas se `head.hasMuzzle`; limite depende
 
 # Provas numéricas executadas e plano de validação restante
 
-**E — execução real:** `python examples/numeric_proofs.py` com Python 3 e biblioteca padrão, sem dependências externas. O código original de pesquisa está incluído no pacote. [Resultados JSON](examples/numeric-results.json). As provas são pequenas, isoladas e não executam CharsCraft, Three.js, shaders, malhas anatômicas nem um solver de animação. Não constituem benchmark.
+**E — execução real:** `python3 docs/provas/numeric_proofs.py` com Python 3 e biblioteca padrão, sem dependências externas. O código original de pesquisa está incluído no pacote. [Resultados JSON](../provas/numeric-results.json). As provas são pequenas, isoladas e não executam CharsCraft, Three.js, shaders, malhas anatômicas nem um solver de animação. Não constituem benchmark.
 
 | Experimento | Casos | Resultado observado | Limitação |
 |---|---:|---|---|
@@ -1542,9 +1542,9 @@ Tratar restrições duras (grafo sem ciclos, parent existente, raio positivo, ca
 
 ## Blueprints e famílias
 
-![Esquemas de famílias corporais e papéis anatômicos](assets/body-plans.svg)
+![Esquemas de famílias corporais e papéis anatômicos](../body-plans.svg)
 
-![Esquemas cranianos e regiões de construção](assets/head-families.svg)
+![Esquemas cranianos e regiões de construção](../head-families.svg)
 
 Os diagramas são esquemáticos e originais, não anatomia veterinária medida. Para cada família usar carta de crânio, olhos, mandíbula/bico/focinho, orelhas e zonas de conexão. Tipos especiais (insetoide/aracnídea) precisam de placas, olhos compostos ou mandíbulas em vez de adicionar ornamentos humanos. Tipos sem rosto não exigem sockets faciais. A transição chibi/humanoide preserva parâmetros compartilhados semanticamente, mas cada perfil determina tesselação e curva de seção. No laboratório chibi e bighead usam contagens de anel distintas do humanoide, ainda sem topology refinada de face.
 
@@ -1585,7 +1585,7 @@ Usar cartas paramétricas para regiões com topologia conhecida; UV charting gen
 
 Para atlas RGBA8 128²: 65.536 bytes (64 KiB) sem mipmaps; 256²: 256 KiB; 512²: 1 MiB. Cadeia completa de mips 2D acrescenta aproximadamente 1/3. PNG comprimido em disco não representa memória da GPU. Texturas indexadas de 4 bpp e 8 bpp teriam payload teórico de 8 KiB e 16 KiB para 128², além de paletas e alinhamento; decodificar para RGBA no navegador custa mais, a menos que shader faça lookup de índices e paleta. Gerenciar referências, liberar GPU texture quando último usuário sai e estabelecer orçamento por preview e export.
 
-![Atlas procedural de 128×128 criado por código; oito tiles de 32×32, espaço vazio intencional](assets/procedural-atlas.png)
+![Atlas procedural de 128×128 criado por código; oito tiles de 32×32, espaço vazio intencional](../procedural-atlas.png)
 
 O atlas do laboratório contém variações simples de cor, costuras e padrão, não acabamento artístico de produção. Está incorporado no GLB e pode ser inspecionado sem ferramenta de modelagem. Produção exigirá cartas faciais dedicadas, controle de paleta, strokes orientados, máscaras de dobras e comparação visual com referências históricas.
 
@@ -1733,7 +1733,7 @@ O laboratório gera lofts com anéis orientados por tangente, frames transportad
 
 ![Oito personagens produzidos por código](assets/character-lab-sheet.png)
 
-![Frente, lateral e wireframe do minotauro experimental](assets/minotaur-blueprint.png)
+![Frente, lateral e wireframe do minotauro experimental](../minotaur-blueprint.png)
 
 A geometria e os índices foram comparados em reconstrução de todas as variantes e coincidiram. Não houve teste de aleatoriedade ampla aqui; a prova anterior de streams é separada. A junção implícita de quatro braços produziu uma malha independente com 6.284 vértices e 12.564 triângulos, 1 componente fechado. A geometria é referência de forma, sem UV/rig/retopologia; não atende orçamento PS1 estrito. O OBJ está no pacote. A meta seguinte é reconstruir as aberturas e patches com loops semânticos em orçamento de produção, medir erro de superfície e validar flexão.
 

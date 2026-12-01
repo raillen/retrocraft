@@ -18,16 +18,12 @@
 | UI e export | exporter e Khronos | pesquisa parcial | testes de UX, round-trip em engine externa |
 | QA/performance | invariantes e metodologia | requer PoC | criar harness, executar e medir |
 | Expansões e catálogo | body plans e parâmetros exemplificativos | pesquisa inicial | inventário exaustivo de schemas e locomoção não humana |
-| Experimentos | 14 protocolos planejados | requer PoC | executar apenas após definir fixtures e gates |
+| Experimentos | 14 protocolos planejados; 6 provas numéricas em [provas](provas/numeric_proofs.py) | parcial | executar os protocolos após definir fixtures e gates; provas cobrem matemática isolada, não runtime |
+| Publicação | [site derivado](index.html) da revisão de 30/11/2026 | desatualizado após editar capítulo | versionar o gerador do `index.html` ou declarar o passo de publicação |
+| Corpus de pesquisa | [relatório v1.0](pesquisa/README.md) | 4 imagens sem arquivo no repositório | gerar as imagens ou remover a referência com nota datada |
 
-### Decisões provisórias (ADR)
-- ADR-01: grafo tipado + árvore de transformação; rejeitar grafo totalmente livre até validação de topologia. Reversível: novas famílias e restrições podem ampliar gramática.
-- ADR-02: topologia paramétrica como caminho principal, SDF auxiliar; revisão se união local falhar repetidamente.
-- ADR-03: pipeline visual independente, efeito de ordenação histórico opcional; revisar com capturas reais.
-- ADR-04: LBS para baseline exportável, DQS opcional; revisar por pose e round-trip.
-- ADR-05: fitting estático e rig de roupa antes de XPBD; revisão por clipping e custo.
-- ADR-06: TS/Three.js primeira fatia vertical, WASM sob evidência de profiling; stack não definitiva.
-- ADR-07: GLB + JSON + atlas + manifest, sem dependência de Blender.
+### Decisões
+As sete decisões provisórias (ADR-01 a ADR-07) estão em [decisoes/](decisoes/README.md), cada uma com status, motivo, consequência e condição de revisão. Nenhuma tem evidência executada; todas continuam como proposta de engenharia.
 
 ### Limitações explícitas
-Esta é uma base documental inicial multitemática, não pesquisa científica concluída. Não houve execução de provas, compilação de shaders, medição de desempenho, auditoria de todo repositório, coleta de capturas de todos os jogos, verificação de cada biblioteca ou inventário completo de cada parâmetro. Os diagramas são originais e conceituais; não são renders de uma aplicação existente. As estimativas não são benchmarks. A pesquisa futura deverá aprofundar fontes específicas e registrar resultados observados. Nenhum código do CharsCraft foi modificado.
+Esta é uma base documental inicial multitemática, não pesquisa científica concluída. Foram executadas apenas as provas numéricas isoladas de [provas](provas/README.md); não houve PoC gráfica, compilação de shaders, medição de desempenho, auditoria de todo repositório, coleta de capturas de todos os jogos, verificação de cada biblioteca ou inventário completo de cada parâmetro. Os diagramas são originais e conceituais; não são renders de uma aplicação existente. As estimativas não são benchmarks. A pesquisa futura deverá aprofundar fontes específicas e registrar resultados observados. Nenhum código do CharsCraft foi modificado.
