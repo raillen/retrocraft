@@ -1,0 +1,544 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type {
+  AnimationClipId,
+  BuiltCharacterAsset,
+  RetroShaderSettings,
+} from '../../domain/types';
+import {
+  buildThreeCharacter,
+  type BuiltThreeCharacter,
+} from './characterSceneBuilder';
+
+export type CameraPresetId = 'three_quarter' | 'front' | 'side' | 'back' | 'face';
+
+export interface ViewportOptions {
+  theme: 'light' | 'dark';
+  showGrid: boolean;
+  showWireframe: boolean;
+  showSkeleton: boolean;
+  showSockets: boolean;
+  autoRotate: boolean;
+  clipId: AnimationClipId;
+  isPlaying: boolean;
+  playbackFps: 12 | 15 | 30 | 60;
+}
+
+const THEME_BG = {
+  light: '#e8edf2',
+  dark: '#11161f',
+} as const;
+
+/**
+ * WebGL2 Studio Viewport following threejs skill guidelines:
+ * - isSoftwareGl guard (pixelRatio=1, antialias=false, shadowMap=false on software WebGL)
+ * - RoomEnvironment PMREM + warm key / cool hemisphere / rim studio rig
+ * - On-demand rendering when idle + afterDraw() pacing on software WebGL
+ * - Full keyboard navigation & camera presets
+ */
+export class StudioViewport {
+  private container: HTMLElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private controls: OrbitControls;
+  private pmremGenerator: THREE.PMREMGenerator;
+  private envRT: THREE.WebGLRenderTarget;
+
+  private gridHelper: THREE.GridHelper;
+  private contactShadow: THREE.Mesh;
+  private keyLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+
+  private isSoftwareGl: boolean;
+  private character: BuiltThreeCharacter | null = null;
+  private mixer: THREE.AnimationMixer | null = null;
+  private activeAction: THREE.AnimationAction | null = null;
+  private currentAsset: BuiltCharacterAsset | null = null;
+
+  private options: ViewportOptions;
+  private resizeObserver: ResizeObserver;
+  private disposed = false;
+  private rafId: number | null = null;
+  private timerId: number | null = null;
+  private lastTimeMs = 0;
+  private animTimeAcc = 0;
+  private renderScheduled = false;
+
+  constructor(container: HTMLElement, initialOptions: ViewportOptions) {
+    this.container = container;
+    this.options = { ...initialOptions };
+
+    // Probe renderer string for software WebGL guard
+    const probeCanvas = document.createElement('canvas');
+    const probeGl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
+    let rendererStr = '';
+    if (probeGl) {
+      const dbg = probeGl.getExtension('WEBGL_debug_renderer_info');
+      rendererStr = dbg
+        ? String(probeGl.getParameter(dbg.UNMASKED_RENDERER_WEBGL))
+        : String(probeGl.getParameter(probeGl.RENDERER));
+      probeGl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+    this.isSoftwareGl = /SwiftShader|llvmpipe|Software|Mesa/i.test(rendererStr);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      alpha: false,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const w = Math.max(container.clientWidth, 320);
+    const h = Math.max(container.clientHeight, 320);
+    this.renderer.setSize(w, h, false);
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.tabIndex = 0;
+    this.renderer.domElement.setAttribute('role', 'img');
+    this.renderer.domElement.setAttribute(
+      'aria-label',
+      'Visualizador 3D interativo do personagem procedural RetroCraft. Use as setas para orbitar, Shift mais setas para mover, mais e menos para zoom e F para enquadrar.',
+    );
+    container.appendChild(this.renderer.domElement);
+
+    // Scene & Studio Environment
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(THEME_BG[initialOptions.theme]);
+
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRT = this.pmremGenerator.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRT.texture;
+    roomEnv.dispose();
+
+    // Camera
+    this.camera = new THREE.PerspectiveCamera(34, w / h, 0.08, 60);
+    this.camera.position.set(1.65, 1.38, 3.05);
+
+    // Studio Lighting (balanced warm key + cool sky/ground fill + crisp silhouette rim)
+    this.hemiLight = new THREE.HemisphereLight(0xf6f9fc, 0x7b8899, 0.86);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xfff6ea, 1.38);
+    this.keyLight.position.set(2.8, 4.2, 3.2);
+    if (!this.isSoftwareGl) {
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(1024, 1024);
+      this.keyLight.shadow.camera.near = 0.5;
+      this.keyLight.shadow.camera.far = 14;
+      this.keyLight.shadow.camera.left = -2.2;
+      this.keyLight.shadow.camera.right = 2.2;
+      this.keyLight.shadow.camera.top = 2.8;
+      this.keyLight.shadow.camera.bottom = -0.6;
+      this.keyLight.shadow.bias = -0.0005;
+    }
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight(0xcde2f7, 0.65);
+    this.rimLight.position.set(-2.6, 2.4, -2.8);
+    this.scene.add(this.rimLight);
+
+    // Floor Grid & Ground Contact Shadow Disc
+    this.gridHelper = this.createThemedGrid(initialOptions.theme);
+    this.gridHelper.visible = initialOptions.showGrid;
+    this.scene.add(this.gridHelper);
+
+    this.contactShadow = this.createContactShadow();
+    this.scene.add(this.contactShadow);
+
+    // OrbitControls
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 0.9;
+    this.controls.maxDistance = 9.0;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.target.set(0, 0.94, 0);
+    this.controls.autoRotate = initialOptions.autoRotate;
+    this.controls.autoRotateSpeed = 1.6;
+    this.controls.update();
+
+    this.controls.addEventListener('change', () => {
+      this.requestRender();
+    });
+
+    // ResizeObserver
+    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver.observe(container);
+
+    this.applyTheme(initialOptions.theme);
+    this.requestRender();
+  }
+
+  private createThemedGrid(theme: 'light' | 'dark'): THREE.GridHelper {
+    const major = theme === 'light' ? 0xb4c0cd : 0x2b3647;
+    const minor = theme === 'light' ? 0xd0dae3 : 0x1d2532;
+    const grid = new THREE.GridHelper(6, 12, major, minor);
+    grid.position.y = 0.0005;
+    return grid;
+  }
+
+  private createContactShadow(): THREE.Mesh {
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+      grad.addColorStop(0, 'rgba(15, 23, 42, 0.28)');
+      grad.addColorStop(0.55, 'rgba(15, 23, 42, 0.12)');
+      grad.addColorStop(1, 'rgba(15, 23, 42, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    const geo = new THREE.PlaneGeometry(1.5, 1.5);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.y = 0.0012;
+    return mesh;
+  }
+
+  public setCharacter(asset: BuiltCharacterAsset, reframe = false): void {
+    if (this.disposed) return;
+
+    const prevTime = this.activeAction ? this.activeAction.time : 0;
+
+    if (this.character) {
+      this.scene.remove(this.character.rootGroup);
+      this.character.dispose();
+      this.character = null;
+    }
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+      this.mixer = null;
+      this.activeAction = null;
+    }
+
+    this.currentAsset = asset;
+    const fogHex = THEME_BG[this.options.theme];
+    const built = buildThreeCharacter(asset, fogHex, false);
+    built.wireframeMesh.visible = this.options.showWireframe;
+    built.skeletonHelper.visible = this.options.showSkeleton;
+    built.socketGroup.visible = this.options.showSockets;
+
+    this.character = built;
+    this.scene.add(built.rootGroup);
+
+    // Scale contact shadow gently to character footprint
+    const footScale = Math.max(0.75, Math.min(1.5, asset.morphology.metrics.totalHeight / 1.75));
+    this.contactShadow.scale.set(footScale, footScale, 1);
+
+    // Setup AnimationMixer
+    this.mixer = new THREE.AnimationMixer(built.rootGroup);
+    this.applyClip(this.options.clipId, prevTime);
+
+    if (reframe) {
+      this.setCameraPreset('three_quarter');
+    } else {
+      this.requestRender();
+    }
+    this.syncLoopState();
+  }
+
+  public updateShaderSettings(settings: RetroShaderSettings): void {
+    if (!this.character) return;
+    this.character.materialBundle.updateSettings(settings, THEME_BG[this.options.theme]);
+    this.requestRender();
+  }
+
+  public updateOptions(patch: Partial<ViewportOptions>): void {
+    const prevTheme = this.options.theme;
+    const prevClip = this.options.clipId;
+    this.options = { ...this.options, ...patch };
+
+    if (patch.theme && patch.theme !== prevTheme) {
+      this.applyTheme(patch.theme);
+    }
+    if (patch.showGrid !== undefined) {
+      this.gridHelper.visible = patch.showGrid;
+    }
+    if (this.character) {
+      if (patch.showWireframe !== undefined) {
+        this.character.wireframeMesh.visible = patch.showWireframe;
+      }
+      if (patch.showSkeleton !== undefined) {
+        this.character.skeletonHelper.visible = patch.showSkeleton;
+      }
+      if (patch.showSockets !== undefined) {
+        this.character.socketGroup.visible = patch.showSockets;
+      }
+    }
+    if (patch.autoRotate !== undefined) {
+      this.controls.autoRotate = patch.autoRotate;
+    }
+    if (patch.clipId !== undefined && patch.clipId !== prevClip) {
+      this.applyClip(patch.clipId, 0);
+    }
+
+    this.syncLoopState();
+    this.requestRender();
+  }
+
+  private applyClip(clipId: AnimationClipId, startTime: number): void {
+    if (!this.character || !this.mixer) return;
+    const clip = this.character.clips[clipId] ?? this.character.clips.idle;
+    this.mixer.stopAllAction();
+    const action = this.mixer.clipAction(clip);
+    action.reset();
+    action.setLoop(THREE.LoopRepeat, Infinity);
+    action.play();
+    action.time = clip.duration > 0 ? startTime % clip.duration : 0;
+    this.activeAction = action;
+    this.mixer.update(0);
+    this.requestRender();
+  }
+
+  private applyTheme(theme: 'light' | 'dark'): void {
+    const bgHex = THEME_BG[theme];
+    this.scene.background = new THREE.Color(bgHex);
+    this.hemiLight.intensity = theme === 'light' ? 0.86 : 0.72;
+    this.keyLight.intensity = theme === 'light' ? 1.38 : 1.28;
+
+    const wasVisible = this.gridHelper.visible;
+    this.scene.remove(this.gridHelper);
+    this.gridHelper.geometry.dispose();
+    if (Array.isArray(this.gridHelper.material)) {
+      this.gridHelper.material.forEach((m) => m.dispose());
+    } else {
+      this.gridHelper.material.dispose();
+    }
+    this.gridHelper = this.createThemedGrid(theme);
+    this.gridHelper.visible = wasVisible;
+    this.scene.add(this.gridHelper);
+
+    if (this.character && this.currentAsset) {
+      this.character.materialBundle.updateSettings(
+        this.currentAsset.definition.visual.shader,
+        bgHex,
+      );
+    }
+    this.requestRender();
+  }
+
+  public setCameraPreset(preset: CameraPresetId): void {
+    const hasHorns = this.currentAsset?.morphology.capabilities.hasHorns ?? false;
+    const baseH = this.currentAsset?.morphology.metrics.totalHeight ?? 1.8;
+    const totalH = hasHorns ? baseH * 1.14 : baseH;
+    const midY = totalH * 0.51;
+    const aspect = Math.max(0.4, this.camera.aspect || 1.4);
+    const portraitBoost = aspect < 0.85 ? 0.95 / aspect : 1.0;
+    const dist = Math.max(2.3, totalH * 1.98 * portraitBoost);
+
+    switch (preset) {
+      case 'front':
+        this.controls.target.set(0, midY, 0);
+        this.camera.position.set(0, midY + 0.14, dist);
+        break;
+      case 'side':
+        this.controls.target.set(0, midY, 0);
+        this.camera.position.set(dist, midY + 0.12, 0);
+        break;
+      case 'back':
+        this.controls.target.set(0, midY, 0);
+        this.camera.position.set(0, midY + 0.14, -dist);
+        break;
+      case 'face': {
+        const headY = this.currentAsset?.morphology.metrics.headCenterY ?? totalH * 0.84;
+        const headR = this.currentAsset?.morphology.metrics.headRadiusY ?? 0.2;
+        this.controls.target.set(0, headY, 0.04);
+        this.camera.position.set(headR * 1.4, headY + headR * 0.15, Math.max(0.95, headR * 5.2));
+        break;
+      }
+      case 'three_quarter':
+      default:
+        this.controls.target.set(0, midY, 0);
+        this.camera.position.set(dist * 0.46, midY + totalH * 0.14, dist * 0.89);
+        break;
+    }
+    this.controls.update();
+    this.requestRender();
+  }
+
+  public zoomBy(factor: number): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const len = offset.length();
+    const nextLen = Math.max(this.controls.minDistance, Math.min(this.controls.maxDistance, len * factor));
+    offset.setLength(nextLen);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+    this.requestRender();
+  }
+
+  public nudgeOrbit(dAzimuth: number, dPolar: number): void {
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.theta += dAzimuth;
+    spherical.phi = Math.max(0.18, Math.min(Math.PI * 0.49, spherical.phi + dPolar));
+    offset.setFromSpherical(spherical);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+    this.requestRender();
+  }
+
+  public nudgePan(dx: number, dy: number): void {
+    this.controls.target.x += dx;
+    this.controls.target.y = Math.max(0.1, this.controls.target.y + dy);
+    this.camera.position.x += dx;
+    this.camera.position.y += dy;
+    this.controls.update();
+    this.requestRender();
+  }
+
+  public capturePngDataUrl(): string {
+    this.renderFrame();
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  private handleResize(): void {
+    if (this.disposed) return;
+    const w = Math.max(this.container.clientWidth, 1);
+    const h = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h, false);
+    this.requestRender();
+  }
+
+  private needsContinuousLoop(): boolean {
+    return (
+      this.options.autoRotate ||
+      (this.options.isPlaying && this.options.clipId !== 'rest')
+    );
+  }
+
+  private syncLoopState(): void {
+    if (this.disposed) return;
+    if (this.needsContinuousLoop()) {
+      if (this.rafId === null && this.timerId === null) {
+        this.lastTimeMs = performance.now();
+        this.scheduleNextTick();
+      }
+    } else {
+      this.stopLoop();
+    }
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.timerId !== null) {
+      window.clearTimeout(this.timerId);
+      this.timerId = null;
+    }
+  }
+
+  private scheduleNextTick(): void {
+    if (this.disposed || !this.needsContinuousLoop()) return;
+    if (this.isSoftwareGl) {
+      // Pace software WebGL cleanly so main thread & screenshots stay instantaneous
+      this.timerId = window.setTimeout(() => {
+        this.timerId = null;
+        this.tick();
+      }, 150);
+    } else {
+      this.rafId = requestAnimationFrame(() => {
+        this.rafId = null;
+        this.tick();
+      });
+    }
+  }
+
+  private tick(): void {
+    if (this.disposed) return;
+    const now = performance.now();
+    const dt = Math.min(0.1, Math.max(0, (now - this.lastTimeMs) / 1000));
+    this.lastTimeMs = now;
+
+    if (this.options.isPlaying && this.options.clipId !== 'rest' && this.mixer && this.activeAction) {
+      this.animTimeAcc += dt;
+      const step = 1 / this.options.playbackFps;
+      if (this.options.playbackFps >= 60) {
+        this.mixer.update(dt);
+      } else if (this.animTimeAcc >= step) {
+        const quantizedDt = Math.floor(this.animTimeAcc / step) * step;
+        this.animTimeAcc -= quantizedDt;
+        this.mixer.update(quantizedDt);
+      }
+    }
+
+    if (this.options.autoRotate) {
+      this.controls.update();
+    }
+
+    this.renderFrame();
+    this.scheduleNextTick();
+  }
+
+  public requestRender(): void {
+    if (this.disposed || this.renderScheduled) return;
+    this.renderScheduled = true;
+    requestAnimationFrame(() => {
+      this.renderScheduled = false;
+      if (!this.disposed) this.renderFrame();
+    });
+  }
+
+  private renderFrame(): void {
+    if (this.disposed) return;
+    if (this.controls.enableDamping) {
+      this.controls.update();
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.stopLoop();
+    this.resizeObserver.disconnect();
+    this.controls.dispose();
+
+    if (this.character) {
+      this.scene.remove(this.character.rootGroup);
+      this.character.dispose();
+      this.character = null;
+    }
+
+    this.contactShadow.geometry.dispose();
+    const shadowMat = this.contactShadow.material as THREE.MeshBasicMaterial;
+    shadowMat.map?.dispose();
+    shadowMat.dispose();
+
+    this.gridHelper.geometry.dispose();
+    if (Array.isArray(this.gridHelper.material)) {
+      this.gridHelper.material.forEach((m) => m.dispose());
+    } else {
+      this.gridHelper.material.dispose();
+    }
+
+    this.envRT.dispose();
+    this.pmremGenerator.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentElement === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

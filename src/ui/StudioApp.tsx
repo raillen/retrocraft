@@ -1,0 +1,931 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bone,
+  Boxes,
+  Camera,
+  Crosshair,
+  Download,
+  Grid3X3,
+  HelpCircle,
+  Maximize2,
+  Moon,
+  Network,
+  PanelRightClose,
+  PanelRightOpen,
+  Pause,
+  Play,
+  Redo2,
+  RefreshCw,
+  RotateCcw,
+  Shuffle,
+  SlidersHorizontal,
+  Sun,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  StudioViewport,
+  type CameraPresetId,
+} from '../adapters/three/StudioViewport';
+import {
+  cloneCharacterDefinition,
+  getPresetById,
+} from '../domain/presets';
+import { RENDER_PROFILE_LIST, RENDER_PROFILES } from '../domain/profiles';
+import { randomizeCharacter } from '../domain/randomize';
+import type {
+  AnimationClipId,
+  BuiltCharacterAsset,
+  CharacterDefinition,
+  RenderProfileId,
+} from '../domain/types';
+import { downloadDataUrlPng } from '../export/exporters';
+import { buildCharacter } from '../pipeline/buildCharacter';
+import { AboutDialog } from './dialogs/AboutDialog';
+import { ExportDialog } from './dialogs/ExportDialog';
+import { AnatomyTab } from './tabs/AnatomyTab';
+import { ModelsTab } from './tabs/ModelsTab';
+import { StyleTab } from './tabs/StyleTab';
+import { VisualTab } from './tabs/VisualTab';
+
+type InspectorTabId = 'models' | 'anatomy' | 'style' | 'visual';
+
+const TABS: Array<{ id: InspectorTabId; label: string }> = [
+  { id: 'models', label: 'Modelos' },
+  { id: 'anatomy', label: 'Anatomia' },
+  { id: 'style', label: 'Estilo' },
+  { id: 'visual', label: 'Visual' },
+];
+
+const CLIPS: Array<{ id: AnimationClipId; label: string }> = [
+  { id: 'idle', label: 'Idle' },
+  { id: 'walk', label: 'Walk' },
+  { id: 'run', label: 'Run' },
+  { id: 'jump', label: 'Jump' },
+  { id: 'rest', label: 'Rest' },
+];
+
+const FPS_OPTIONS: Array<12 | 15 | 30 | 60> = [12, 15, 30, 60];
+
+declare global {
+  interface Window {
+    __RETROCRAFT__?: {
+      presetId: string;
+      seed: string;
+      profileId: string;
+      triangleCount: number;
+      boneCount: number;
+      socketCount: number;
+      nodeCount: number;
+      armChainCount: number;
+      validationPassed: boolean;
+      geometryHash: string;
+    };
+  }
+}
+
+export const StudioApp: React.FC = () => {
+  // History stack for reliable Undo / Redo (Ctrl+Z / Ctrl+Y)
+  const [history, setHistory] = useState<CharacterDefinition[]>(() => [
+    getPresetById('humanoid-ps1').create(),
+  ]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const definition = history[historyIndex];
+
+  const [activeTab, setActiveTab] = useState<InspectorTabId>('models');
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [lockedKeys, setLockedKeys] = useState<Set<string>>(() => new Set());
+  const [recentSeeds, setRecentSeeds] = useState<string[]>(() => ['RC-A7K4M2']);
+  const [randCounter, setRandCounter] = useState(1);
+
+  // Viewport display & playback states
+  const [showGrid, setShowGrid] = useState(true);
+  const [showWireframe, setShowWireframe] = useState(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [showSockets, setShowSockets] = useState(false);
+  const [autoRotate, setAutoRotate] = useState(false);
+  const [clipId, setClipId] = useState<AnimationClipId>('idle');
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [playbackFps, setPlaybackFps] = useState<12 | 15 | 30 | 60>(30);
+
+  // Dialogs & responsive inspector drawer
+  const [exportOpen, setExportOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const viewportHostRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<StudioViewport | null>(null);
+  const lastPresetRef = useRef<string>(definition.presetId);
+
+  // Deterministic character build
+  const asset: BuiltCharacterAsset = useMemo(() => buildCharacter(definition), [definition]);
+
+  // Sync read-only runtime summary for QA inspection
+  useEffect(() => {
+    window.__RETROCRAFT__ = {
+      presetId: asset.definition.presetId,
+      seed: asset.definition.seed,
+      profileId: asset.definition.profileId,
+      triangleCount: asset.mesh.triangleCount,
+      boneCount: asset.skeleton.bones.length,
+      socketCount: asset.morphology.sockets.length,
+      nodeCount: asset.definition.nodes.length,
+      armChainCount: asset.morphology.capabilities.armChainCount,
+      validationPassed: asset.validation.passed,
+      geometryHash: asset.geometryHash,
+    };
+  }, [asset]);
+
+  // Sync dark mode class on <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  // Respect prefers-reduced-motion on mount
+  useEffect(() => {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      setIsPlaying(false);
+    }
+  }, []);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3400);
+  }, []);
+
+  const commitDefinition = useCallback((nextDef: CharacterDefinition) => {
+    setHistory((prev) => {
+      const sliced = prev.slice(0, historyIndex + 1);
+      const nextStack = [...sliced, nextDef];
+      return nextStack.length > 40 ? nextStack.slice(nextStack.length - 40) : nextStack;
+    });
+    setHistoryIndex((idx) => Math.min(idx + 1, 39));
+    setRecentSeeds((prev) =>
+      prev[0] === nextDef.seed ? prev : [nextDef.seed, ...prev.filter((s) => s !== nextDef.seed)].slice(0, 8),
+    );
+  }, [historyIndex]);
+
+  const handleUpdateDefinition = useCallback(
+    (updater: (draft: CharacterDefinition) => void) => {
+      const draft = cloneCharacterDefinition(definition);
+      updater(draft);
+      commitDefinition(draft);
+    },
+    [definition, commitDefinition],
+  );
+
+  const handleSelectPreset = useCallback(
+    (presetId: string) => {
+      const preset = getPresetById(presetId);
+      const fresh = preset.create();
+      commitDefinition(fresh);
+      notify(`Modelo carregado: ${preset.name}`);
+    },
+    [commitDefinition, notify],
+  );
+
+  const handleSelectProfile = useCallback(
+    (profileId: RenderProfileId) => {
+      const prof = RENDER_PROFILES[profileId];
+      if (!prof) return;
+      handleUpdateDefinition((draft) => {
+        draft.profileId = profileId;
+        draft.visual.atlasResolution = prof.defaultAtlasResolution;
+        draft.visual.topologyDetail = prof.defaultTopologyDetail;
+        draft.visual.shader = { ...prof.shader };
+      });
+      notify(`Perfil aplicado: ${prof.shortLabel}`);
+    },
+    [handleUpdateDefinition, notify],
+  );
+
+  const handleResetPreset = useCallback(() => {
+    const fresh = getPresetById(definition.presetId).create();
+    commitDefinition(fresh);
+    viewportRef.current?.setCameraPreset('three_quarter');
+    notify('Parâmetros restaurados para o padrão do modelo.');
+  }, [definition.presetId, commitDefinition, notify]);
+
+  const handleRandomize = useCallback(() => {
+    const nextCounter = randCounter + 1;
+    setRandCounter(nextCounter);
+    const nextDef = randomizeCharacter(definition, nextCounter, lockedKeys);
+    commitDefinition(nextDef);
+    notify(`Semente ${nextDef.seed} gerada${lockedKeys.size > 0 ? ` (${lockedKeys.size} trava(s))` : ''}.`);
+  }, [definition, randCounter, lockedKeys, commitDefinition, notify]);
+
+  const canUndo = historyIndex > 0;
+  const canRedo = historyIndex < history.length - 1;
+
+  const handleUndo = useCallback(() => {
+    if (!canUndo) return;
+    setHistoryIndex((i) => Math.max(0, i - 1));
+    notify('Alteração desfeita.');
+  }, [canUndo, notify]);
+
+  const handleRedo = useCallback(() => {
+    if (!canRedo) return;
+    setHistoryIndex((i) => Math.min(history.length - 1, i + 1));
+    notify('Alteração refeita.');
+  }, [canRedo, history.length, notify]);
+
+  const handleToggleLock = useCallback((key: string) => {
+    setLockedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  // Mount Three.js StudioViewport once
+  useEffect(() => {
+    const host = viewportHostRef.current;
+    if (!host) return;
+    const vp = new StudioViewport(host, {
+      theme,
+      showGrid,
+      showWireframe,
+      showSkeleton,
+      showSockets,
+      autoRotate,
+      clipId,
+      isPlaying,
+      playbackFps,
+    });
+    viewportRef.current = vp;
+    return () => {
+      vp.dispose();
+      viewportRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Push rebuilt asset to viewport
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const presetChanged = lastPresetRef.current !== asset.definition.presetId;
+    lastPresetRef.current = asset.definition.presetId;
+    vp.setCharacter(asset, presetChanged);
+  }, [asset]);
+
+  // Sync viewport display options
+  useEffect(() => {
+    viewportRef.current?.updateOptions({
+      theme,
+      showGrid,
+      showWireframe,
+      showSkeleton,
+      showSockets,
+      autoRotate,
+      clipId,
+      isPlaying,
+      playbackFps,
+    });
+  }, [
+    theme,
+    showGrid,
+    showWireframe,
+    showSkeleton,
+    showSockets,
+    autoRotate,
+    clipId,
+    isPlaying,
+    playbackFps,
+  ]);
+
+  // Global keyboard shortcuts & accessible viewport camera controls
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'SELECT' ||
+          target.tagName === 'TEXTAREA');
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if (
+        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+      ) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+
+      if (inInput || exportOpen || aboutOpen) return;
+
+      const vp = viewportRef.current;
+      if (e.key === 'f' || e.key === 'F') {
+        vp?.setCameraPreset('three_quarter');
+      } else if (e.key === 'r' || e.key === 'R') {
+        handleRandomize();
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (e.key === '+' || e.key === '=') {
+        vp?.zoomBy(0.86);
+      } else if (e.key === '-' || e.key === '_') {
+        vp?.zoomBy(1.16);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        if (e.shiftKey) vp?.nudgePan(-0.12, 0);
+        else vp?.nudgeOrbit(-0.18, 0);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        if (e.shiftKey) vp?.nudgePan(0.12, 0);
+        else vp?.nudgeOrbit(0.18, 0);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (e.shiftKey) vp?.nudgePan(0, 0.1);
+        else vp?.nudgeOrbit(0, -0.14);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (e.shiftKey) vp?.nudgePan(0, -0.1);
+        else vp?.nudgeOrbit(0, 0.14);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo, handleRandomize, exportOpen, aboutOpen]);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      setActiveTab(TABS[(idx + 1) % TABS.length].id);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      setActiveTab(TABS[(idx - 1 + TABS.length) % TABS.length].id);
+    }
+  };
+
+  const handleScreenshot = () => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const dataUrl = vp.capturePngDataUrl();
+    const filename = downloadDataUrlPng(dataUrl, asset);
+    notify(`Captura PNG salva: ${filename}`);
+  };
+
+  const handleCameraPreset = (preset: CameraPresetId) => {
+    viewportRef.current?.setCameraPreset(preset);
+  };
+
+  const meshKb = (asset.validation.estimatedMeshBytes / 1024).toFixed(1);
+
+  return (
+    <div className="h-screen w-screen flex overflow-hidden bg-[#e8edf2] dark:bg-[#11161f] text-[#17212b] dark:text-[#e6edf5]">
+      {/* Skip Link for Keyboard Accessibility */}
+      <a
+        href="#retrocraft-inspector"
+        className="sr-only-focusable fixed top-2 left-2 z-50 px-3 py-2 rounded-md bg-[#0f6858] text-white text-xs font-semibold"
+      >
+        Ir para o painel de personalização
+      </a>
+
+      {/* LEFT / MAIN 3D STUDIO VIEWPORT */}
+      <main className="relative flex-1 min-w-0 h-full overflow-hidden">
+        {/* WebGL Canvas Container */}
+        <div ref={viewportHostRef} className="w-full h-full" />
+
+        {/* Live status feedback toast (ARIA polite) */}
+        <div aria-live="polite" aria-atomic="true" className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-40">
+          {toast && (
+            <div className="px-3.5 py-2 rounded-lg border border-[#0f6858]/30 dark:border-[#14967f]/40 bg-white dark:bg-[#171d28] text-xs font-medium text-[#17212b] dark:text-[#e6edf5] shadow-md whitespace-nowrap">
+              {toast}
+            </div>
+          )}
+        </div>
+
+        {/* TOP-LEFT FLOATING BAR: Brand + Inline Tabular Telemetry */}
+        <div className="pointer-events-none absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 max-w-[calc(100%-22rem)]">
+          <div className="pointer-events-auto flex items-center gap-2 h-10 px-3 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+            <div className="w-6 h-6 rounded-md bg-[#0f6858] dark:bg-[#14967f] text-white flex items-center justify-center shrink-0">
+              <Boxes className="w-3.5 h-3.5" />
+            </div>
+            <h1 className="text-xs font-bold tracking-tight text-[#17212b] dark:text-[#e6edf5] whitespace-nowrap">
+              RetroCraft Studio
+            </h1>
+            <button
+              type="button"
+              onClick={() => setAboutOpen(true)}
+              aria-label="Sobre o RetroCraft Studio e atalhos de teclado"
+              title="Sobre e atalhos"
+              className="w-7 h-7 rounded-md flex items-center justify-center text-[#53667a] hover:text-[#17212b] dark:text-[#8f9fb3] dark:hover:text-[#e6edf5] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Inline Tabular Stats (no pills, no neon, crisp dividers) */}
+          <div
+            aria-label="Métricas do modelo atual"
+            className="pointer-events-auto hidden sm:flex items-center h-10 px-3 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs text-[11px] font-mono-tabular text-[#334155] dark:text-[#cbd5e1] divide-x divide-[#dce4ec] dark:divide-[#2a3548]"
+          >
+            <span className="pr-2.5 whitespace-nowrap">
+              <strong className="text-[#17212b] dark:text-white">{asset.mesh.triangleCount}</strong>{' '}
+              tris
+            </span>
+            <span className="px-2.5 whitespace-nowrap">
+              <strong className="text-[#17212b] dark:text-white">{definition.nodes.length}</strong>{' '}
+              nós
+            </span>
+            <span className="px-2.5 whitespace-nowrap">
+              <strong className="text-[#17212b] dark:text-white">
+                {asset.skeleton.bones.length}
+              </strong>{' '}
+              ossos
+            </span>
+            <span className="pl-2.5 whitespace-nowrap">
+              <strong className="text-[#17212b] dark:text-white">{meshKb}</strong> KB
+            </span>
+          </div>
+        </div>
+
+        {/* TOP-RIGHT FLOATING BAR: Undo/Redo, Render Profile Selector, Screenshot, Theme, Mobile Drawer */}
+        <div className="pointer-events-none absolute top-3 right-3 z-20 flex items-center gap-1.5">
+          <div className="pointer-events-auto hidden sm:flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={!canUndo}
+              title="Desfazer (Ctrl+Z)"
+              aria-label="Desfazer"
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] disabled:opacity-35"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={!canRedo}
+              title="Refazer (Ctrl+Y)"
+              aria-label="Refazer"
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] disabled:opacity-35"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="pointer-events-auto hidden md:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+            <label htmlFor="viewport-profile-select" className="sr-only">
+              Perfil de renderização retrô
+            </label>
+            <select
+              id="viewport-profile-select"
+              value={definition.profileId}
+              onChange={(e) => handleSelectProfile(e.target.value as RenderProfileId)}
+              className="h-8 bg-transparent text-xs font-semibold text-[#17212b] dark:text-[#e6edf5] pr-1 focus:outline-none"
+            >
+              {RENDER_PROFILE_LIST.map((prof) => (
+                <option
+                  key={prof.id}
+                  value={prof.id}
+                  className="bg-white dark:bg-[#171d28] text-[#17212b] dark:text-[#e6edf5]"
+                >
+                  {prof.shortLabel}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="pointer-events-auto flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5">
+            <button
+              type="button"
+              onClick={handleScreenshot}
+              title="Salvar captura PNG do estúdio"
+              aria-label="Salvar captura PNG"
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+            >
+              <Camera className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+              title={theme === 'light' ? 'Alternar para tema escuro' : 'Alternar para tema claro'}
+              aria-label={theme === 'light' ? 'Ativar tema escuro' : 'Ativar tema claro'}
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+            >
+              {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileInspectorOpen((v) => !v)}
+              aria-label={mobileInspectorOpen ? 'Fechar painel lateral' : 'Abrir painel de personalização'}
+              className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#0f6858] dark:text-[#2dd4bf] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+            >
+              {mobileInspectorOpen ? (
+                <PanelRightClose className="w-4 h-4" />
+              ) : (
+                <PanelRightOpen className="w-4 h-4" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* UNIFIED BOTTOM FLOATING BAR: Zero-overlap justify-between layout across desktop & mobile */}
+        <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex items-center justify-between gap-2">
+          {/* Left: Camera & Diagnostic Overlays */}
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="pointer-events-auto flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5">
+              <button
+                type="button"
+                onClick={() => viewportRef.current?.zoomBy(0.84)}
+                title="Aproximar (+)"
+                aria-label="Aproximar câmera"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => viewportRef.current?.zoomBy(1.18)}
+                title="Afastar (-)"
+                aria-label="Afastar câmera"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCameraPreset('three_quarter')}
+                title="Enquadrar personagem (F)"
+                aria-label="Enquadrar personagem"
+                className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+              <div className="hidden sm:block w-px h-5 bg-[#dce4ec] dark:bg-[#2a3548] mx-0.5" />
+              <button
+                type="button"
+                onClick={() => setAutoRotate((v) => !v)}
+                aria-pressed={autoRotate}
+                title="Rotação automática"
+                aria-label="Alternar rotação automática"
+                className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
+                  autoRotate
+                    ? 'bg-[#0f6858]/12 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGrid((v) => !v)}
+                aria-pressed={showGrid}
+                title="Grade do chão"
+                aria-label="Alternar grade do chão"
+                className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
+                  showGrid
+                    ? 'bg-[#0f6858]/12 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <Grid3X3 className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowWireframe((v) => !v)}
+                aria-pressed={showWireframe}
+                title="Malha aramada (Wireframe)"
+                aria-label="Alternar malha aramada"
+                className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
+                  showWireframe
+                    ? 'bg-[#0f6858]/12 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <Network className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSkeleton((v) => !v)}
+                aria-pressed={showSkeleton}
+                title="Exibir ossos do esqueleto"
+                aria-label="Alternar visualização de ossos"
+                className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
+                  showSkeleton
+                    ? 'bg-[#0f6858]/12 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <Bone className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSockets((v) => !v)}
+                aria-pressed={showSockets}
+                title="Exibir sockets morfológicos"
+                aria-label="Alternar visualização de sockets"
+                className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
+                  showSockets
+                    ? 'bg-[#0f6858]/12 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="pointer-events-auto hidden 2xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
+              <label htmlFor="camera-preset-select" className="sr-only">
+                Ângulo de câmera
+              </label>
+              <select
+                id="camera-preset-select"
+                defaultValue="three_quarter"
+                onChange={(e) => handleCameraPreset(e.target.value as CameraPresetId)}
+                title="Ângulo de câmera"
+                className="h-8 bg-transparent text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1] focus:outline-none"
+              >
+                <option value="three_quarter" className="bg-white dark:bg-[#171d28]">
+                  Vista 3/4
+                </option>
+                <option value="front" className="bg-white dark:bg-[#171d28]">
+                  Frente
+                </option>
+                <option value="side" className="bg-white dark:bg-[#171d28]">
+                  Perfil
+                </option>
+                <option value="back" className="bg-white dark:bg-[#171d28]">
+                  Costas
+                </option>
+                <option value="face" className="bg-white dark:bg-[#171d28]">
+                  Close Rosto
+                </option>
+              </select>
+            </div>
+          </div>
+
+          {/* Center: Procedural Animation Transport Bar */}
+          <div
+            role="group"
+            aria-label="Controles de animação procedural"
+            className="pointer-events-auto hidden md:flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5 shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setIsPlaying((p) => !p)}
+              aria-label={isPlaying ? 'Pausar animação' : 'Reproduzir animação'}
+              title={isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)'}
+              className="w-8 h-8 rounded-md flex items-center justify-center text-[#0f6858] dark:text-[#2dd4bf] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+            >
+              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            </button>
+            <div className="w-px h-5 bg-[#dce4ec] dark:bg-[#2a3548] mx-0.5" />
+            {CLIPS.map((c) => {
+              const active = clipId === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setClipId(c.id);
+                    if (c.id !== 'rest') setIsPlaying(true);
+                  }}
+                  aria-pressed={active}
+                  className={`h-8 px-2 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0f6858] dark:bg-[#14967f] text-white'
+                      : 'text-[#4f6275] dark:text-[#9aa9bc] hover:text-[#17212b] dark:hover:text-white hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              );
+            })}
+            <div className="w-px h-5 bg-[#dce4ec] dark:bg-[#2a3548] mx-0.5" />
+            <label htmlFor="anim-fps-select" className="sr-only">
+              Taxa de quadros da animação retrô
+            </label>
+            <select
+              id="anim-fps-select"
+              value={playbackFps}
+              onChange={(e) => setPlaybackFps(Number(e.target.value) as 12 | 15 | 30 | 60)}
+              title="Cadência retrô (FPS)"
+              className="h-8 px-1 bg-transparent font-mono-tabular text-[11px] font-semibold text-[#4f6275] dark:text-[#9aa9bc] focus:outline-none"
+            >
+              {FPS_OPTIONS.map((fps) => (
+                <option
+                  key={fps}
+                  value={fps}
+                  className="bg-white dark:bg-[#171d28] text-[#17212b] dark:text-[#e6edf5]"
+                >
+                  {fps}fps
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Right: Randomize & Primary Export Action */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleRandomize}
+              title="Gerar variação determinística (R)"
+              className="pointer-events-auto inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] hover:bg-[#f1f5f9] dark:hover:bg-[#222b3a] text-xs font-semibold text-[#17212b] dark:text-[#e6edf5] shadow-xs transition-colors whitespace-nowrap"
+            >
+              <Shuffle className="w-3.5 h-3.5 text-[#0f6858] dark:text-[#2dd4bf]" />
+              Aleatório
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setExportOpen(true)}
+              className="pointer-events-auto inline-flex items-center gap-1.5 h-10 px-3.5 rounded-lg bg-[#0f6858] hover:bg-[#0b5245] dark:bg-[#14967f] dark:hover:bg-[#1bb196] text-xs font-semibold text-white shadow-xs transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Exportar
+            </button>
+          </div>
+        </div>
+      </main>
+
+      {/* RIGHT STUDIO INSPECTOR SIDEBAR (PropCraft / PolyCraft Layout) */}
+      <aside
+        id="retrocraft-inspector"
+        aria-label="Painel de personalização do personagem"
+        className={`${
+          mobileInspectorOpen ? 'fixed inset-y-0 right-0 z-30 flex' : 'hidden lg:flex'
+        } w-[350px] xl:w-[376px] shrink-0 h-full flex-col border-l border-[#d4dde6] dark:border-[#242e40] bg-white dark:bg-[#171d28]`}
+      >
+        {/* Sticky Inspector Header */}
+        <header className="px-4 py-3 border-b border-[#e2e8f0] dark:border-[#242e40] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf] flex items-center justify-center shrink-0">
+              <SlidersHorizontal className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-[#17212b] dark:text-[#e6edf5] leading-tight">
+                Personalização
+              </h2>
+              <p className="text-[11px] text-[#53667a] dark:text-[#8f9fb3] truncate">
+                {definition.name} · {asset.profile.shortLabel}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleResetPreset}
+              title="Restaurar valores padrão deste modelo"
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-[#d4dde6] dark:border-[#2a3548] text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1] hover:bg-[#f1f5f9] dark:hover:bg-[#232c3b] whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Restaurar
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileInspectorOpen(false)}
+              aria-label="Fechar painel lateral"
+              className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#53667a] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+            >
+              <PanelRightClose className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Accessible Tablist (4 Underlined Studio Tabs) */}
+        <div
+          role="tablist"
+          aria-label="Seções de personalização"
+          className="grid grid-cols-4 border-b border-[#e2e8f0] dark:border-[#242e40] px-2 shrink-0 bg-[#fafcfe] dark:bg-[#141a24]"
+        >
+          {TABS.map((tab, idx) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                id={`tab-${tab.id}`}
+                aria-selected={active}
+                aria-controls={`panel-${tab.id}`}
+                tabIndex={active ? 0 : -1}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                className={`relative h-10 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  active
+                    ? 'text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#53667a] dark:text-[#8f9fb3] hover:text-[#17212b] dark:hover:text-[#e6edf5]'
+                }`}
+              >
+                {tab.label}
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0 inset-x-2 h-0.5 bg-[#0f6858] dark:bg-[#14967f] rounded-full"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Scrollable Inspector Body */}
+        <div
+          id={`panel-${activeTab}`}
+          role="tabpanel"
+          aria-labelledby={`tab-${activeTab}`}
+          className="flex-1 overflow-y-auto studio-scroll px-4 py-3"
+        >
+          {activeTab === 'models' && (
+            <ModelsTab
+              asset={asset}
+              recentSeeds={recentSeeds}
+              onSelectPreset={handleSelectPreset}
+              onApplySeed={(seed) => {
+                handleUpdateDefinition((draft) => {
+                  draft.seed = seed;
+                });
+                notify(`Semente ${seed} aplicada.`);
+              }}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'anatomy' && (
+            <AnatomyTab
+              asset={asset}
+              lockedKeys={lockedKeys}
+              onToggleLock={handleToggleLock}
+              onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
+            />
+          )}
+
+          {activeTab === 'style' && (
+            <StyleTab
+              asset={asset}
+              lockedKeys={lockedKeys}
+              onToggleLock={handleToggleLock}
+              onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
+            />
+          )}
+
+          {activeTab === 'visual' && (
+            <VisualTab
+              asset={asset}
+              lockedKeys={lockedKeys}
+              onToggleLock={handleToggleLock}
+              onUpdateDefinition={(updater) => handleUpdateDefinition(updater)}
+            />
+          )}
+        </div>
+
+        {/* Compact Mobile Animation Strip inside Drawer */}
+        <div className="md:hidden px-4 py-2.5 border-t border-[#e2e8f0] dark:border-[#242e40] flex items-center justify-between gap-1 bg-[#fafcfe] dark:bg-[#141a24]">
+          <button
+            type="button"
+            onClick={() => setIsPlaying((p) => !p)}
+            aria-label={isPlaying ? 'Pausar animação' : 'Reproduzir animação'}
+            className="w-8 h-8 rounded-md flex items-center justify-center bg-[#0f6858]/10 text-[#0f6858] dark:text-[#2dd4bf]"
+          >
+            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          </button>
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {CLIPS.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setClipId(c.id)}
+                className={`h-8 px-2 rounded text-[11px] font-semibold ${
+                  clipId === c.id
+                    ? 'bg-[#0f6858] text-white'
+                    : 'text-[#4f6275] dark:text-[#9aa9bc]'
+                }`}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </aside>
+
+      {/* Dialogs */}
+      <ExportDialog
+        open={exportOpen}
+        asset={asset}
+        onClose={() => setExportOpen(false)}
+        onImportRecipe={(def) => commitDefinition(def)}
+        onNotify={notify}
+      />
+
+      <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+    </div>
+  );
+};
