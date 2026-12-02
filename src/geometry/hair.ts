@@ -1,3 +1,4 @@
+import { getHeadgearCoverageMode, getHeadgearRimFraction } from '../domain/headgearRules';
 import { createSeededStream } from '../domain/prng';
 import type {
   BangsStyle,
@@ -12,7 +13,7 @@ import { clamp, lerp } from './math';
 
 /**
  * Generates 23 distinct procedural sculpted scalp-anchored hairstyles + 7 curved bangs styles.
- * Respects head dimensions, hairLength, hairVolume, and headwear suppression rules (docs/05-face-hair.md).
+ * Respects head dimensions, hairLength, hairVolume, and headwear coverage/rim rules (docs/05-face-hair.md).
  */
 export function buildHairGeometry(
   builder: ProceduralMeshBuilder,
@@ -26,15 +27,18 @@ export function buildHairGeometry(
   const f = def.facial;
   const style = f.hairStyle;
   const helmet = def.style.helmet;
-  const fullSuppress = helmet === 'knight_helm' || helmet === 'hood';
+  const coverageMode = getHeadgearCoverageMode(helmet);
+  const fullSuppress = coverageMode === 'full_head' || helmet === 'hood';
   if (style === 'none' || fullSuppress) return;
 
   const [cx, cy, cz] = headCenter;
   const [rx, ry, rz] = headR;
   const len = clamp(f.hairLength ?? 1.0, 0.6, 1.5);
   const vol = clamp(f.hairVolume ?? 1.0, 0.7, 1.45);
-  const hatCompact = helmet === 'beanie' || helmet === 'cap' || helmet === 'wizard_hat' || helmet === 'open_helm';
-  const vScale = hatCompact ? Math.min(vol, 0.92) : vol;
+  const isCrownCovered = coverageMode === 'crown_cover';
+  const rimFrac = isCrownCovered ? getHeadgearRimFraction(helmet) : 1.5;
+  const rimY = cy + ry * rimFrac;
+  const vScale = isCrownCovered ? Math.min(vol, 0.86) : vol;
 
   const headInf = [{ boneIndex: headBoneIndex, weight: 1 }];
   const rng = createSeededStream(def.seed, 'hair', 'head_primary', style);
@@ -43,11 +47,40 @@ export function buildHairGeometry(
 
   builder.beginPart(`hair_${style}`, 'Cabelo', 'head_primary', 'hair');
 
-  // Helper: add a curved tapered hair lock lofted through 4 control points
+  // Helper: add a curved tapered hair lock lofted through control points.
+  // When wearing crown-covering headgear, crown-only locks are suppressed and draping locks
+  // anchor strictly underneath rimY so hair never pierces hats or helmets.
   const addCurvedLock = (pts: Vec3[], rBase: number, rMid: number, rTip: number, flatZ = 0.62) => {
-    const rings: LoftRing[] = pts.map((pt, i) => {
-      const t = i / Math.max(1, pts.length - 1);
-      const r = t < 0.45 ? lerp(rBase, rMid, t / 0.45) : lerp(rMid, rTip, (t - 0.45) / 0.55);
+    let effPts = pts;
+    let effRBase = rBase;
+    let effRMid = rMid;
+
+    if (isCrownCovered) {
+      let minY = Infinity;
+      for (const pt of pts) {
+        if (pt[1] < minY) minY = pt[1];
+      }
+      // Entire lock sits inside/above the hat crown -> suppress completely
+      if (minY >= rimY - ry * 0.05) return;
+
+      const maxAllowedY = rimY - ry * 0.03;
+      effPts = pts.map((pt, idx) => {
+        if (pt[1] <= maxAllowedY) return pt;
+        // Pull clamped upper anchor slightly inward so lock emerges cleanly from under the rim
+        const pull = idx === 0 ? 0.86 : 0.92;
+        return [
+          cx + (pt[0] - cx) * pull,
+          maxAllowedY - idx * ry * 0.015,
+          cz + (pt[2] - cz) * pull,
+        ] as Vec3;
+      });
+      effRBase = Math.min(rBase, rx * 0.14);
+      effRMid = Math.min(rMid, rx * 0.15);
+    }
+
+    const rings: LoftRing[] = effPts.map((pt, i) => {
+      const t = i / Math.max(1, effPts.length - 1);
+      const r = t < 0.45 ? lerp(effRBase, effRMid, t / 0.45) : lerp(effRMid, rTip, (t - 0.45) / 0.55);
       return {
         center: pt,
         rx: r,
@@ -79,10 +112,11 @@ export function buildHairGeometry(
   }) => {
     const tight = (opts.tightness ?? 1.08) * (0.94 + vScale * 0.08);
     const frontOpen = opts.frontOpen ?? 0.22;
-    const wave = opts.wavyAmp ?? 0;
+    const wave = isCrownCovered ? 0 : (opts.wavyAmp ?? 0);
     const backDrop = opts.backDrop;
+    const effCrownLift = isCrownCovered ? 0 : opts.crownLift;
 
-    const capRings: LoftRing[] = [
+    const rawRings: LoftRing[] = [
       {
         center: [cx, cy + backDrop, cz - rz * 0.14],
         rx: rx * tight * opts.sideFlare,
@@ -124,7 +158,7 @@ export function buildHairGeometry(
         influences: headInf,
       },
       {
-        center: [cx, cy + ry * (0.88 + opts.crownLift * 0.45), cz - rz * 0.04],
+        center: [cx, cy + ry * (0.88 + effCrownLift * 0.45), cz - rz * 0.04],
         rx: rx * tight * 0.95,
         rz: rz * tight * 0.96,
         exponent: 0.88,
@@ -133,7 +167,7 @@ export function buildHairGeometry(
         influences: headInf,
       },
       {
-        center: [cx, cy + ry * (1.06 + opts.crownLift), cz - rz * 0.05],
+        center: [cx, cy + ry * (1.06 + effCrownLift), cz - rz * 0.05],
         rx: rx * 0.42 * vScale,
         rz: rz * 0.44 * vScale,
         exponent: 0.94,
@@ -142,6 +176,24 @@ export function buildHairGeometry(
         influences: headInf,
       },
     ];
+
+    // Compress any scalp ring at or above the headgear rim strictly inside the hat cavity
+    const capRings: LoftRing[] = isCrownCovered
+      ? rawRings.map((ring, idx) => {
+          const y = ring.center[1];
+          const isUpper = y >= rimY - ry * 0.06 || idx >= 2;
+          if (!isUpper) return ring;
+          const capMaxRx = idx === 4 ? rx * 0.34 : rx * 0.93;
+          const capMaxRz = idx === 4 ? rz * 0.36 : rz * 0.93;
+          const capMaxY = idx === 4 ? cy + ry * 0.94 : idx === 3 ? cy + ry * 0.8 : Math.min(y, rimY + ry * 0.05);
+          return {
+            ...ring,
+            center: [ring.center[0], Math.min(y, capMaxY), ring.center[2]],
+            rx: Math.min(ring.rx, capMaxRx),
+            rz: Math.min(ring.rz, capMaxRz),
+          };
+        })
+      : rawRings;
 
     builder.addLoft({
       rings: capRings,
@@ -304,50 +356,52 @@ export function buildHairGeometry(
 
     case 'pompadour': {
       addScalpShell({ backDrop: ry * 0.06, sideFlare: 1.02, crownLift: 0.06, tightness: 1.05 });
-      // Iconic retro rolled wave pompadour crest
-      const pompRings: LoftRing[] = [
-        {
-          center: [cx, cy + ry * 0.62, cz - rz * 0.72],
-          rx: rx * 0.56 * vScale,
-          rz: ry * 0.22 * vScale,
-          exponent: 0.85,
-          vCoord: 0.0,
-          influences: headInf,
-        },
-        {
-          center: [cx, cy + ry * (1.16 + 0.16 * vScale), cz + rz * 0.08],
-          rx: rx * 0.74 * vScale,
-          rz: ry * 0.36 * vScale,
-          exponent: 0.78,
-          vCoord: 0.45,
-          influences: headInf,
-        },
-        {
-          center: [cx, cy + ry * (1.12 + 0.2 * vScale), cz + rz * (0.92 * len)],
-          rx: rx * 0.64 * vScale,
-          rz: ry * 0.32 * vScale,
-          exponent: 0.76,
-          vCoord: 0.82,
-          influences: headInf,
-        },
-        {
-          center: [cx, cy + ry * 0.74, cz + rz * (1.12 * len)],
-          rx: rx * 0.36 * vScale,
-          rz: ry * 0.14 * vScale,
-          exponent: 0.85,
-          vCoord: 1.0,
-          influences: headInf,
-        },
-      ];
-      builder.addLoft({
-        rings: pompRings,
-        radialSegments: 8,
-        uvRect: ATLAS_REGIONS.hair.uv,
-        capStart: true,
-        capEnd: true,
-        hintNormal: [0, 1, 0],
-        fallbackBoneIndex: headBoneIndex,
-      });
+      // Iconic retro rolled wave pompadour crest (tucked away when wearing crown-covering headgear)
+      if (!isCrownCovered) {
+        const pompRings: LoftRing[] = [
+          {
+            center: [cx, cy + ry * 0.62, cz - rz * 0.72],
+            rx: rx * 0.56 * vScale,
+            rz: ry * 0.22 * vScale,
+            exponent: 0.85,
+            vCoord: 0.0,
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * (1.16 + 0.16 * vScale), cz + rz * 0.08],
+            rx: rx * 0.74 * vScale,
+            rz: ry * 0.36 * vScale,
+            exponent: 0.78,
+            vCoord: 0.45,
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * (1.12 + 0.2 * vScale), cz + rz * (0.92 * len)],
+            rx: rx * 0.64 * vScale,
+            rz: ry * 0.32 * vScale,
+            exponent: 0.76,
+            vCoord: 0.82,
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * 0.74, cz + rz * (1.12 * len)],
+            rx: rx * 0.36 * vScale,
+            rz: ry * 0.14 * vScale,
+            exponent: 0.85,
+            vCoord: 1.0,
+            influences: headInf,
+          },
+        ];
+        builder.addLoft({
+          rings: pompRings,
+          radialSegments: 8,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBoneIndex,
+        });
+      }
       break;
     }
 
@@ -479,7 +533,10 @@ export function buildHairGeometry(
     case 'ponytail_low': {
       const high = style === 'ponytail_high';
       addScalpShell({ backDrop: ry * 0.04, sideFlare: 1.05, crownLift: 0.06 * vScale, tightness: 1.06 });
-      const tiePos: Vec3 = [cx, cy + ry * (high ? 0.62 : -0.14), cz - rz * (high ? 0.96 : 1.04)];
+      const rawTieY = cy + ry * (high ? 0.62 : -0.14);
+      const tieY = isCrownCovered ? Math.min(rawTieY, rimY - ry * 0.14) : rawTieY;
+      const effHigh = high && !isCrownCovered;
+      const tiePos: Vec3 = [cx, tieY, cz - rz * (effHigh ? 0.96 : 1.04)];
       // Hair tie band in accent color
       builder.addLoft({
         rings: [
@@ -494,25 +551,25 @@ export function buildHairGeometry(
         fallbackBoneIndex: headBoneIndex,
       });
 
-      const tailLen = ry * (high ? 2.0 : 1.65) * len;
+      const tailLen = ry * (effHigh ? 2.0 : 1.65) * len;
       const tailRings: LoftRing[] = [
         { center: tiePos, rx: rx * 0.22 * vScale, rz: rx * 0.22 * vScale, vCoord: 0.0, influences: headInf },
         {
-          center: [cx, tiePos[1] + (high ? ry * 0.22 : -ry * 0.16), tiePos[2] - rz * (high ? 0.56 : 0.34)],
+          center: [cx, tiePos[1] + (effHigh ? ry * 0.22 : -ry * 0.16), tiePos[2] - rz * (effHigh ? 0.56 : 0.34)],
           rx: rx * 0.42 * vScale,
           rz: rx * 0.36 * vScale,
           vCoord: 0.28,
           influences: headInf,
         },
         {
-          center: [cx, tiePos[1] - tailLen * 0.48, tiePos[2] - rz * (high ? 0.72 : 0.48)],
+          center: [cx, tiePos[1] - tailLen * 0.48, tiePos[2] - rz * (effHigh ? 0.72 : 0.48)],
           rx: rx * 0.36 * vScale,
           rz: rx * 0.3 * vScale,
           vCoord: 0.65,
           influences: headInf,
         },
         {
-          center: [cx, tiePos[1] - tailLen, tiePos[2] - rz * (high ? 0.54 : 0.42)],
+          center: [cx, tiePos[1] - tailLen, tiePos[2] - rz * (effHigh ? 0.54 : 0.42)],
           rx: rx * 0.1 * vScale,
           rz: rx * 0.1 * vScale,
           vCoord: 1.0,
@@ -533,14 +590,15 @@ export function buildHairGeometry(
 
     case 'twin_tails': {
       addScalpShell({ backDrop: ry * 0.02, sideFlare: 1.06, crownLift: 0.07 * vScale });
+      const tieY = isCrownCovered ? Math.min(cy + ry * 0.48, rimY - ry * 0.18) : cy + ry * 0.48;
       for (const s of [-1, 1]) {
-        const tie: Vec3 = [cx + s * rx * 1.05, cy + ry * 0.48, cz - rz * 0.28];
+        const tie: Vec3 = [cx + s * rx * 1.05, tieY, cz - rz * 0.28];
         const tLen = ry * 1.95 * len;
         builder.addLoft({
           rings: [
             { center: tie, rx: rx * 0.18 * vScale, rz: rx * 0.18 * vScale, vCoord: 0.0, influences: headInf },
             {
-              center: [tie[0] + s * rx * 0.54, tie[1] + ry * 0.1, tie[2] - rz * 0.26],
+              center: [tie[0] + s * rx * 0.54, tie[1] + (isCrownCovered ? -ry * 0.08 : ry * 0.1), tie[2] - rz * 0.26],
               rx: rx * 0.34 * vScale,
               rz: rx * 0.32 * vScale,
               vCoord: 0.26,
@@ -574,50 +632,52 @@ export function buildHairGeometry(
 
     case 'top_bun': {
       addScalpShell({ backDrop: ry * 0.08, sideFlare: 1.04, crownLift: 0.05, tightness: 1.06 });
-      const bunBaseY = cy + ry * 1.02;
-      const bunR = rx * 0.46 * vScale;
-      builder.addLoft({
-        rings: [
-          { center: [cx, bunBaseY - ry * 0.04, cz - rz * 0.24], rx: bunR * 0.45, rz: bunR * 0.45, vCoord: 0, influences: headInf },
-          { center: [cx, bunBaseY + ry * 0.16, cz - rz * 0.28], rx: bunR * 1.06, rz: bunR * 1.06, vCoord: 0.42, influences: headInf },
-          { center: [cx, bunBaseY + ry * 0.38, cz - rz * 0.28], rx: bunR * 0.92, rz: bunR * 0.92, vCoord: 0.78, influences: headInf },
-          { center: [cx, bunBaseY + ry * 0.5, cz - rz * 0.26], rx: bunR * 0.35, rz: bunR * 0.35, vCoord: 1.0, influences: headInf },
-        ],
-        radialSegments: 8,
-        uvRect: ATLAS_REGIONS.hair.uv,
-        capStart: false,
-        capEnd: true,
-        hintNormal: [0, 0, 1],
-        fallbackBoneIndex: headBoneIndex,
-      });
-      // Samurai decorative hair pin / wrap
-      builder.addLoft({
-        rings: [
-          { center: [cx - bunR * 1.35, bunBaseY + ry * 0.22, cz - rz * 0.28], rx: rx * 0.04, rz: rx * 0.04, vCoord: 0, influences: headInf },
-          { center: [cx + bunR * 1.35, bunBaseY + ry * 0.26, cz - rz * 0.28], rx: rx * 0.04, rz: rx * 0.04, vCoord: 1, influences: headInf },
-        ],
-        radialSegments: 5,
-        uvRect: ATLAS_REGIONS.accent.uv,
-        capStart: true,
-        capEnd: true,
-        hintNormal: [0, 1, 0],
-        fallbackBoneIndex: headBoneIndex,
-      });
+      if (!isCrownCovered) {
+        const bunBaseY = cy + ry * 1.02;
+        const bunR = rx * 0.46 * vScale;
+        builder.addLoft({
+          rings: [
+            { center: [cx, bunBaseY - ry * 0.04, cz - rz * 0.24], rx: bunR * 0.45, rz: bunR * 0.45, vCoord: 0, influences: headInf },
+            { center: [cx, bunBaseY + ry * 0.16, cz - rz * 0.28], rx: bunR * 1.06, rz: bunR * 1.06, vCoord: 0.42, influences: headInf },
+            { center: [cx, bunBaseY + ry * 0.38, cz - rz * 0.28], rx: bunR * 0.92, rz: bunR * 0.92, vCoord: 0.78, influences: headInf },
+            { center: [cx, bunBaseY + ry * 0.5, cz - rz * 0.26], rx: bunR * 0.35, rz: bunR * 0.35, vCoord: 1.0, influences: headInf },
+          ],
+          radialSegments: 8,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 0, 1],
+          fallbackBoneIndex: headBoneIndex,
+        });
+        // Samurai decorative hair pin / wrap
+        builder.addLoft({
+          rings: [
+            { center: [cx - bunR * 1.35, bunBaseY + ry * 0.22, cz - rz * 0.28], rx: rx * 0.04, rz: rx * 0.04, vCoord: 0, influences: headInf },
+            { center: [cx + bunR * 1.35, bunBaseY + ry * 0.26, cz - rz * 0.28], rx: rx * 0.04, rz: rx * 0.04, vCoord: 1, influences: headInf },
+          ],
+          radialSegments: 5,
+          uvRect: ATLAS_REGIONS.accent.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBoneIndex,
+        });
+      }
       break;
     }
 
     case 'double_buns': {
       addScalpShell({ backDrop: ry * 0.02, sideFlare: 1.06, crownLift: 0.06, tightness: 1.06 });
-      const bunR = rx * 0.42 * vScale;
+      const bunR = rx * (isCrownCovered ? 0.32 : 0.42) * vScale;
+      const by = isCrownCovered ? Math.min(cy + ry * 0.82, rimY - ry * 0.38) : cy + ry * 0.82;
       for (const s of [-1, 1]) {
         const bx = cx + s * rx * 0.95;
-        const by = cy + ry * 0.82;
         const bz = cz - rz * 0.14;
         builder.addLoft({
           rings: [
             { center: [bx - s * bunR * 0.35, by, bz], rx: bunR * 0.4, rz: bunR * 0.4, vCoord: 0, influences: headInf },
-            { center: [bx + s * bunR * 0.25, by + ry * 0.1, bz], rx: bunR, rz: bunR, vCoord: 0.5, influences: headInf },
-            { center: [bx + s * bunR * 0.82, by + ry * 0.16, bz], rx: bunR * 0.35, rz: bunR * 0.35, vCoord: 1.0, influences: headInf },
+            { center: [bx + s * bunR * 0.25, by + (isCrownCovered ? -ry * 0.04 : ry * 0.1), bz], rx: bunR, rz: bunR, vCoord: 0.5, influences: headInf },
+            { center: [bx + s * bunR * 0.82, by + (isCrownCovered ? -ry * 0.06 : ry * 0.16), bz], rx: bunR * 0.35, rz: bunR * 0.35, vCoord: 1.0, influences: headInf },
           ],
           radialSegments: 8,
           uvRect: ATLAS_REGIONS.hair.uv,
@@ -662,6 +722,23 @@ export function buildHairGeometry(
     }
 
     case 'mohawk': {
+      if (isCrownCovered) {
+        // Keep only the low nape ridge beneath the hat brim
+        const napeRings: LoftRing[] = [
+          { center: [cx, rimY - ry * 0.14, cz - rz * 0.94], rx: rx * 0.14 * vScale, rz: ry * 0.16, exponent: 0.72, vCoord: 0.0, influences: headInf },
+          { center: [cx, cy - ry * 0.22, cz - rz * 1.04], rx: rx * 0.12 * vScale, rz: ry * 0.15, exponent: 0.8, vCoord: 1.0, influences: headInf },
+        ];
+        builder.addLoft({
+          rings: napeRings,
+          radialSegments: 6,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBoneIndex,
+        });
+        break;
+      }
       const crestH = ry * (0.58 * len * vScale);
       const crestRings: LoftRing[] = [
         { center: [cx, cy + ry * 0.56, cz + rz * 0.62], rx: rx * 0.16 * vScale, rz: ry * 0.2, exponent: 0.72, vCoord: 0.0, influences: headInf },
@@ -682,8 +759,8 @@ export function buildHairGeometry(
     }
 
     case 'afro_puff': {
-      const aScale = 1.38 * vScale;
-      const afroRings: LoftRing[] = [
+      const aScale = (isCrownCovered ? 1.12 : 1.38) * vScale;
+      const rawAfro: LoftRing[] = [
         {
           center: [cx, cy - ry * 0.18, cz - rz * 0.14],
           rx: rx * aScale * 0.92,
@@ -695,29 +772,32 @@ export function buildHairGeometry(
           influences: headInf,
         },
         {
-          center: [cx, cy + ry * 0.42, cz - rz * 0.08],
-          rx: rx * aScale * 1.12,
-          rz: rz * aScale * 1.08,
+          center: [cx, isCrownCovered ? Math.min(cy + ry * 0.42, rimY - ry * 0.04) : cy + ry * 0.42, cz - rz * 0.08],
+          rx: isCrownCovered ? rx * 0.95 : rx * aScale * 1.12,
+          rz: isCrownCovered ? rz * 0.95 : rz * aScale * 1.08,
           exponent: 0.94,
           twist: Math.PI,
           vCoord: 0.36,
-          profileMod: (th) => 1 - Math.max(0, Math.cos(th)) * 0.16 + Math.cos(th * 8) * 0.06,
+          profileMod: (th) =>
+            isCrownCovered
+              ? 1 - Math.max(0, Math.cos(th)) * 0.22
+              : 1 - Math.max(0, Math.cos(th)) * 0.16 + Math.cos(th * 8) * 0.06,
           influences: headInf,
         },
         {
-          center: [cx, cy + ry * 0.98, cz - rz * 0.06],
-          rx: rx * aScale * 1.06,
-          rz: rz * aScale * 1.04,
+          center: [cx, isCrownCovered ? cy + ry * 0.78 : cy + ry * 0.98, cz - rz * 0.06],
+          rx: isCrownCovered ? rx * 0.9 : rx * aScale * 1.06,
+          rz: isCrownCovered ? rz * 0.9 : rz * aScale * 1.04,
           exponent: 0.94,
           twist: Math.PI,
           vCoord: 0.72,
-          profileMod: (th) => 1 + Math.sin(th * 8) * 0.06,
+          profileMod: isCrownCovered ? undefined : (th) => 1 + Math.sin(th * 8) * 0.06,
           influences: headInf,
         },
         {
-          center: [cx, cy + ry * (1.36 + 0.15 * vScale), cz - rz * 0.08],
-          rx: rx * aScale * 0.45,
-          rz: rz * aScale * 0.45,
+          center: [cx, isCrownCovered ? cy + ry * 0.94 : cy + ry * (1.36 + 0.15 * vScale), cz - rz * 0.08],
+          rx: isCrownCovered ? rx * 0.34 : rx * aScale * 0.45,
+          rz: isCrownCovered ? rz * 0.34 : rz * aScale * 0.45,
           exponent: 0.95,
           twist: Math.PI,
           vCoord: 1.0,
@@ -725,7 +805,7 @@ export function buildHairGeometry(
         },
       ];
       builder.addLoft({
-        rings: afroRings,
+        rings: rawAfro,
         radialSegments: seg,
         uvRect: ATLAS_REGIONS.hair.uv,
         capStart: false,
@@ -757,12 +837,18 @@ export function buildHairGeometry(
     }
 
     case 'long_mane': {
-      const maneRings: LoftRing[] = [
-        { center: [cx, cy + ry * 0.56, cz + rz * 0.52], rx: rx * 0.42 * vScale, rz: ry * 0.28, exponent: 0.78, vCoord: 0.0, influences: headInf },
-        { center: [cx, cy + ry * 1.18, cz + rz * 0.04], rx: rx * 0.64 * vScale, rz: ry * 0.36, exponent: 0.78, vCoord: 0.34, influences: headInf },
-        { center: [cx, cy + ry * 0.52, cz - rz * 0.98], rx: rx * 0.88 * vScale, rz: ry * 0.42, exponent: 0.82, vCoord: 0.68, influences: headInf },
-        { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.78 * vScale, rz: ry * 0.28, exponent: 0.85, vCoord: 1.0, influences: headInf },
-      ];
+      const maneRings: LoftRing[] = isCrownCovered
+        ? [
+            { center: [cx, rimY - ry * 0.08, cz - rz * 0.88], rx: rx * 0.78 * vScale, rz: ry * 0.3, exponent: 0.82, vCoord: 0.0, influences: headInf },
+            { center: [cx, cy - ry * (0.45 * len), cz - rz * 1.08], rx: rx * 0.84 * vScale, rz: ry * 0.34, exponent: 0.82, vCoord: 0.5, influences: headInf },
+            { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.74 * vScale, rz: ry * 0.26, exponent: 0.85, vCoord: 1.0, influences: headInf },
+          ]
+        : [
+            { center: [cx, cy + ry * 0.56, cz + rz * 0.52], rx: rx * 0.42 * vScale, rz: ry * 0.28, exponent: 0.78, vCoord: 0.0, influences: headInf },
+            { center: [cx, cy + ry * 1.18, cz + rz * 0.04], rx: rx * 0.64 * vScale, rz: ry * 0.36, exponent: 0.78, vCoord: 0.34, influences: headInf },
+            { center: [cx, cy + ry * 0.52, cz - rz * 0.98], rx: rx * 0.88 * vScale, rz: ry * 0.42, exponent: 0.82, vCoord: 0.68, influences: headInf },
+            { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.78 * vScale, rz: ry * 0.28, exponent: 0.85, vCoord: 1.0, influences: headInf },
+          ];
       builder.addLoft({
         rings: maneRings,
         radialSegments: 8,

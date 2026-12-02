@@ -6,6 +6,7 @@ import { fnv1a32 } from '../../domain/prng';
 import type {
   AnimationClipId,
   BuiltCharacterAsset,
+  LightingPresetId,
   RetroShaderSettings,
 } from '../../domain/types';
 import {
@@ -25,12 +26,79 @@ export interface ViewportOptions {
   clipId: AnimationClipId;
   isPlaying: boolean;
   playbackFps: 12 | 15 | 30 | 60;
+  lightingPreset?: LightingPresetId;
+  transparentBg?: boolean;
 }
 
 const THEME_BG = {
-  light: '#e8edf2',
-  dark: '#11161f',
+  light: '#eef2f6',
+  dark: '#0f141c',
 } as const;
+
+const LIGHTING_PRESETS: Record<
+  LightingPresetId,
+  {
+    keyColor: number;
+    keyInt: number;
+    keyPos: [number, number, number];
+    rimColor: number;
+    rimInt: number;
+    hemiSky: number;
+    hemiGround: number;
+    hemiInt: number;
+  }
+> = {
+  studio: {
+    keyColor: 0xfff6ea,
+    keyInt: 1.38,
+    keyPos: [2.8, 4.2, 3.2],
+    rimColor: 0xcde2f7,
+    rimInt: 0.65,
+    hemiSky: 0xf6f9fc,
+    hemiGround: 0x7b8899,
+    hemiInt: 0.86,
+  },
+  warm: {
+    keyColor: 0xffd7a8,
+    keyInt: 1.56,
+    keyPos: [3.2, 3.6, 2.8],
+    rimColor: 0xffb380,
+    rimInt: 0.72,
+    hemiSky: 0xfff0db,
+    hemiGround: 0x6b5647,
+    hemiInt: 0.78,
+  },
+  cool: {
+    keyColor: 0xd9ecff,
+    keyInt: 1.35,
+    keyPos: [2.4, 4.4, 3.0],
+    rimColor: 0x8cc8ff,
+    rimInt: 0.85,
+    hemiSky: 0xdbeeff,
+    hemiGround: 0x526278,
+    hemiInt: 0.88,
+  },
+  dramatic: {
+    keyColor: 0xfff2de,
+    keyInt: 1.85,
+    keyPos: [3.8, 3.2, 1.8],
+    rimColor: 0x7cc4ff,
+    rimInt: 1.05,
+    hemiSky: 0x9fb0c7,
+    hemiGround: 0x262e3a,
+    hemiInt: 0.42,
+  },
+  neutral: {
+    keyColor: 0xffffff,
+    keyInt: 1.22,
+    keyPos: [2.2, 4.0, 3.6],
+    rimColor: 0xffffff,
+    rimInt: 0.48,
+    hemiSky: 0xffffff,
+    hemiGround: 0x88909c,
+    hemiInt: 0.96,
+  },
+};
 
 /**
  * WebGL2 Studio Viewport following threejs skill guidelines:
@@ -92,10 +160,11 @@ export class StudioViewport {
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
-      alpha: false,
+      alpha: true,
       preserveDrawingBuffer: true,
       powerPreference: 'high-performance',
     });
+    this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -295,10 +364,18 @@ export class StudioViewport {
   public updateOptions(patch: Partial<ViewportOptions>): void {
     const prevTheme = this.options.theme;
     const prevClip = this.options.clipId;
+    const prevLighting = this.options.lightingPreset ?? 'studio';
+    const prevAlpha = Boolean(this.options.transparentBg);
     this.options = { ...this.options, ...patch };
 
     if (patch.theme && patch.theme !== prevTheme) {
       this.applyTheme(patch.theme);
+    }
+    if (patch.lightingPreset && patch.lightingPreset !== prevLighting) {
+      this.applyLighting(patch.lightingPreset);
+    }
+    if (patch.transparentBg !== undefined && Boolean(patch.transparentBg) !== prevAlpha) {
+      this.applyBackground();
     }
     if (patch.showGrid !== undefined) {
       this.gridHelper.visible = patch.showGrid;
@@ -339,11 +416,36 @@ export class StudioViewport {
     this.requestRender();
   }
 
+  private applyBackground(): void {
+    if (this.options.transparentBg) {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+    } else {
+      const bgHex = THEME_BG[this.options.theme];
+      this.scene.background = new THREE.Color(bgHex);
+      this.renderer.setClearColor(new THREE.Color(bgHex), 1);
+    }
+    this.requestRender();
+  }
+
+  private applyLighting(presetId: LightingPresetId): void {
+    const p = LIGHTING_PRESETS[presetId] ?? LIGHTING_PRESETS.studio;
+    const darkScale = this.options.theme === 'dark' ? 0.92 : 1.0;
+    this.keyLight.color.setHex(p.keyColor);
+    this.keyLight.intensity = p.keyInt * darkScale;
+    this.keyLight.position.set(p.keyPos[0], p.keyPos[1], p.keyPos[2]);
+    this.rimLight.color.setHex(p.rimColor);
+    this.rimLight.intensity = p.rimInt;
+    this.hemiLight.color.setHex(p.hemiSky);
+    this.hemiLight.groundColor.setHex(p.hemiGround);
+    this.hemiLight.intensity = p.hemiInt * darkScale;
+    this.requestRender();
+  }
+
   private applyTheme(theme: 'light' | 'dark'): void {
     const bgHex = THEME_BG[theme];
-    this.scene.background = new THREE.Color(bgHex);
-    this.hemiLight.intensity = theme === 'light' ? 0.86 : 0.72;
-    this.keyLight.intensity = theme === 'light' ? 1.38 : 1.28;
+    this.applyBackground();
+    this.applyLighting(this.options.lightingPreset ?? 'studio');
 
     const wasVisible = this.gridHelper.visible;
     this.scene.remove(this.gridHelper);

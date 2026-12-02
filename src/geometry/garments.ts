@@ -1,3 +1,4 @@
+import { estimateHairBrowScale, isFullHeadCovering } from '../domain/headgearRules';
 import type {
   CharacterDefinition,
   CompiledSkeleton,
@@ -23,15 +24,19 @@ function resolveEffectiveSleeve(top: TopGarment, style: SleeveStyle): Exclude<Sl
     case 'vest':
     case 'armor_cuirass':
     case 'crop_top':
+    case 'tank_top':
       return 'sleeveless';
     case 'tshirt':
     case 'tunic':
     case 'chainmail':
+    case 'dress_casual':
       return 'short';
     case 'shirt_collar':
+    case 'sweater':
     case 'jacket':
     case 'hoodie':
     case 'trench_coat':
+    case 'dress_long':
       return 'long';
     case 'robe':
       return 'flared';
@@ -40,10 +45,9 @@ function resolveEffectiveSleeve(top: TopGarment, style: SleeveStyle): Exclude<Sl
 
 /**
  * Generates high-craft procedural garments & accessories (ADR-05 & docs/06-clothing.md):
- * - Zero-gap top garments with anatomical pectoral/bust shaping, collars/lapels, and shoulder-yoke sleeve transitions for ALL arm chains (2, 4, or N arms).
- * - Continuous pelvis-bridge bottom garments so pants/shorts/greaves never leave waist/hip gaps.
- * - Full footwear (boots, tall boots, sneakers, shoes, sandals, armored greaves), gloves/bracers/gauntlets,
- *   belts/sashes/tassets, neckwear, capes, 10 headwear styles, 7 eyewear styles, 5 pauldron styles, and 7 back gear/wings styles.
+ * - Dedicated per-slot UV regions so inline color/pattern edits update each item independently.
+ * - Zero-gap top garments, dresses, skirts, pants, footwear, gloves, belts, neckwear, capes,
+ *   pauldrons, headgear (hair-cleared), eyewear (including sci-fi visor), face masks, earrings, and back gear.
  */
 export function buildGarmentsAndAccessories(
   builder: ProceduralMeshBuilder,
@@ -131,21 +135,34 @@ export function buildGarmentsAndAccessories(
   const isTunicTop = s.top === 'tunic';
   const isJacketTop = s.top === 'jacket';
   const isHoodieTop = s.top === 'hoodie';
+  const isSweaterTop = s.top === 'sweater';
+  const isTankTop = s.top === 'tank_top';
   const isVestTop = s.top === 'vest';
   const isCropTop = s.top === 'crop_top';
+  const isDressCasual = s.top === 'dress_casual';
+  const isDressLong = s.top === 'dress_long';
+  const isDressTop = isDressCasual || isDressLong;
   const isCollarShirtTop = s.top === 'shirt_collar';
   const hasSkirtBottom =
     s.bottom === 'skirt_short' || s.bottom === 'skirt_long' || s.bottom === 'kilt';
   const hasBelt = s.belt !== 'none';
+  const isTuckedTop =
+    Boolean(s.topTucked) &&
+    !isRobeTop &&
+    !isCoatTop &&
+    !isDressTop &&
+    !isCropTop &&
+    !isArmorTop &&
+    s.bottom !== 'none';
 
   const topEase =
     s.top === 'none'
       ? 0
       : isArmorTop
         ? 0.026 * scaleH
-        : isCoatTop || isJacketTop || isHoodieTop
-          ? 0.023 * scaleH
-          : isRobeTop || isTunicTop
+        : isCoatTop || isJacketTop || isHoodieTop || isSweaterTop
+          ? 0.022 * scaleH
+          : isRobeTop || isTunicTop || isDressTop
             ? 0.019 * scaleH
             : 0.015 * scaleH;
   const topExp =
@@ -165,17 +182,17 @@ export function buildGarmentsAndAccessories(
     const b = bodyTorsoRadiusAt(yFrac);
     const cinchFactor =
       hasBelt && !isArmorTop ? (1.0 - 0.045 * Math.exp(-Math.pow((yFrac - beltFrac) / 0.075, 2))) : 1.0;
-    const baseMultX = isArmorTop ? 1.1 : isHoodieTop ? 1.12 : 1.07;
-    const baseMultZ = isArmorTop ? 1.12 : isHoodieTop ? 1.14 : 1.09;
+    const baseMultX = isArmorTop ? 1.1 : isHoodieTop || isSweaterTop ? 1.12 : 1.07;
+    const baseMultZ = isArmorTop ? 1.12 : isHoodieTop || isSweaterTop ? 1.14 : 1.09;
     const easeScale = hasBelt && !isArmorTop ? 0.82 : 1.0;
     // Guarantee top always stays outside bottom waistband at the belt line
     const minOverBottomX =
       s.bottom !== 'none'
-        ? b.rx * (hasSkirtBottom ? 1.04 : 1.03) + bottomEase * 0.85 + 0.004 * scaleH
+        ? b.rx * (hasSkirtBottom ? 1.05 : 1.03) + bottomEase * 0.85 + 0.004 * scaleH
         : b.rx + 0.006 * scaleH;
     const minOverBottomZ =
       s.bottom !== 'none'
-        ? b.rz * (hasSkirtBottom ? 1.05 : 1.04) + bottomEase * 0.85 + 0.004 * scaleH
+        ? b.rz * (hasSkirtBottom ? 1.06 : 1.04) + bottomEase * 0.85 + 0.004 * scaleH
         : b.rz + 0.006 * scaleH;
     return {
       rx: Math.max(minOverBottomX, b.rx * baseMultX * cinchFactor + topEase * easeScale),
@@ -193,7 +210,7 @@ export function buildGarmentsAndAccessories(
   };
 
   // =========================================================================
-  // 1. TOP GARMENT (12 styles + 6 sleeve styles + fitted necklines & collars)
+  // 1. TOP GARMENT (15 styles + 6 sleeve styles + fitted necklines & collars)
   // =========================================================================
   if (s.top !== 'none') {
     const isArmor = isArmorTop;
@@ -203,42 +220,50 @@ export function buildGarmentsAndAccessories(
     const isTunic = isTunicTop;
     const isJacket = isJacketTop;
     const isHoodie = isHoodieTop;
+    const isSweater = isSweaterTop;
+    const isTank = isTankTop;
     const isVest = isVestTop;
     const isCrop = isCropTop;
+    const isDress = isDressTop;
     const isCollarShirt = isCollarShirtTop;
 
-    const uvRect: UvRect = isArmor
-      ? ATLAS_REGIONS.metal.uv
-      : isChain
-        ? ATLAS_REGIONS.metal.uv
-        : ATLAS_REGIONS.primaryCloth.uv;
+    // Dedicated per-slot top UV tile so inline top color & pattern always update the top
+    const uvRect: UvRect = ATLAS_REGIONS.primaryCloth.uv;
 
     const ease = topEase;
     const exp = topExp;
 
-    const hemY = isRobe
-      ? pelvisY - morph.capabilities.legLength * 0.62
-      : isCoat
-        ? pelvisY - morph.capabilities.legLength * 0.48
-        : (isTunic || isChain) && !hasSkirtBottom
-          ? pelvisY - torsoH * 0.15
-          : isCrop
-            ? pelvisY + torsoH * 0.36
-            : isJacket || isHoodie
-              ? pelvisY - torsoH * 0.04
-              : hasSkirtBottom
-                ? pelvisY + torsoH * beltBotFrac
-                : pelvisY + torsoH * 0.08;
+    const hemY = isDressLong
+      ? pelvisY - morph.capabilities.legLength * 0.78
+      : isDressCasual
+        ? pelvisY - morph.capabilities.legLength * 0.42
+        : isRobe
+          ? pelvisY - morph.capabilities.legLength * 0.62
+          : isCoat
+            ? pelvisY - morph.capabilities.legLength * 0.48
+            : (isTunic || isChain) && !hasSkirtBottom && !isTuckedTop
+              ? pelvisY - torsoH * 0.15
+              : isCrop
+                ? pelvisY + torsoH * 0.36
+                : isTuckedTop || hasSkirtBottom
+                  ? pelvisY + torsoH * beltBotFrac
+                  : isJacket || isHoodie || isSweater
+                    ? pelvisY - torsoH * 0.04
+                    : pelvisY + torsoH * 0.08;
 
-    const hemFlare = isRobe
-      ? 1.58
-      : isCoat
-        ? 1.46
-        : (isTunic || isChain) && !hasSkirtBottom
-          ? 1.36
-          : isJacket
-            ? 1.14
-            : 1.04;
+    const hemFlare = isDressLong
+      ? 1.66
+      : isDressCasual
+        ? 1.54
+        : isRobe
+          ? 1.58
+          : isCoat
+            ? 1.46
+            : (isTunic || isChain) && !hasSkirtBottom && !isTuckedTop
+              ? 1.36
+              : isJacket
+                ? 1.14
+                : 1.04;
     const isOpenFront = isJacket || isCoat || isVest;
 
     // Measure outer upper-thigh trouser envelope so tunic/coat/jacket lower hems never clip thighs
@@ -268,7 +293,7 @@ export function buildGarmentsAndAccessories(
     // Sculpted torso garment loft with aligned belt-cinch rings and anatomical trapezius/neck slope
     const topRings: LoftRing[] = [];
     if (!isCrop) {
-      if (!hasSkirtBottom || isRobe || isCoat) {
+      if ((!hasSkirtBottom && !isTuckedTop) || isRobe || isCoat || isDress) {
         const hemRx =
           s.bottom !== 'none'
             ? Math.max(hipW * hemFlare + ease, legHipOuterX + 0.018 * scaleH)
@@ -293,14 +318,16 @@ export function buildGarmentsAndAccessories(
                 const frontSplit = Math.pow(Math.max(0, Math.cos(theta)), 6);
                 return 1 - frontSplit * 0.06;
               }
-            : undefined,
+            : isDress
+              ? (theta) => 1 + 0.03 * Math.cos(theta * 8)
+              : undefined,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         });
-        if (isRobe || isCoat) {
+        if (isRobe || isCoat || isDress) {
           topRings.push({
             center: [0, lerp(hemY, pelvisY + torsoH * 0.04, 0.5), 0.002 * scaleH],
-            rx: Math.max(hipW * lerp(hemFlare, 1.16, 0.52) + ease, legHipOuterX + 0.014 * scaleH),
-            rz: Math.max(hipD * lerp(hemFlare, 1.18, 0.52) + ease, legHipOuterZ + 0.018 * scaleH),
+            rx: Math.max(hipW * lerp(hemFlare, 1.18, 0.52) + ease, legHipOuterX + 0.014 * scaleH),
+            rz: Math.max(hipD * lerp(hemFlare, 1.2, 0.52) + ease, legHipOuterZ + 0.018 * scaleH),
             exponent: exp,
             twist: Math.PI,
             vCoord: 0.14,
@@ -412,15 +439,15 @@ export function buildGarmentsAndAccessories(
         profileMod: chestMod,
         influences: torsoSkinAt(0.82),
       },
-      // Clavicle & shoulder girdle
+      // Clavicle & shoulder girdle (tapered inward on crop_top & tank_top so sleeveless edges hug shoulders cleanly)
       {
         center: [0, pelvisY + torsoH * 0.9, leanZ * 0.9 + 0.004 * scaleH],
-        rx: chestW * (1.0 + p.musculature * 0.05) + ease * 0.62,
-        rz: chestD * 0.85 + ease * 0.62,
+        rx: chestW * ((isCrop || isTank ? 0.9 : 1.0) + p.musculature * 0.05) + ease * 0.58,
+        rz: chestD * 0.85 + ease * 0.58,
         exponent: 0.88,
         twist: Math.PI,
         vCoord: 0.86,
-        tiltZ: 0.14,
+        tiltZ: isCrop || isTank ? 0.06 : 0.14,
         skipConform: true,
         influences: [
           { boneIndex: chestBone, weight: 0.92 },
@@ -601,28 +628,47 @@ export function buildGarmentsAndAccessories(
       }
     }
 
-    // Fitted double-walled Collars / Hoodie Cowl / Armor Gorget / Ribbed Neckline Trim
-    // (No flat horizontal capEnd; every collar wraps anatomically with higher nape & dipped front throat)
-    const hasRaisedCollar = isCollarShirt || isJacket || isCoat || isArmor || isHoodie;
-    const hasRibbedTrim = s.top === 'tshirt' || isTunic || isRobe || isChain;
+    // Optional chest pocket (CharsCraft-style per-item detail toggle)
+    if (s.topPocket && !isArmor && !isChain && !isCrop && !isTank) {
+      const pZ = leanZ * 0.72 + 0.008 * scaleH + (lerp(waistD, chestD, 0.72) * 1.12 + ease) * (1 + 0.04 + bustLift * 0.52);
+      const pInf = torsoSkinAt(0.72);
+      builder.addLoft({
+        rings: [
+          { center: [chestW * 0.34, pelvisY + torsoH * 0.66, pZ], rx: 0.028 * scaleH, rz: 0.008 * scaleH, exponent: 0.65, vCoord: 0, influences: pInf },
+          { center: [chestW * 0.34, pelvisY + torsoH * 0.77, pZ], rx: 0.028 * scaleH, rz: 0.008 * scaleH, exponent: 0.65, vCoord: 1, influences: pInf },
+        ],
+        radialSegments: 6,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: chestBone,
+      });
+    }
+
+    // Fitted double-walled Collars / Hoodie Cowl / Sweater Rib / Armor Gorget / Ribbed Neckline Trim
+    const hasRaisedCollar = isCollarShirt || isJacket || isCoat || isArmor || isHoodie || isSweater;
+    const hasRibbedTrim = s.top === 'tshirt' || isTunic || isRobe || isChain || isDress;
     if (hasRaisedCollar || hasRibbedTrim) {
       const collarH = isCoat
         ? 0.046 * scaleH
         : isHoodie
           ? 0.042 * scaleH
-          : isJacket
-            ? 0.032 * scaleH
-            : isCollarShirt
-              ? 0.028 * scaleH
-              : isArmor
-                ? 0.026 * scaleH
-                : 0.014 * scaleH;
+          : isSweater
+            ? 0.036 * scaleH
+            : isJacket
+              ? 0.032 * scaleH
+              : isCollarShirt
+                ? 0.028 * scaleH
+                : isArmor
+                  ? 0.026 * scaleH
+                  : 0.014 * scaleH;
       const collarTiltZ = isCoat
         ? -0.32
         : isCollarShirt
           ? -0.28
-          : isJacket || isHoodie
-            ? -0.24
+          : isJacket || isHoodie || isSweater
+            ? -0.22
             : isArmor
               ? -0.14
               : -0.17;
@@ -654,7 +700,6 @@ export function buildGarmentsAndAccessories(
 
       const collarBaseY = neckRimY - 0.007 * scaleH;
       const collarRings: LoftRing[] = [
-        // Base seated snugly onto upper trapezius/neckline slope
         {
           center: [0, collarBaseY, leanZ + 0.002 * scaleH],
           rx: neckRimRx + 0.006 * scaleH,
@@ -668,7 +713,6 @@ export function buildGarmentsAndAccessories(
             { boneIndex: neckBone, weight: 0.28 },
           ],
         },
-        // Outer sculpted collar wall hugging the neck contour
         {
           center: [0, neckRimY + collarH, leanZ - (isHoodie ? 0.012 * scaleH : 0.001 * scaleH)],
           rx: collarTopRx,
@@ -682,7 +726,6 @@ export function buildGarmentsAndAccessories(
         },
       ];
       if (hasRaisedCollar || def.visual.topologyDetail !== 'low') {
-        // Rolled top crest lip (gives real thickness instead of a razor-thin or flat-capped cylinder)
         collarRings.push({
           center: [0, neckRimY + collarH + 0.001 * scaleH, leanZ - (isHoodie ? 0.008 * scaleH : 0.0)],
           rx: Math.max(neckR * 1.01, collarTopRx - 0.007 * scaleH),
@@ -695,7 +738,6 @@ export function buildGarmentsAndAccessories(
           influences: collarUpperInf,
         });
       }
-      // Inner return tucked flush against the neck column
       collarRings.push({
         center: [0, collarBaseY + 0.002 * scaleH, leanZ + 0.001 * scaleH],
         rx: neckR * 0.9,
@@ -709,13 +751,7 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: collarRings,
         radialSegments: def.visual.topologyDetail === 'low' ? seg.limbRadial : Math.max(8, seg.limbRadial),
-        uvRect: isArmor
-          ? ATLAS_REGIONS.metal.uv
-          : isCollarShirt || s.top === 'tshirt' || isTunic || isRobe
-            ? ATLAS_REGIONS.secondaryCloth.uv
-            : isChain
-              ? ATLAS_REGIONS.accent.uv
-              : uvRect,
+        uvRect: isChain ? ATLAS_REGIONS.accent.uv : uvRect,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 0, 1],
@@ -854,7 +890,8 @@ export function buildGarmentsAndAccessories(
   if (s.bottom !== 'none') {
     builder.beginPart(`garment_bottom_${s.bottom}`, 'Vestimenta Inferior', 'torso_main', 'garment');
     const isGreaves = s.bottom === 'armor_greaves';
-    const uvBottom = isGreaves ? ATLAS_REGIONS.metal.uv : ATLAS_REGIONS.secondaryCloth.uv;
+    // Dedicated per-slot bottom UV tile so inline bottom color & pattern update all bottoms
+    const uvBottom = ATLAS_REGIONS.secondaryCloth.uv;
     const ease = bottomEase;
 
     const isLegged =
@@ -876,7 +913,7 @@ export function buildGarmentsAndAccessories(
           rz: hipD * 0.96 + ease,
           exponent: 0.9,
           twist: Math.PI,
-          vCoord: 0.0,
+          vCoord: 0.18,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
         {
@@ -885,7 +922,7 @@ export function buildGarmentsAndAccessories(
           rz: hipD * 1.1 + ease,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.14,
+          vCoord: 0.24,
           influences: torsoSkinAt(0.04),
         },
         {
@@ -894,7 +931,7 @@ export function buildGarmentsAndAccessories(
           rz: bBeltBot.rz * 1.04 + ease * 0.85,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.22,
+          vCoord: 0.3,
           influences: torsoSkinAt(beltBotFrac),
         },
         {
@@ -903,7 +940,7 @@ export function buildGarmentsAndAccessories(
           rz: bBeltMid.rz * 1.04 + ease * 0.85,
           exponent: 0.88,
           twist: Math.PI,
-          vCoord: 0.28,
+          vCoord: 0.36,
           influences: torsoSkinAt(beltFrac),
         },
       ];
@@ -1100,42 +1137,45 @@ export function buildGarmentsAndAccessories(
           ? (theta: number) => 0.42 + 0.66 * Math.abs(Math.cos(theta))
           : (theta: number) => 1 + 0.03 * Math.cos(theta * 8);
 
-      const skirtEase = ease + 0.01 * scaleH;
+      const skirtEase = ease + 0.014 * scaleH;
       const bBeltMid = bodyTorsoRadiusAt(beltFrac);
       const bBeltBot = bodyTorsoRadiusAt(beltBotFrac);
+      // Generous hip envelope so high-hip proportions NEVER poke skin through the upper skirt!
+      const hipRingRx = Math.max(hipW * 1.16 + skirtEase, bBeltBot.rx * 1.12 + skirtEase);
+      const hipRingRz = Math.max(hipD * 1.18 + skirtEase, bBeltBot.rz * 1.12 + skirtEase);
       const skirtRings: LoftRing[] = [
         {
           center: [0, beltY, bodyCenterZAt(beltFrac)],
-          rx: bBeltMid.rx * 1.04 + ease * 0.85,
-          rz: bBeltMid.rz * 1.05 + ease * 0.85,
-          exponent: 0.9,
+          rx: Math.max(bBeltMid.rx * 1.07 + ease * 0.9, hipW * 1.04 + ease * 0.8),
+          rz: Math.max(bBeltMid.rz * 1.08 + ease * 0.9, hipD * 1.06 + ease * 0.8),
+          exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.0,
           influences: torsoSkinAt(beltFrac),
         },
         {
           center: [0, pelvisY + torsoH * beltBotFrac, bodyCenterZAt(beltBotFrac)],
-          rx: bBeltBot.rx * 1.05 + ease * 0.95,
-          rz: bBeltBot.rz * 1.06 + ease * 0.95,
-          exponent: 0.9,
+          rx: Math.max(bBeltBot.rx * 1.1 + skirtEase * 0.75, hipW * 1.1 + ease),
+          rz: Math.max(bBeltBot.rz * 1.11 + skirtEase * 0.75, hipD * 1.12 + ease),
+          exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.1,
           influences: torsoSkinAt(beltBotFrac),
         },
         {
           center: [0, pelvisY + torsoH * 0.03, bodyCenterZAt(0.03)],
-          rx: hipW * 1.1 + skirtEase,
-          rz: hipD * 1.12 + skirtEase,
-          exponent: 0.88,
+          rx: hipRingRx,
+          rz: hipRingRz,
+          exponent: 0.86,
           twist: Math.PI,
           vCoord: 0.22,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
         {
           center: [0, pelvisY - drop * 0.34, 0],
-          rx: hipW * lerp(1.1, flare, 0.45) + ease,
-          rz: hipD * lerp(1.12, flare, 0.45) + ease,
-          exponent: 0.88,
+          rx: Math.max(hipRingRx, hipW * lerp(1.16, flare, 0.45) + skirtEase),
+          rz: Math.max(hipRingRz, hipD * lerp(1.18, flare, 0.45) + skirtEase),
+          exponent: 0.86,
           twist: Math.PI,
           vCoord: 0.48,
           profileMod: pleatFn,
@@ -1143,8 +1183,8 @@ export function buildGarmentsAndAccessories(
         },
         {
           center: [0, pelvisY - drop * 0.72, 0],
-          rx: hipW * lerp(1.1, flare, 0.8) + ease,
-          rz: hipD * lerp(1.12, flare, 0.8) + ease,
+          rx: hipW * lerp(1.16, flare, 0.8) + skirtEase,
+          rz: hipD * lerp(1.18, flare, 0.8) + skirtEase,
           exponent: 0.86,
           twist: Math.PI,
           vCoord: 0.78,
@@ -1153,8 +1193,8 @@ export function buildGarmentsAndAccessories(
         },
         {
           center: [0, pelvisY - drop, 0],
-          rx: hipW * flare + ease,
-          rz: hipD * flare + ease,
+          rx: hipW * flare + skirtEase,
+          rz: hipD * flare + skirtEase,
           exponent: 0.86,
           twist: Math.PI,
           vCoord: 1.0,
@@ -1185,11 +1225,7 @@ export function buildGarmentsAndAccessories(
     const isSneaker = s.footwear === 'sneakers';
     const isBoot = s.footwear === 'boots' || isTall;
     const isSandal = s.footwear === 'sandals';
-    const uvFoot = isArmored
-      ? ATLAS_REGIONS.metal.uv
-      : isSneaker
-        ? ATLAS_REGIONS.primaryCloth.uv
-        : ATLAS_REGIONS.accent.uv;
+    const uvFoot = ATLAS_REGIONS.footwear.uv;
 
     for (const legNode of legNodes) {
       const shinBone = skel.bones[boneIdx(skel, `${legNode.id}/shin`)];
@@ -1320,7 +1356,7 @@ export function buildGarmentsAndAccessories(
           builder.addLoft({
             rings: strapRings,
             radialSegments: seg.limbRadial,
-            uvRect: ATLAS_REGIONS.accent.uv,
+            uvRect: uvFoot,
             capStart: false,
             capEnd: false,
             hintNormal: [0, 0, 1],
@@ -1340,7 +1376,7 @@ export function buildGarmentsAndAccessories(
     const isGauntlet = s.gloves === 'gauntlets';
     const isBracer = s.gloves === 'bracers';
     const isFingerless = s.gloves === 'fingerless';
-    const uvGlove = isGauntlet ? ATLAS_REGIONS.metal.uv : ATLAS_REGIONS.accent.uv;
+    const uvGlove = ATLAS_REGIONS.gloves.uv;
 
     for (const armNode of armNodes) {
       const foreBone = skel.bones[boneIdx(skel, `${armNode.id}/forearm`)];
@@ -1405,7 +1441,7 @@ export function buildGarmentsAndAccessories(
     const isSash = s.belt === 'sash';
     const isTassets = s.belt === 'armor_tassets';
     const isUtility = s.belt === 'utility_belt';
-    const uvBelt = isTassets ? ATLAS_REGIONS.metal.uv : isSash ? ATLAS_REGIONS.secondaryCloth.uv : ATLAS_REGIONS.accent.uv;
+    const uvBelt = ATLAS_REGIONS.belt.uv;
 
     // Exact outer garment envelope at any yFrac inside the belt band so the belt NEVER clips clothing
     const outerEnvelopeAt = (yFrac: number): { rx: number; rz: number; z: number } => {
@@ -1413,10 +1449,18 @@ export function buildGarmentsAndAccessories(
       let rx = b.rx + 0.005 * scaleH;
       let rz = b.rz + 0.005 * scaleH;
       if (s.bottom !== 'none') {
-        const botMultX = hasSkirtBottom ? 1.05 : 1.03;
-        const botMultZ = hasSkirtBottom ? 1.06 : 1.04;
-        rx = Math.max(rx, b.rx * botMultX + bottomEase * 0.95);
-        rz = Math.max(rz, b.rz * botMultZ + bottomEase * 0.95);
+        if (hasSkirtBottom || s.bottom === 'loincloth') {
+          const skEase = bottomEase + 0.014 * scaleH;
+          const skRx =
+            Math.max(b.rx * 1.1 + skEase * 0.82, hipW * 1.1 + bottomEase) + 0.005 * scaleH;
+          const skRz =
+            Math.max(b.rz * 1.11 + skEase * 0.82, hipD * 1.12 + bottomEase) + 0.005 * scaleH;
+          rx = Math.max(rx, skRx);
+          rz = Math.max(rz, skRz);
+        } else {
+          rx = Math.max(rx, b.rx * 1.03 + bottomEase * 0.95);
+          rz = Math.max(rz, b.rz * 1.04 + bottomEase * 0.95);
+        }
       }
       if (s.top !== 'none' && !isCropTop) {
         const tEnv = topWaistRadiusAt(yFrac);
@@ -1587,7 +1631,7 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: sashTail,
         radialSegments: 6,
-        uvRect: ATLAS_REGIONS.secondaryCloth.uv,
+        uvRect: uvBelt,
         capStart: true,
         capEnd: true,
         hintNormal: [0, 0, 1],
@@ -1621,7 +1665,7 @@ export function buildGarmentsAndAccessories(
         builder.addLoft({
           rings: pouchRings,
           radialSegments: 6,
-          uvRect: ATLAS_REGIONS.accent.uv,
+          uvRect: uvBelt,
           capStart: true,
           capEnd: true,
           hintNormal: [sign, 0, 0],
@@ -1665,7 +1709,7 @@ export function buildGarmentsAndAccessories(
         builder.addLoft({
           rings: tassetRings,
           radialSegments: 6,
-          uvRect: ATLAS_REGIONS.metal.uv,
+          uvRect: uvBelt,
           capStart: true,
           capEnd: true,
           hintNormal: [sign, 0, 0],
@@ -1737,7 +1781,7 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: scRings,
         radialSegments: 12,
-        uvRect: isFur ? ATLAS_REGIONS.hair.uv : ATLAS_REGIONS.accent.uv,
+        uvRect: ATLAS_REGIONS.neckwear.uv,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 0, 1],
@@ -1765,7 +1809,7 @@ export function buildGarmentsAndAccessories(
         builder.addLoft({
           rings: tailRings,
           radialSegments: 6,
-          uvRect: ATLAS_REGIONS.accent.uv,
+          uvRect: ATLAS_REGIONS.neckwear.uv,
           capStart: true,
           capEnd: true,
           hintNormal: [0, 0, 1],
@@ -1798,7 +1842,7 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: bandRings,
         radialSegments: 10,
-        uvRect: isChoker ? ATLAS_REGIONS.accent.uv : ATLAS_REGIONS.metal.uv,
+        uvRect: ATLAS_REGIONS.neckwear.uv,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 0, 1],
@@ -1912,7 +1956,7 @@ export function buildGarmentsAndAccessories(
     builder.addLoft({
       rings: yokeRings,
       radialSegments: def.visual.topologyDetail === 'low' ? seg.limbRadial : Math.max(8, seg.limbRadial),
-      uvRect: ATLAS_REGIONS.primaryCloth.uv,
+      uvRect: ATLAS_REGIONS.cape.uv,
       capStart: false,
       capEnd: false,
       hintNormal: [0, 0, 1],
@@ -2070,7 +2114,7 @@ export function buildGarmentsAndAccessories(
     builder.addLoft({
       rings: capeRings,
       radialSegments: def.visual.topologyDetail === 'low' ? seg.limbRadial : Math.max(8, seg.limbRadial),
-      uvRect: ATLAS_REGIONS.primaryCloth.uv,
+      uvRect: ATLAS_REGIONS.cape.uv,
       capStart: true,
       capEnd: true,
       hintNormal: [0, 0, -1],
@@ -2086,7 +2130,7 @@ export function buildGarmentsAndAccessories(
     const isPlate = s.pauldrons === 'plate' || s.pauldrons === 'spiked';
     const isSpiked = s.pauldrons === 'spiked';
     const isAsym = s.pauldrons === 'asymmetric';
-    const uv = isPlate || isAsym ? ATLAS_REGIONS.metal.uv : ATLAS_REGIONS.accent.uv;
+    const uv = ATLAS_REGIONS.pauldrons.uv;
     builder.beginPart(`accessory_pauldrons_${s.pauldrons}`, 'Ombreiras', 'torso_main', 'accessory');
 
     const sides: Array<'left' | 'right'> = isAsym ? ['left'] : ['left', 'right'];
@@ -2170,7 +2214,7 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 9. HEADGEAR / HELMETS (9 active styles)
+  // 9. HEADGEAR / HELMETS (12 styles — hair-cleared domes & dynamic hair-band fit)
   // =========================================================================
   const hY = morph.metrics.headCenterY;
   const hRx = morph.metrics.headRadiusX;
@@ -2180,9 +2224,12 @@ export function buildGarmentsAndAccessories(
   const hx = hBone ? hBone.head[0] : 0;
   const hz = hBone ? hBone.head[2] : 0;
   const hInf = [{ boneIndex: headBone, weight: 1 }];
+  const browHairScale = estimateHairBrowScale(def.facial.hairStyle, def.facial.hairVolume);
+  const fullHeadLocked = isFullHeadCovering(s.helmet);
 
   if (s.helmet !== 'none') {
     builder.beginPart(`accessory_helmet_${s.helmet}`, 'Chapéu / Elmo', 'head_primary', 'accessory');
+    const uvHelm = ATLAS_REGIONS.helmet.uv;
 
     if (s.helmet === 'knight_helm' || s.helmet === 'open_helm' || s.helmet === 'hood') {
       const isClosed = s.helmet === 'knight_helm';
@@ -2190,43 +2237,43 @@ export function buildGarmentsAndAccessories(
       const isHood = s.helmet === 'hood';
       const helmRings: LoftRing[] = [
         {
-          center: [hx, hY - hRy * (isClosed ? 0.54 : isHood ? 0.88 : 0.14), hz - hRz * 0.06],
-          rx: hRx * (isHood ? 1.28 : 1.18),
-          rz: hRz * (isHood ? 1.24 : 1.16),
+          center: [hx, hY - hRy * (isClosed ? 0.56 : isHood ? 0.88 : 0.14), hz - hRz * 0.06],
+          rx: hRx * (isHood ? 1.3 : 1.24),
+          rz: hRz * (isHood ? 1.26 : 1.22),
           exponent: isHood ? 0.88 : 0.74,
           twist: Math.PI,
           vCoord: 0.0,
           profileMod: isClosed
             ? undefined
-            : (theta) => 1 - Math.max(0, Math.cos(theta)) * (isOpen ? 0.24 : 0.18),
+            : (theta) => 1 - Math.max(0, Math.cos(theta)) * (isOpen ? 0.22 : 0.18),
           influences: hInf,
         },
         {
-          center: [hx, hY + hRy * 0.28, hz - hRz * 0.02],
-          rx: hRx * (isHood ? 1.3 : 1.22),
-          rz: hRz * (isHood ? 1.26 : 1.2),
-          exponent: isHood ? 0.88 : 0.74,
+          center: [hx, hY + hRy * 0.3, hz - hRz * 0.02],
+          rx: hRx * (isHood ? 1.32 : 1.26),
+          rz: hRz * (isHood ? 1.28 : 1.24),
+          exponent: isHood ? 0.88 : 0.76,
           twist: Math.PI,
           vCoord: 0.48,
           profileMod: isOpen
-            ? (theta) => 1 - Math.max(0, Math.cos(theta)) * 0.2
+            ? (theta) => 1 - Math.max(0, Math.cos(theta)) * 0.18
             : undefined,
           influences: hInf,
         },
         {
-          center: [hx, hY + hRy * 0.88, hz - hRz * 0.06],
-          rx: hRx * 1.06,
-          rz: hRz * 1.08,
-          exponent: isHood ? 0.9 : 0.78,
+          center: [hx, hY + hRy * 0.9, hz - hRz * 0.05],
+          rx: hRx * 1.14,
+          rz: hRz * 1.16,
+          exponent: isHood ? 0.9 : 0.8,
           twist: Math.PI,
           vCoord: 0.82,
           influences: hInf,
         },
         {
-          center: [hx, hY + hRy * 1.22, hz - hRz * (isHood ? 0.42 : 0.06)],
-          rx: hRx * (isHood ? 0.28 : 0.38),
-          rz: hRz * (isHood ? 0.34 : 0.42),
-          exponent: 0.84,
+          center: [hx, hY + hRy * 1.25, hz - hRz * (isHood ? 0.4 : 0.05)],
+          rx: hRx * (isHood ? 0.3 : 0.42),
+          rz: hRz * (isHood ? 0.36 : 0.44),
+          exponent: 0.86,
           twist: Math.PI,
           vCoord: 1.0,
           influences: hInf,
@@ -2235,7 +2282,7 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: helmRings,
         radialSegments: Math.max(10, seg.limbRadial),
-        uvRect: isHood ? ATLAS_REGIONS.primaryCloth.uv : ATLAS_REGIONS.metal.uv,
+        uvRect: uvHelm,
         capStart: false,
         capEnd: true,
         hintNormal: [0, 0, 1],
@@ -2243,11 +2290,11 @@ export function buildGarmentsAndAccessories(
       });
 
       if (isClosed) {
-        // Sculpted metallic visor slit bar + top plume crest
+        // Sculpted metallic visor slit bar
         builder.addLoft({
           rings: [
-            { center: [hx, hY + hRy * 0.02, hz + hRz * 1.14], rx: hRx * 0.84, rz: hRz * 0.14, exponent: 0.65, vCoord: 0.0, influences: hInf },
-            { center: [hx, hY + hRy * 0.24, hz + hRz * 1.18], rx: hRx * 0.86, rz: hRz * 0.14, exponent: 0.65, vCoord: 1.0, influences: hInf },
+            { center: [hx, hY + hRy * 0.02, hz + hRz * 1.18], rx: hRx * 0.86, rz: hRz * 0.14, exponent: 0.65, vCoord: 0.0, influences: hInf },
+            { center: [hx, hY + hRy * 0.24, hz + hRz * 1.22], rx: hRx * 0.88, rz: hRz * 0.14, exponent: 0.65, vCoord: 1.0, influences: hInf },
           ],
           radialSegments: 8,
           uvRect: ATLAS_REGIONS.accent.uv,
@@ -2261,44 +2308,77 @@ export function buildGarmentsAndAccessories(
         // Nasal guard bar
         builder.addLoft({
           rings: [
-            { center: [hx, hY + hRy * 0.42, hz + hRz * 1.06], rx: hRx * 0.12, rz: hRz * 0.08, vCoord: 0.0, influences: hInf },
-            { center: [hx, hY - hRy * 0.06, hz + hRz * 1.14], rx: hRx * 0.09, rz: hRz * 0.08, vCoord: 1.0, influences: hInf },
+            { center: [hx, hY + hRy * 0.44, hz + hRz * 1.12], rx: hRx * 0.12, rz: hRz * 0.08, vCoord: 0.0, influences: hInf },
+            { center: [hx, hY - hRy * 0.06, hz + hRz * 1.18], rx: hRx * 0.09, rz: hRz * 0.08, vCoord: 1.0, influences: hInf },
           ],
           radialSegments: 6,
-          uvRect: ATLAS_REGIONS.metal.uv,
+          uvRect: uvHelm,
           capStart: true,
           capEnd: true,
           hintNormal: [0, 0, 1],
           fallbackBoneIndex: headBone,
         });
       }
+    } else if (s.helmet === 'helmet_sci_fi') {
+      // Full-head aerodynamic sci-fi helmet enclosing skull & jaw + tinted faceplate visor
+      const sfRings: LoftRing[] = [
+        { center: [hx, hY - hRy * 0.62, hz - hRz * 0.04], rx: hRx * 1.18, rz: hRz * 1.2, exponent: 0.82, twist: Math.PI, vCoord: 0.0, influences: hInf },
+        { center: [hx, hY - hRy * 0.08, hz + hRz * 0.04], rx: hRx * 1.28, rz: hRz * 1.32, exponent: 0.86, twist: Math.PI, vCoord: 0.34, influences: hInf },
+        { center: [hx, hY + hRy * 0.46, hz - hRz * 0.02], rx: hRx * 1.26, rz: hRz * 1.28, exponent: 0.9, twist: Math.PI, vCoord: 0.68, influences: hInf },
+        { center: [hx, hY + hRy * 1.04, hz - hRz * 0.08], rx: hRx * 0.98, rz: hRz * 1.02, exponent: 0.94, twist: Math.PI, vCoord: 0.9, influences: hInf },
+        { center: [hx, hY + hRy * 1.28, hz - hRz * 0.12], rx: hRx * 0.36, rz: hRz * 0.4, exponent: 0.96, twist: Math.PI, vCoord: 1.0, influences: hInf },
+      ];
+      builder.addLoft({
+        rings: sfRings,
+        radialSegments: Math.max(10, seg.limbRadial),
+        uvRect: uvHelm,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+      // Integrated dark reflective sci-fi faceplate shield
+      const shieldCol: [number, number, number] = [0.16, 0.28, 0.38];
+      builder.addLoft({
+        rings: [
+          { center: [hx, hY - hRy * 0.12, hz + hRz * 0.82], rx: hRx * 1.06, rz: hRz * 0.56, exponent: 0.84, twist: Math.PI, vCoord: 0.0, influences: hInf, color: shieldCol },
+          { center: [hx, hY + hRy * 0.16, hz + hRz * 0.86], rx: hRx * 1.12, rz: hRz * 0.58, exponent: 0.86, twist: Math.PI, vCoord: 0.5, influences: hInf, color: shieldCol },
+          { center: [hx, hY + hRy * 0.42, hz + hRz * 0.78], rx: hRx * 1.02, rz: hRz * 0.5, exponent: 0.88, twist: Math.PI, vCoord: 1.0, influences: hInf, color: shieldCol },
+        ],
+        radialSegments: 10,
+        uvRect: ATLAS_REGIONS.metal.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
     } else if (s.helmet === 'wizard_hat') {
-      // Wide tilted brim + tall curved pointed arcane cone + decorative band
+      // Wide tilted brim + roomy crown collar + tall curved pointed arcane cone (zero hair clip!)
       const brimRings: LoftRing[] = [
         {
-          center: [hx, hY + hRy * 0.52, hz - hRz * 0.04],
+          center: [hx, hY + hRy * 0.46, hz - hRz * 0.04],
           rx: hRx * 2.18,
           rz: hRz * 2.18,
           exponent: 0.96,
           twist: Math.PI,
           vCoord: 0.0,
           profileMod: (theta) => 1 + 0.06 * Math.sin(theta * 3),
-          tiltZ: 0.08,
+          tiltZ: 0.07,
           influences: hInf,
         },
         {
-          center: [hx, hY + hRy * 0.64, hz - hRz * 0.02],
-          rx: hRx * 1.12,
-          rz: hRz * 1.12,
+          center: [hx, hY + hRy * 0.56, hz - hRz * 0.03],
+          rx: hRx * 1.18,
+          rz: hRz * 1.18,
           exponent: 0.94,
           twist: Math.PI,
-          vCoord: 0.25,
+          vCoord: 0.24,
           influences: hInf,
         },
         {
-          center: [hx, hY + hRy * 1.18, hz - hRz * 0.1],
-          rx: hRx * 0.88,
-          rz: hRz * 0.88,
+          center: [hx, hY + hRy * 1.16, hz - hRz * 0.08],
+          rx: hRx * 1.02,
+          rz: hRz * 1.02,
           exponent: 0.94,
           twist: Math.PI,
           vCoord: 0.5,
@@ -2306,8 +2386,8 @@ export function buildGarmentsAndAccessories(
         },
         {
           center: [hx + hRx * 0.18, hY + hRy * 1.98, hz - hRz * 0.42],
-          rx: hRx * 0.42,
-          rz: hRz * 0.42,
+          rx: hRx * 0.44,
+          rz: hRz * 0.44,
           exponent: 0.94,
           twist: Math.PI,
           vCoord: 0.78,
@@ -2326,17 +2406,17 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: brimRings,
         radialSegments: 12,
-        uvRect: ATLAS_REGIONS.primaryCloth.uv,
+        uvRect: uvHelm,
         capStart: false,
         capEnd: true,
         hintNormal: [0, 0, 1],
         fallbackBoneIndex: headBone,
       });
-      // Gold hatband around cone base
+      // Decorative hatband around cone base
       builder.addLoft({
         rings: [
-          { center: [hx, hY + hRy * 0.64, hz - hRz * 0.02], rx: hRx * 1.18, rz: hRz * 1.18, twist: Math.PI, vCoord: 0.0, influences: hInf },
-          { center: [hx, hY + hRy * 0.84, hz - hRz * 0.04], rx: hRx * 1.08, rz: hRz * 1.08, twist: Math.PI, vCoord: 1.0, influences: hInf },
+          { center: [hx, hY + hRy * 0.56, hz - hRz * 0.03], rx: hRx * 1.24, rz: hRz * 1.24, twist: Math.PI, vCoord: 0.0, influences: hInf },
+          { center: [hx, hY + hRy * 0.78, hz - hRz * 0.04], rx: hRx * 1.16, rz: hRz * 1.16, twist: Math.PI, vCoord: 1.0, influences: hInf },
         ],
         radialSegments: 12,
         uvRect: ATLAS_REGIONS.accent.uv,
@@ -2346,61 +2426,70 @@ export function buildGarmentsAndAccessories(
         fallbackBoneIndex: headBone,
       });
     } else if (s.helmet === 'beanie') {
+      // Ribbed knit cuff + generously sized dome clearing compressed hair completely
       const beanieRings: LoftRing[] = [
-        { center: [hx, hY + hRy * 0.34, hz - hRz * 0.04], rx: hRx * 1.12, rz: hRz * 1.14, exponent: 0.92, twist: Math.PI, vCoord: 0.0, influences: hInf },
-        { center: [hx, hY + hRy * 0.62, hz - hRz * 0.06], rx: hRx * 1.14, rz: hRz * 1.16, exponent: 0.94, twist: Math.PI, vCoord: 0.35, influences: hInf },
-        { center: [hx, hY + hRy * 1.02, hz - hRz * 0.14], rx: hRx * 0.92, rz: hRz * 0.96, exponent: 0.96, twist: Math.PI, vCoord: 0.72, influences: hInf },
-        { center: [hx, hY + hRy * 1.24, hz - hRz * 0.28], rx: hRx * 0.28, rz: hRz * 0.3, exponent: 0.98, twist: Math.PI, vCoord: 1.0, influences: hInf },
+        { center: [hx, hY + hRy * 0.28, hz - hRz * 0.04], rx: hRx * 1.18, rz: hRz * 1.2, exponent: 0.92, twist: Math.PI, vCoord: 0.0, influences: hInf },
+        { center: [hx, hY + hRy * 0.52, hz - hRz * 0.05], rx: hRx * 1.2, rz: hRz * 1.22, exponent: 0.94, twist: Math.PI, vCoord: 0.28, influences: hInf },
+        { center: [hx, hY + hRy * 0.98, hz - hRz * 0.12], rx: hRx * 1.04, rz: hRz * 1.08, exponent: 0.96, twist: Math.PI, vCoord: 0.7, influences: hInf },
+        { center: [hx, hY + hRy * 1.28, hz - hRz * 0.26], rx: hRx * 0.34, rz: hRz * 0.36, exponent: 0.98, twist: Math.PI, vCoord: 1.0, influences: hInf },
       ];
       builder.addLoft({
         rings: beanieRings,
         radialSegments: 12,
-        uvRect: ATLAS_REGIONS.secondaryCloth.uv,
+        uvRect: uvHelm,
         capStart: false,
         capEnd: true,
         hintNormal: [0, 0, 1],
         fallbackBoneIndex: headBone,
       });
-    } else if (s.helmet === 'bandana') {
+    } else if (s.helmet === 'bandana' || s.helmet === 'headband') {
+      // Dynamically wraps cleanly OUTSIDE active hair brow volume (zero burial inside hair!)
+      const isBandana = s.helmet === 'bandana';
+      const bandScale = browHairScale + 0.055;
+      const bandRx = hRx * bandScale;
+      const bandRz = hRz * (bandScale + 0.015);
       const bandRings: LoftRing[] = [
-        { center: [hx, hY + hRy * 0.3, hz], rx: hRx * 1.07, rz: hRz * 1.08, twist: Math.PI, vCoord: 0.0, influences: hInf },
-        { center: [hx, hY + hRy * 0.56, hz - hRz * 0.02], rx: hRx * 1.06, rz: hRz * 1.07, twist: Math.PI, vCoord: 1.0, influences: hInf },
+        { center: [hx, hY + hRy * (isBandana ? 0.28 : 0.36), hz - hRz * 0.02], rx: bandRx, rz: bandRz, twist: Math.PI, vCoord: 0.0, influences: hInf },
+        { center: [hx, hY + hRy * (isBandana ? 0.56 : 0.54), hz - hRz * 0.04], rx: bandRx * 0.99, rz: bandRz * 0.99, twist: Math.PI, vCoord: 1.0, influences: hInf },
       ];
       builder.addLoft({
         rings: bandRings,
         radialSegments: 12,
-        uvRect: ATLAS_REGIONS.accent.uv,
+        uvRect: uvHelm,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 0, 1],
         fallbackBoneIndex: headBone,
       });
-      // Two fluttering tie ribbons at back
-      for (const sign of [-1, 1] as const) {
-        builder.addLoft({
-          rings: [
-            { center: [hx + sign * hRx * 0.12, hY + hRy * 0.4, hz - hRz * 1.06], rx: 0.018 * scaleH, rz: 0.008 * scaleH, vCoord: 0.0, influences: hInf },
-            { center: [hx + sign * hRx * 0.48, hY - hRy * 0.32, hz - hRz * 1.56], rx: 0.026 * scaleH, rz: 0.007 * scaleH, vCoord: 1.0, influences: hInf },
-          ],
-          radialSegments: 5,
-          uvRect: ATLAS_REGIONS.accent.uv,
-          capStart: true,
-          capEnd: true,
-          hintNormal: [0, 0, -1],
-          fallbackBoneIndex: headBone,
-        });
+      if (isBandana) {
+        // Two fluttering tie ribbons anchored flush behind the outer bandana ring
+        const knotZ = hz - bandRz - 0.008 * scaleH;
+        for (const sign of [-1, 1] as const) {
+          builder.addLoft({
+            rings: [
+              { center: [hx + sign * hRx * 0.12, hY + hRy * 0.42, knotZ], rx: 0.018 * scaleH, rz: 0.008 * scaleH, vCoord: 0.0, influences: hInf },
+              { center: [hx + sign * hRx * 0.52, hY - hRy * 0.32, knotZ - hRz * 0.54], rx: 0.026 * scaleH, rz: 0.007 * scaleH, vCoord: 1.0, influences: hInf },
+            ],
+            radialSegments: 5,
+            uvRect: uvHelm,
+            capStart: true,
+            capEnd: true,
+            hintNormal: [0, 0, -1],
+            fallbackBoneIndex: headBone,
+          });
+        }
       }
     } else if (s.helmet === 'cap') {
-      // Baseball / street cap dome + forward curved brim
+      // Baseball / street cap dome with generous clearance over compressed hair + curved bill
       const domeRings: LoftRing[] = [
-        { center: [hx, hY + hRy * 0.42, hz - hRz * 0.02], rx: hRx * 1.1, rz: hRz * 1.1, twist: Math.PI, vCoord: 0.0, influences: hInf },
-        { center: [hx, hY + hRy * 0.86, hz - hRz * 0.04], rx: hRx * 0.98, rz: hRz * 0.98, twist: Math.PI, vCoord: 0.65, influences: hInf },
-        { center: [hx, hY + hRy * 1.12, hz - hRz * 0.04], rx: hRx * 0.34, rz: hRz * 0.34, twist: Math.PI, vCoord: 1.0, influences: hInf },
+        { center: [hx, hY + hRy * 0.38, hz - hRz * 0.02], rx: hRx * 1.18, rz: hRz * 1.18, exponent: 0.92, twist: Math.PI, vCoord: 0.0, influences: hInf },
+        { center: [hx, hY + hRy * 0.86, hz - hRz * 0.04], rx: hRx * 1.08, rz: hRz * 1.08, exponent: 0.94, twist: Math.PI, vCoord: 0.64, influences: hInf },
+        { center: [hx, hY + hRy * 1.2, hz - hRz * 0.04], rx: hRx * 0.42, rz: hRz * 0.42, exponent: 0.96, twist: Math.PI, vCoord: 1.0, influences: hInf },
       ];
       builder.addLoft({
         rings: domeRings,
         radialSegments: 12,
-        uvRect: ATLAS_REGIONS.primaryCloth.uv,
+        uvRect: uvHelm,
         capStart: false,
         capEnd: true,
         hintNormal: [0, 0, 1],
@@ -2409,23 +2498,84 @@ export function buildGarmentsAndAccessories(
       // Forward cap bill
       builder.addLoft({
         rings: [
-          { center: [hx, hY + hRy * 0.44, hz + hRz * 0.85], rx: hRx * 0.92, rz: hRy * 0.06, exponent: 0.72, vCoord: 0.0, influences: hInf },
-          { center: [hx, hY + hRy * 0.38, hz + hRz * 1.64], rx: hRx * 0.74, rz: hRy * 0.04, exponent: 0.78, vCoord: 1.0, influences: hInf },
+          { center: [hx, hY + hRy * 0.42, hz + hRz * 0.96], rx: hRx * 0.98, rz: hRy * 0.06, exponent: 0.74, vCoord: 0.0, influences: hInf },
+          { center: [hx, hY + hRy * 0.36, hz + hRz * 1.72], rx: hRx * 0.78, rz: hRy * 0.04, exponent: 0.78, vCoord: 1.0, influences: hInf },
         ],
         radialSegments: 8,
-        uvRect: ATLAS_REGIONS.accent.uv,
+        uvRect: uvHelm,
         capStart: true,
         capEnd: true,
         hintNormal: [0, 1, 0],
         fallbackBoneIndex: headBone,
       });
+    } else if (s.helmet === 'beret') {
+      // Tilted sculpted artist beret clearing the crown completely + little top stem
+      const beretRings: LoftRing[] = [
+        { center: [hx, hY + hRy * 0.44, hz - hRz * 0.04], rx: hRx * 1.16, rz: hRz * 1.16, exponent: 0.92, twist: Math.PI, tiltX: 0.14, vCoord: 0.0, influences: hInf },
+        { center: [hx + hRx * 0.14, hY + hRy * 0.88, hz - hRz * 0.06], rx: hRx * 1.38, rz: hRz * 1.34, exponent: 0.94, twist: Math.PI, tiltX: 0.18, vCoord: 0.55, influences: hInf },
+        { center: [hx + hRx * 0.18, hY + hRy * 1.24, hz - hRz * 0.08], rx: hRx * 0.56, rz: hRz * 0.56, exponent: 0.96, twist: Math.PI, tiltX: 0.16, vCoord: 1.0, influences: hInf },
+      ];
+      builder.addLoft({
+        rings: beretRings,
+        radialSegments: 12,
+        uvRect: uvHelm,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+      // Beret stem nub
+      builder.addLoft({
+        rings: [
+          { center: [hx + hRx * 0.18, hY + hRy * 1.22, hz - hRz * 0.08], rx: hRx * 0.08, rz: hRx * 0.08, vCoord: 0, influences: hInf },
+          { center: [hx + hRx * 0.24, hY + hRy * 1.42, hz - hRz * 0.1], rx: hRx * 0.05, rz: hRx * 0.05, vCoord: 1, influences: hInf },
+        ],
+        radialSegments: 5,
+        uvRect: uvHelm,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+    } else if (s.helmet === 'tophat') {
+      // Classic Victorian / steampunk top hat with oval brim, tall flared cylinder, and ribbon band
+      const topHatRings: LoftRing[] = [
+        { center: [hx, hY + hRy * 0.48, hz - hRz * 0.03], rx: hRx * 1.66, rz: hRz * 1.72, exponent: 0.94, twist: Math.PI, vCoord: 0.0, influences: hInf },
+        { center: [hx, hY + hRy * 0.56, hz - hRz * 0.03], rx: hRx * 1.16, rz: hRz * 1.16, exponent: 0.92, twist: Math.PI, vCoord: 0.2, influences: hInf },
+        { center: [hx, hY + hRy * 1.32, hz - hRz * 0.04], rx: hRx * 1.14, rz: hRz * 1.14, exponent: 0.92, twist: Math.PI, vCoord: 0.64, influences: hInf },
+        { center: [hx, hY + hRy * 1.94, hz - hRz * 0.05], rx: hRx * 1.24, rz: hRz * 1.24, exponent: 0.92, twist: Math.PI, vCoord: 1.0, influences: hInf },
+      ];
+      builder.addLoft({
+        rings: topHatRings,
+        radialSegments: 12,
+        uvRect: uvHelm,
+        capStart: false,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+      // Ribbon band around crown base
+      builder.addLoft({
+        rings: [
+          { center: [hx, hY + hRy * 0.58, hz - hRz * 0.03], rx: hRx * 1.2, rz: hRz * 1.2, twist: Math.PI, vCoord: 0, influences: hInf },
+          { center: [hx, hY + hRy * 0.82, hz - hRz * 0.03], rx: hRx * 1.19, rz: hRz * 1.19, twist: Math.PI, vCoord: 1, influences: hInf },
+        ],
+        radialSegments: 12,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: false,
+        capEnd: false,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
     } else if (s.helmet === 'crown') {
+      // Regal serrated crown dynamically scaled outside hair volume
+      const cScale = Math.max(1.04, browHairScale * 0.98);
       const crownRings: LoftRing[] = [
-        { center: [hx, hY + hRy * 0.64, hz], rx: hRx * 1.02, rz: hRz * 1.02, exponent: 0.9, twist: Math.PI, vCoord: 0.0, influences: hInf },
+        { center: [hx, hY + hRy * 0.66, hz - hRz * 0.03], rx: hRx * cScale, rz: hRz * cScale, exponent: 0.9, twist: Math.PI, vCoord: 0.0, influences: hInf },
         {
-          center: [hx, hY + hRy * 1.12, hz],
-          rx: hRx * 1.14,
-          rz: hRz * 1.14,
+          center: [hx, hY + hRy * 1.16, hz - hRz * 0.03],
+          rx: hRx * (cScale + 0.12),
+          rz: hRz * (cScale + 0.12),
           exponent: 0.9,
           twist: Math.PI,
           vCoord: 1.0,
@@ -2436,23 +2586,9 @@ export function buildGarmentsAndAccessories(
       builder.addLoft({
         rings: crownRings,
         radialSegments: 12,
-        uvRect: ATLAS_REGIONS.metal.uv,
+        uvRect: uvHelm,
         capStart: false,
         capEnd: false,
-        hintNormal: [0, 0, 1],
-        fallbackBoneIndex: headBone,
-      });
-    } else if (s.helmet === 'visor') {
-      // Sleek curved sci-fi visor wrap
-      builder.addLoft({
-        rings: [
-          { center: [hx, hY + hRy * 0.04, hz + hRz * 0.86], rx: hRx * 1.08, rz: hRz * 0.36, exponent: 0.72, twist: Math.PI, vCoord: 0.0, influences: hInf },
-          { center: [hx, hY + hRy * 0.28, hz + hRz * 0.88], rx: hRx * 1.08, rz: hRz * 0.38, exponent: 0.72, twist: Math.PI, vCoord: 1.0, influences: hInf },
-        ],
-        radialSegments: 10,
-        uvRect: ATLAS_REGIONS.metal.uv,
-        capStart: true,
-        capEnd: true,
         hintNormal: [0, 0, 1],
         fallbackBoneIndex: headBone,
       });
@@ -2461,31 +2597,37 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 10. EYEWEAR & FACE MASK (6 active styles)
+  // 10. EYEWEAR & SCI-FI VISOR (7 styles — blocked automatically on full-head helmets)
   // =========================================================================
-  if (s.eyewear !== 'none') {
-    builder.beginPart(`accessory_eyewear_${s.eyewear}`, 'Óculos / Máscara', 'head_primary', 'accessory');
+  if (s.eyewear !== 'none' && !fullHeadLocked) {
+    builder.beginPart(`accessory_eyewear_${s.eyewear}`, 'Óculos / Visor', 'head_primary', 'accessory');
+    const uvEye = ATLAS_REGIONS.eyewear.uv;
     const eyeY = hY + hRy * (0.06 + def.facial.eyeHeight * 2.2);
     const eyeSpan = hRx * 0.42 * def.facial.eyeSpacing;
-    const frontZ = hz + hRz * 1.02;
+    const frontZ = hz + hRz * 1.04;
 
-    if (s.eyewear === 'glasses_round' || s.eyewear === 'glasses_rect' || s.eyewear === 'sunglasses') {
+    if (
+      s.eyewear === 'glasses_round' ||
+      s.eyewear === 'glasses_rect' ||
+      s.eyewear === 'sunglasses' ||
+      s.eyewear === 'aviator'
+    ) {
       const isRound = s.eyewear === 'glasses_round';
-      const isSun = s.eyewear === 'sunglasses';
-      const lensExp = isRound ? 1.0 : 0.55;
-      const lensR = hRx * (isSun ? 0.33 : 0.28);
-      const lensH = hRy * (isRound ? 0.24 : 0.18);
-      const lensUv = ATLAS_REGIONS.metal.uv;
-      const lensColor: [number, number, number] | undefined = isSun ? [0.16, 0.18, 0.24] : undefined;
+      const isAviator = s.eyewear === 'aviator';
+      const isSun = s.eyewear === 'sunglasses' || isAviator;
+      const lensExp = isRound ? 1.0 : isAviator ? 0.85 : 0.55;
+      const lensR = hRx * (isSun ? 0.34 : 0.28);
+      const lensH = hRy * (isAviator ? 0.26 : isRound ? 0.24 : 0.18);
+      const lensColor: [number, number, number] | undefined = isSun ? [0.18, 0.22, 0.28] : undefined;
 
       for (const sign of [-1, 1] as const) {
         builder.addLoft({
           rings: [
-            { center: [hx + sign * eyeSpan, eyeY, frontZ - 0.008 * scaleH], rx: lensR, rz: lensH, exponent: lensExp, vCoord: 0.0, influences: hInf, color: lensColor },
-            { center: [hx + sign * eyeSpan, eyeY, frontZ + 0.009 * scaleH], rx: lensR * 0.96, rz: lensH * 0.96, exponent: lensExp, vCoord: 1.0, influences: hInf, color: lensColor },
+            { center: [hx + sign * eyeSpan, eyeY - (isAviator ? hRy * 0.03 : 0), frontZ - 0.008 * scaleH], rx: lensR, rz: lensH, exponent: lensExp, vCoord: 0.0, influences: hInf, color: lensColor },
+            { center: [hx + sign * eyeSpan, eyeY - (isAviator ? hRy * 0.03 : 0), frontZ + 0.009 * scaleH], rx: lensR * 0.96, rz: lensH * 0.96, exponent: lensExp, vCoord: 1.0, influences: hInf, color: lensColor },
           ],
           radialSegments: isRound ? 10 : 8,
-          uvRect: lensUv,
+          uvRect: uvEye,
           capStart: isSun,
           capEnd: isSun,
           hintNormal: [0, 1, 0],
@@ -2498,48 +2640,91 @@ export function buildGarmentsAndAccessories(
             { center: [hx + sign * hRx * 1.04, eyeY + hRy * 0.02, hz - hRz * 0.12], rx: 0.006 * scaleH, rz: 0.006 * scaleH, vCoord: 1.0, influences: hInf },
           ],
           radialSegments: 4,
-          uvRect: ATLAS_REGIONS.metal.uv,
+          uvRect: uvEye,
           capStart: false,
           capEnd: true,
           hintNormal: [0, 1, 0],
           fallbackBoneIndex: headBone,
         });
       }
-      // Nose bridge
+      // Nose bridge (dual brow-bar on aviators)
       builder.addLoft({
         rings: [
           { center: [hx - eyeSpan * 0.35, eyeY + lensH * 0.15, frontZ + 0.004 * scaleH], rx: 0.007 * scaleH, rz: 0.007 * scaleH, vCoord: 0.0, influences: hInf },
           { center: [hx + eyeSpan * 0.35, eyeY + lensH * 0.15, frontZ + 0.004 * scaleH], rx: 0.007 * scaleH, rz: 0.007 * scaleH, vCoord: 1.0, influences: hInf },
         ],
         radialSegments: 4,
-        uvRect: ATLAS_REGIONS.metal.uv,
+        uvRect: uvEye,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 1, 0],
         fallbackBoneIndex: headBone,
       });
+      if (isAviator) {
+        builder.addLoft({
+          rings: [
+            { center: [hx - eyeSpan * 0.52, eyeY + lensH * 0.72, frontZ + 0.006 * scaleH], rx: 0.006 * scaleH, rz: 0.006 * scaleH, vCoord: 0.0, influences: hInf },
+            { center: [hx + eyeSpan * 0.52, eyeY + lensH * 0.72, frontZ + 0.006 * scaleH], rx: 0.006 * scaleH, rz: 0.006 * scaleH, vCoord: 1.0, influences: hInf },
+          ],
+          radialSegments: 4,
+          uvRect: uvEye,
+          capStart: false,
+          capEnd: false,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBone,
+        });
+      }
+    } else if (s.eyewear === 'visor') {
+      // Sleek curved futuristic sci-fi visor wrap with upper frame & side temple arms
+      builder.addLoft({
+        rings: [
+          { center: [hx, eyeY - hRy * 0.14, hz + hRz * 0.88], rx: hRx * 1.1, rz: hRz * 0.36, exponent: 0.74, twist: Math.PI, vCoord: 0.0, influences: hInf },
+          { center: [hx, eyeY + hRy * 0.18, hz + hRz * 0.9], rx: hRx * 1.12, rz: hRz * 0.38, exponent: 0.74, twist: Math.PI, vCoord: 1.0, influences: hInf },
+        ],
+        radialSegments: 10,
+        uvRect: uvEye,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+      // Side temple arms anchoring visor to temples
+      for (const sign of [-1, 1] as const) {
+        builder.addLoft({
+          rings: [
+            { center: [hx + sign * hRx * 1.06, eyeY + hRy * 0.02, hz + hRz * 0.72], rx: 0.009 * scaleH, rz: 0.016 * scaleH, vCoord: 0, influences: hInf },
+            { center: [hx + sign * hRx * 1.06, eyeY + hRy * 0.04, hz - hRz * 0.14], rx: 0.008 * scaleH, rz: 0.012 * scaleH, vCoord: 1, influences: hInf },
+          ],
+          radialSegments: 5,
+          uvRect: uvEye,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBone,
+        });
+      }
     } else if (s.eyewear === 'eyepatch') {
-      // Pirate / tactical eyepatch over right eye + diagonal strap
       builder.addLoft({
         rings: [
           { center: [hx - eyeSpan, eyeY, frontZ - 0.006 * scaleH], rx: hRx * 0.28, rz: hRy * 0.22, exponent: 0.85, vCoord: 0.0, influences: hInf },
           { center: [hx - eyeSpan, eyeY, frontZ + 0.014 * scaleH], rx: hRx * 0.22, rz: hRy * 0.18, exponent: 0.85, vCoord: 1.0, influences: hInf },
         ],
         radialSegments: 8,
-        uvRect: ATLAS_REGIONS.accent.uv,
+        uvRect: uvEye,
         capStart: true,
         capEnd: true,
         hintNormal: [0, 1, 0],
         fallbackBoneIndex: headBone,
       });
-      // Strap wrapping around skull
+      // Strap wrapping around skull outside hair
+      const strapScale = Math.max(1.06, browHairScale * 0.98);
       builder.addLoft({
         rings: [
-          { center: [hx, hY + hRy * 0.18, hz], rx: hRx * 1.05, rz: hRz * 1.05, twist: Math.PI, tiltX: -0.22, vCoord: 0.0, influences: hInf },
-          { center: [hx, hY + hRy * 0.24, hz], rx: hRx * 1.05, rz: hRz * 1.05, twist: Math.PI, tiltX: -0.22, vCoord: 1.0, influences: hInf },
+          { center: [hx, hY + hRy * 0.18, hz], rx: hRx * strapScale, rz: hRz * strapScale, twist: Math.PI, tiltX: -0.22, vCoord: 0.0, influences: hInf },
+          { center: [hx, hY + hRy * 0.24, hz], rx: hRx * strapScale, rz: hRz * strapScale, twist: Math.PI, tiltX: -0.22, vCoord: 1.0, influences: hInf },
         ],
         radialSegments: 10,
-        uvRect: ATLAS_REGIONS.accent.uv,
+        uvRect: uvEye,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 0, 1],
@@ -2552,26 +2737,10 @@ export function buildGarmentsAndAccessories(
           { center: [hx + eyeSpan, eyeY, frontZ + 0.01 * scaleH], rx: hRx * 0.24, rz: hRy * 0.21, vCoord: 1.0, influences: hInf },
         ],
         radialSegments: 10,
-        uvRect: ATLAS_REGIONS.metal.uv,
+        uvRect: uvEye,
         capStart: false,
         capEnd: false,
         hintNormal: [0, 1, 0],
-        fallbackBoneIndex: headBone,
-      });
-    } else if (s.eyewear === 'face_mask') {
-      // Shinobi / scout lower-face cloth wrap
-      const maskRings: LoftRing[] = [
-        { center: [hx, hY - hRy * 0.94, hz + hRz * 0.04], rx: hRx * 0.88, rz: hRz * 0.98, twist: Math.PI, vCoord: 0.0, influences: hInf },
-        { center: [hx, hY - hRy * 0.42, hz + hRz * 0.08], rx: hRx * 1.04, rz: hRz * 1.12, twist: Math.PI, vCoord: 0.55, influences: hInf },
-        { center: [hx, hY - hRy * 0.06, hz + hRz * 0.06], rx: hRx * 1.06, rz: hRz * 1.1, twist: Math.PI, tiltZ: 0.14, vCoord: 1.0, influences: hInf },
-      ];
-      builder.addLoft({
-        rings: maskRings,
-        radialSegments: 10,
-        uvRect: ATLAS_REGIONS.secondaryCloth.uv,
-        capStart: true,
-        capEnd: false,
-        hintNormal: [0, 0, 1],
         fallbackBoneIndex: headBone,
       });
     }
@@ -2579,7 +2748,139 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 11. BACKPACK / QUIVER / SHIELD / GREATSWORD / BAT & ANGEL WINGS
+  // 10B. FACE MASK (urban_mask, bandana_mask, tech_mask — blocked on full-head helmets)
+  // =========================================================================
+  if (s.faceMask && s.faceMask !== 'none' && !fullHeadLocked) {
+    builder.beginPart(`accessory_mask_${s.faceMask}`, 'Máscara Facial', 'head_primary', 'accessory');
+    const uvMask = ATLAS_REGIONS.faceMask.uv;
+    if (s.faceMask === 'urban_mask' || s.faceMask === 'bandana_mask') {
+      const isBandanaMask = s.faceMask === 'bandana_mask';
+      const maskRings: LoftRing[] = [
+        {
+          center: [hx, hY - hRy * (isBandanaMask ? 1.12 : 0.88), hz + hRz * (isBandanaMask ? 0.14 : 0.04)],
+          rx: hRx * (isBandanaMask ? 0.72 : 0.88),
+          rz: hRz * (isBandanaMask ? 0.98 : 0.98),
+          twist: Math.PI,
+          vCoord: 0.0,
+          influences: hInf,
+        },
+        {
+          center: [hx, hY - hRy * 0.42, hz + hRz * 0.08],
+          rx: hRx * 1.06,
+          rz: hRz * 1.14,
+          twist: Math.PI,
+          vCoord: 0.55,
+          influences: hInf,
+        },
+        {
+          center: [hx, hY - hRy * 0.06, hz + hRz * 0.06],
+          rx: hRx * 1.08,
+          rz: hRz * 1.12,
+          twist: Math.PI,
+          tiltZ: 0.16,
+          vCoord: 1.0,
+          influences: hInf,
+        },
+      ];
+      builder.addLoft({
+        rings: maskRings,
+        radialSegments: 10,
+        uvRect: uvMask,
+        capStart: true,
+        capEnd: false,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+    } else if (s.faceMask === 'tech_mask') {
+      // Angular cyber-respirator + twin cheek filters
+      builder.addLoft({
+        rings: [
+          { center: [hx, hY - hRy * 0.88, hz + hRz * 0.12], rx: hRx * 0.84, rz: hRz * 1.02, exponent: 0.65, twist: Math.PI, vCoord: 0.0, influences: hInf },
+          { center: [hx, hY - hRy * 0.36, hz + hRz * 0.18], rx: hRx * 1.04, rz: hRz * 1.18, exponent: 0.65, twist: Math.PI, vCoord: 0.58, influences: hInf },
+          { center: [hx, hY - hRy * 0.05, hz + hRz * 0.12], rx: hRx * 1.02, rz: hRz * 1.12, exponent: 0.7, twist: Math.PI, tiltZ: 0.16, vCoord: 1.0, influences: hInf },
+        ],
+        radialSegments: 8,
+        uvRect: uvMask,
+        capStart: true,
+        capEnd: false,
+        hintNormal: [0, 0, 1],
+        fallbackBoneIndex: headBone,
+      });
+      for (const sign of [-1, 1] as const) {
+        builder.addLoft({
+          rings: [
+            { center: [hx + sign * hRx * 0.62, hY - hRy * 0.44, hz + hRz * 0.88], rx: hRx * 0.2, rz: hRx * 0.2, vCoord: 0, influences: hInf },
+            { center: [hx + sign * hRx * 0.78, hY - hRy * 0.46, hz + hRz * 1.06], rx: hRx * 0.17, rz: hRx * 0.17, vCoord: 1, influences: hInf },
+          ],
+          radialSegments: 6,
+          uvRect: ATLAS_REGIONS.metal.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBone,
+        });
+      }
+    }
+    builder.endPart();
+  }
+
+  // =========================================================================
+  // 10C. EARRINGS (studs, hoops, drops — blocked on full-head helmets)
+  // =========================================================================
+  if (s.earrings && s.earrings !== 'none' && !fullHeadLocked) {
+    builder.beginPart(`accessory_earrings_${s.earrings}`, 'Brincos', 'head_primary', 'accessory');
+    const uvEar = ATLAS_REGIONS.earrings.uv;
+    for (const sign of [-1, 1] as const) {
+      const ex = hx + sign * (hRx * 1.08);
+      const ey = hY - hRy * 0.18;
+      const ez = hz - hRz * 0.04;
+      if (s.earrings === 'studs') {
+        builder.addLoft({
+          rings: [
+            { center: [ex - sign * 0.004 * scaleH, ey, ez], rx: 0.011 * scaleH, rz: 0.011 * scaleH, vCoord: 0, influences: hInf },
+            { center: [ex + sign * 0.014 * scaleH, ey, ez], rx: 0.008 * scaleH, rz: 0.008 * scaleH, vCoord: 1, influences: hInf },
+          ],
+          radialSegments: 6,
+          uvRect: uvEar,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBone,
+        });
+      } else if (s.earrings === 'hoops') {
+        builder.addLoft({
+          rings: [
+            { center: [ex + sign * 0.004 * scaleH, ey - 0.026 * scaleH, ez], rx: 0.006 * scaleH, rz: 0.026 * scaleH, vCoord: 0, influences: hInf },
+            { center: [ex + sign * 0.012 * scaleH, ey - 0.026 * scaleH, ez], rx: 0.006 * scaleH, rz: 0.026 * scaleH, vCoord: 1, influences: hInf },
+          ],
+          radialSegments: 8,
+          uvRect: uvEar,
+          capStart: false,
+          capEnd: false,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: headBone,
+        });
+      } else if (s.earrings === 'drops') {
+        builder.addLoft({
+          rings: [
+            { center: [ex + sign * 0.006 * scaleH, ey, ez], rx: 0.005 * scaleH, rz: 0.005 * scaleH, vCoord: 0, influences: hInf },
+            { center: [ex + sign * 0.01 * scaleH, ey - 0.028 * scaleH, ez], rx: 0.013 * scaleH, rz: 0.013 * scaleH, vCoord: 0.65, influences: hInf },
+            { center: [ex + sign * 0.01 * scaleH, ey - 0.048 * scaleH, ez], rx: 0.003 * scaleH, rz: 0.003 * scaleH, vCoord: 1, influences: hInf },
+          ],
+          radialSegments: 6,
+          uvRect: uvEar,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 0, 1],
+          fallbackBoneIndex: headBone,
+        });
+      }
+    }
+    builder.endPart();
+  }
+
+  // =========================================================================
+  // 11. BACKPACK / QUIVER / SHIELD / GREATSWORD / BAT & ANGEL WINGS / JETPACK
   // =========================================================================
   if (s.backpack !== 'none') {
     const backSock = morph.socketMap['torso_main:back_mount'];
@@ -2591,11 +2892,11 @@ export function buildGarmentsAndAccessories(
         backSock.position[2] - capeOffset,
       ];
       const packInf = [{ boneIndex: chestBone, weight: 1 }];
+      const uvBack = ATLAS_REGIONS.backpack.uv;
 
       builder.beginPart(`accessory_back_${s.backpack}`, 'Equipamento Costas', 'torso_main', 'accessory');
 
       if (s.backpack === 'adventurer_pack') {
-        // Sculpted rounded pack + bedroll cylinder
         const packRings: LoftRing[] = [
           { center: [basePos[0], basePos[1] - torsoH * 0.34, basePos[2] - 0.08 * scaleH], rx: chestW * 0.62, rz: 0.078 * scaleH, exponent: 0.62, vCoord: 0.0, influences: packInf },
           { center: [basePos[0], basePos[1], basePos[2] - 0.092 * scaleH], rx: chestW * 0.68, rz: 0.092 * scaleH, exponent: 0.62, vCoord: 0.5, influences: packInf },
@@ -2604,13 +2905,12 @@ export function buildGarmentsAndAccessories(
         builder.addLoft({
           rings: packRings,
           radialSegments: 8,
-          uvRect: ATLAS_REGIONS.accent.uv,
+          uvRect: uvBack,
           capStart: true,
           capEnd: true,
           hintNormal: [0, 0, -1],
           fallbackBoneIndex: chestBone,
         });
-        // Bedroll on top
         builder.addLoft({
           rings: [
             { center: [basePos[0] - chestW * 0.72, basePos[1] + torsoH * 0.38, basePos[2] - 0.075 * scaleH], rx: 0.05 * scaleH, rz: 0.05 * scaleH, vCoord: 0.0, influences: packInf },
@@ -2624,7 +2924,6 @@ export function buildGarmentsAndAccessories(
           fallbackBoneIndex: chestBone,
         });
       } else if (s.backpack === 'quiver') {
-        // Angled quiver + 3 protruding arrow shafts with fletching
         const qBot: Vec3 = [basePos[0] - chestW * 0.24, basePos[1] - torsoH * 0.32, basePos[2] - 0.05 * scaleH];
         const qTop: Vec3 = [basePos[0] + chestW * 0.38, basePos[1] + torsoH * 0.4, basePos[2] - 0.068 * scaleH];
         builder.addLoft({
@@ -2633,7 +2932,7 @@ export function buildGarmentsAndAccessories(
             { center: qTop, rx: 0.056 * scaleH, rz: 0.056 * scaleH, vCoord: 1.0, influences: packInf },
           ],
           radialSegments: 8,
-          uvRect: ATLAS_REGIONS.accent.uv,
+          uvRect: uvBack,
           capStart: true,
           capEnd: true,
           hintNormal: [0, 0, -1],
@@ -2656,7 +2955,6 @@ export function buildGarmentsAndAccessories(
           });
         }
       } else if (s.backpack === 'shield_back') {
-        // Kite/heater shield strapped across back
         const shRings: LoftRing[] = [
           { center: [basePos[0], basePos[1] - torsoH * 0.44, basePos[2] - 0.048 * scaleH], rx: chestW * 0.24, rz: 0.022 * scaleH, exponent: 0.65, vCoord: 0.0, influences: packInf },
           { center: [basePos[0], basePos[1] - torsoH * 0.08, basePos[2] - 0.062 * scaleH], rx: chestW * 0.88, rz: 0.032 * scaleH, exponent: 0.62, vCoord: 0.5, influences: packInf },
@@ -2665,19 +2963,17 @@ export function buildGarmentsAndAccessories(
         builder.addLoft({
           rings: shRings,
           radialSegments: 8,
-          uvRect: ATLAS_REGIONS.metal.uv,
+          uvRect: uvBack,
           capStart: true,
           capEnd: true,
           hintNormal: [0, 0, -1],
           fallbackBoneIndex: chestBone,
         });
       } else if (s.backpack === 'sword_back') {
-        // Diagonal JRPG greatsword strapped across back: blade + crossguard + hilt
         const tip: Vec3 = [basePos[0] - chestW * 0.95, basePos[1] - torsoH * 0.78, basePos[2] - 0.055 * scaleH];
         const guard: Vec3 = [basePos[0] + chestW * 0.52, basePos[1] + torsoH * 0.42, basePos[2] - 0.065 * scaleH];
         const pommel: Vec3 = [basePos[0] + chestW * 0.96, basePos[1] + torsoH * 0.78, basePos[2] - 0.068 * scaleH];
 
-        // Tapered diamond blade
         builder.addLoft({
           rings: [
             { center: tip, rx: 0.005 * scaleH, rz: 0.004 * scaleH, vCoord: 0.0, influences: packInf },
@@ -2685,13 +2981,12 @@ export function buildGarmentsAndAccessories(
             { center: guard, rx: 0.052 * scaleH, rz: 0.014 * scaleH, exponent: 1.3, vCoord: 1.0, influences: packInf },
           ],
           radialSegments: 4,
-          uvRect: ATLAS_REGIONS.metal.uv,
+          uvRect: uvBack,
           capStart: true,
           capEnd: true,
           hintNormal: [0, 0, -1],
           fallbackBoneIndex: chestBone,
         });
-        // Crossguard
         builder.addLoft({
           rings: [
             { center: [guard[0] - 0.095 * scaleH, guard[1] + 0.075 * scaleH, guard[2]], rx: 0.016 * scaleH, rz: 0.018 * scaleH, vCoord: 0.0, influences: packInf },
@@ -2704,7 +2999,6 @@ export function buildGarmentsAndAccessories(
           hintNormal: [0, 0, -1],
           fallbackBoneIndex: chestBone,
         });
-        // Grip + pommel
         builder.addLoft({
           rings: [
             { center: guard, rx: 0.016 * scaleH, rz: 0.014 * scaleH, vCoord: 0.0, influences: packInf },
@@ -2717,10 +3011,40 @@ export function buildGarmentsAndAccessories(
           hintNormal: [0, 0, -1],
           fallbackBoneIndex: chestBone,
         });
+      } else if (s.backpack === 'jetpack') {
+        // Retro sci-fi twin-thruster jetpack
+        builder.addLoft({
+          rings: [
+            { center: [basePos[0], basePos[1] - torsoH * 0.2, basePos[2] - 0.055 * scaleH], rx: chestW * 0.44, rz: 0.05 * scaleH, exponent: 0.65, vCoord: 0, influences: packInf },
+            { center: [basePos[0], basePos[1] + torsoH * 0.24, basePos[2] - 0.055 * scaleH], rx: chestW * 0.46, rz: 0.05 * scaleH, exponent: 0.65, vCoord: 1, influences: packInf },
+          ],
+          radialSegments: 6,
+          uvRect: uvBack,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 0, -1],
+          fallbackBoneIndex: chestBone,
+        });
+        for (const sign of [-1, 1] as const) {
+          const tx = basePos[0] + sign * chestW * 0.48;
+          const tz = basePos[2] - 0.075 * scaleH;
+          builder.addLoft({
+            rings: [
+              { center: [tx, basePos[1] - torsoH * 0.36, tz], rx: 0.044 * scaleH, rz: 0.044 * scaleH, vCoord: 0.0, influences: packInf },
+              { center: [tx, basePos[1] - torsoH * 0.24, tz], rx: 0.032 * scaleH, rz: 0.032 * scaleH, vCoord: 0.18, influences: packInf },
+              { center: [tx, basePos[1] + torsoH * 0.28, tz], rx: 0.048 * scaleH, rz: 0.048 * scaleH, vCoord: 0.85, influences: packInf },
+              { center: [tx, basePos[1] + torsoH * 0.38, tz], rx: 0.022 * scaleH, rz: 0.022 * scaleH, vCoord: 1.0, influences: packInf },
+            ],
+            radialSegments: 8,
+            uvRect: uvBack,
+            capStart: true,
+            capEnd: true,
+            hintNormal: [0, 0, -1],
+            fallbackBoneIndex: chestBone,
+          });
+        }
       } else if (s.backpack === 'wings_bat' || s.backpack === 'wings_angel') {
-        // Sculpted lush overlapping feathered angel wings OR ribbed leathery bat wings!
         const isAngel = s.backpack === 'wings_angel';
-        const wingUv = isAngel ? ATLAS_REGIONS.secondaryCloth.uv : ATLAS_REGIONS.accent.uv;
         const wingSpan = clamp(0.66 * scaleH, 0.42, 0.92);
 
         for (const sign of [-1, 1] as const) {
@@ -2728,7 +3052,6 @@ export function buildGarmentsAndAccessories(
           const elbow: Vec3 = [root[0] + sign * wingSpan * 0.52, root[1] + wingSpan * (isAngel ? 0.38 : 0.44), root[2] - wingSpan * 0.24];
           const tip: Vec3 = [root[0] + sign * wingSpan * 1.1, root[1] + wingSpan * (isAngel ? 0.16 : 0.32), root[2] - wingSpan * 0.42];
 
-          // Main wing leading arm / scapula arch
           builder.addLoft({
             rings: [
               { center: root, rx: 0.032 * scaleH, rz: 0.026 * scaleH, vCoord: 0.0, influences: packInf },
@@ -2736,14 +3059,13 @@ export function buildGarmentsAndAccessories(
               { center: tip, rx: 0.01 * scaleH, rz: 0.009 * scaleH, vCoord: 1.0, influences: packInf },
             ],
             radialSegments: 6,
-            uvRect: isAngel ? ATLAS_REGIONS.secondaryCloth.uv : ATLAS_REGIONS.skin.uv,
+            uvRect: uvBack,
             capStart: true,
             capEnd: true,
             hintNormal: [0, 0, -1],
             fallbackBoneIndex: chestBone,
           });
 
-          // Lush overlapping primary feathers (angel) or scalloped membrane vanes (bat)
           const vaneCount = isAngel ? 8 : 5;
           for (let f = 0; f < vaneCount; f++) {
             const t = (f + 0.3) / vaneCount;
@@ -2761,7 +3083,7 @@ export function buildGarmentsAndAccessories(
                 { center: featherTip, rx: 0.008 * scaleH, rz: 0.005 * scaleH, vCoord: 1.0, influences: packInf },
               ],
               radialSegments: 5,
-              uvRect: wingUv,
+              uvRect: uvBack,
               capStart: true,
               capEnd: true,
               hintNormal: [0, 0, -1],

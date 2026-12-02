@@ -215,11 +215,15 @@ export type TopGarment =
   | 'vest'
   | 'jacket'
   | 'hoodie'
+  | 'sweater'
+  | 'tank_top'
   | 'trench_coat'
   | 'armor_cuirass'
   | 'chainmail'
   | 'robe'
-  | 'crop_top';
+  | 'crop_top'
+  | 'dress_casual'
+  | 'dress_long';
 
 export type SleeveStyle = 'auto' | 'sleeveless' | 'short' | 'three_quarter' | 'long' | 'flared';
 
@@ -261,23 +265,31 @@ export type NeckwearStyle = 'none' | 'scarf' | 'necklace' | 'choker' | 'collar_f
 export type HelmetStyle =
   | 'none'
   | 'knight_helm'
+  | 'helmet_sci_fi'
   | 'open_helm'
   | 'hood'
   | 'wizard_hat'
   | 'beanie'
+  | 'beret'
+  | 'tophat'
   | 'bandana'
+  | 'headband'
   | 'cap'
-  | 'crown'
-  | 'visor';
+  | 'crown';
 
 export type EyewearStyle =
   | 'none'
   | 'glasses_round'
   | 'glasses_rect'
   | 'sunglasses'
+  | 'aviator'
+  | 'visor'
   | 'eyepatch'
-  | 'monocle'
-  | 'face_mask';
+  | 'monocle';
+
+export type FaceMaskStyle = 'none' | 'urban_mask' | 'bandana_mask' | 'tech_mask';
+
+export type EarringStyle = 'none' | 'studs' | 'hoops' | 'drops';
 
 export type PauldronStyle = 'none' | 'leather' | 'plate' | 'spiked' | 'asymmetric';
 
@@ -287,6 +299,7 @@ export type BackpackStyle =
   | 'quiver'
   | 'shield_back'
   | 'sword_back'
+  | 'jetpack'
   | 'wings_bat'
   | 'wings_angel';
 
@@ -295,12 +308,66 @@ export type ClothPattern =
   | 'woven_linen'
   | 'quilted'
   | 'striped'
+  | 'vertical_stripes'
   | 'plaid'
-  | 'ornate_trim'
-  | 'camo'
-  | 'chainmail'
+  | 'polka'
+  | 'denim'
+  | 'knit'
   | 'worn_leather'
+  | 'camo'
+  | 'center_emblem'
+  | 'ornate_trim'
+  | 'herringbone'
+  | 'houndstooth'
+  | 'gingham'
+  | 'chevron'
+  | 'argyle'
+  | 'floral'
+  | 'stars'
+  | 'marble'
+  | 'tie_dye'
+  | 'circuit'
+  | 'pinstripe'
+  | 'terrazzo'
+  | 'chainmail'
   | 'scales';
+
+export type HairColorMode = 'solid' | 'ombre' | 'split' | 'streaks' | 'tips';
+
+export interface HairColorConfig {
+  mode: HairColorMode;
+  secondary: string;
+  root: string;
+  tip: string;
+  highlightStrength: number; // 0..1
+}
+
+export type MaterialSlotId =
+  | 'top'
+  | 'bottom'
+  | 'footwear'
+  | 'gloves'
+  | 'belt'
+  | 'cape'
+  | 'neckwear'
+  | 'helmet'
+  | 'eyewear'
+  | 'faceMask'
+  | 'earrings'
+  | 'pauldrons'
+  | 'backpack';
+
+export interface ItemMaterialConfig {
+  color: string;
+  secondaryColor?: string;
+  trimColor?: string;
+  pattern?: ClothPattern;
+  patternScale?: number; // 0.5..2.0
+  metallic?: number; // 0..1
+  roughness?: number; // 0..1
+}
+
+export type LightingPresetId = 'studio' | 'warm' | 'cool' | 'dramatic' | 'neutral';
 
 export type RenderProfileId =
   | 'ps1-authentic'
@@ -425,6 +492,7 @@ export interface FacialConfig {
   bangsStyle: BangsStyle;
   hairLength: number; // 0.6..1.5
   hairVolume: number; // 0.7..1.45
+  hairColor?: HairColorConfig;
   facialHair: FacialHairStyle;
 
   // Skin markings & makeup
@@ -440,6 +508,8 @@ export interface StyleConfig {
   legStyle: LegStyle;
   top: TopGarment;
   sleeveStyle: SleeveStyle;
+  topTucked?: boolean;
+  topPocket?: boolean;
   bottom: BottomGarment;
   footwear: FootwearStyle;
   gloves: GloveStyle;
@@ -448,6 +518,8 @@ export interface StyleConfig {
   neckwear: NeckwearStyle;
   helmet: HelmetStyle;
   eyewear: EyewearStyle;
+  faceMask?: FaceMaskStyle;
+  earrings?: EarringStyle;
   pauldrons: PauldronStyle;
   backpack: BackpackStyle;
 }
@@ -461,6 +533,7 @@ export interface VisualConfig {
   weathering: number; // 0..1
   skinDetail: number; // 0..1
   palette: ColorPalette;
+  materials?: Partial<Record<MaterialSlotId, Partial<ItemMaterialConfig>>>;
   shader: RetroShaderSettings;
 }
 

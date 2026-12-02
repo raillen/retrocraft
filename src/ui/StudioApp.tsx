@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Blend,
   Bone,
   Boxes,
   Camera,
@@ -7,9 +8,11 @@ import {
   Download,
   Grid3X3,
   HelpCircle,
+  Layers,
   Maximize2,
   Moon,
   Network,
+  Palette,
   PanelRightClose,
   PanelRightOpen,
   Pause,
@@ -17,10 +20,14 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Shirt,
   Shuffle,
   SlidersHorizontal,
+  Smile,
   Sun,
+  SunMedium,
   Undo2,
+  UserRound,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -43,6 +50,7 @@ import type {
   AnimationClipId,
   BuiltCharacterAsset,
   CharacterDefinition,
+  LightingPresetId,
   ModelingTierId,
   RenderProfileId,
 } from '../domain/types';
@@ -58,12 +66,20 @@ import { VisualTab } from './tabs/VisualTab';
 
 type InspectorTabId = 'models' | 'anatomy' | 'face' | 'style' | 'visual';
 
-const TABS: Array<{ id: InspectorTabId; label: string }> = [
-  { id: 'models', label: 'Modelos' },
-  { id: 'anatomy', label: 'Corpo' },
-  { id: 'face', label: 'Rosto' },
-  { id: 'style', label: 'Roupas' },
-  { id: 'visual', label: 'Visual' },
+const TABS: Array<{ id: InspectorTabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'models', label: 'Modelos', icon: Layers },
+  { id: 'anatomy', label: 'Corpo', icon: UserRound },
+  { id: 'face', label: 'Rosto', icon: Smile },
+  { id: 'style', label: 'Roupas', icon: Shirt },
+  { id: 'visual', label: 'Visual', icon: Palette },
+];
+
+const LIGHTING_OPTIONS: Array<{ id: LightingPresetId; label: string }> = [
+  { id: 'studio', label: 'Luz Estúdio' },
+  { id: 'warm', label: 'Luz Quente' },
+  { id: 'cool', label: 'Luz Fria' },
+  { id: 'dramatic', label: 'Dramática' },
+  { id: 'neutral', label: 'Neutra' },
 ];
 
 const CLIPS: Array<{ id: AnimationClipId; label: string }> = [
@@ -91,6 +107,12 @@ declare global {
       armChainCount: number;
       validationPassed: boolean;
       geometryHash: string;
+      atlasHash: string;
+      helmet: string;
+      eyewear: string;
+      faceMask: string;
+      earrings: string;
+      customMaterialSlots: string[];
       setBlinkOverride?: (amount: number | null) => void;
     };
   }
@@ -116,6 +138,8 @@ export const StudioApp: React.FC = () => {
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [showSockets, setShowSockets] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
+  const [lightingPreset, setLightingPreset] = useState<LightingPresetId>('studio');
+  const [transparentBg, setTransparentBg] = useState(false);
   const [clipId, setClipId] = useState<AnimationClipId>('idle');
   const [isPlaying, setIsPlaying] = useState(true);
   const [playbackFps, setPlaybackFps] = useState<12 | 15 | 30 | 60>(30);
@@ -149,6 +173,12 @@ export const StudioApp: React.FC = () => {
       armChainCount: asset.morphology.capabilities.armChainCount,
       validationPassed: asset.validation.passed,
       geometryHash: asset.geometryHash,
+      atlasHash: asset.atlas.hash,
+      helmet: asset.definition.style.helmet,
+      eyewear: asset.definition.style.eyewear,
+      faceMask: asset.definition.style.faceMask ?? 'none',
+      earrings: asset.definition.style.earrings ?? 'none',
+      customMaterialSlots: Object.keys(asset.definition.visual.materials ?? {}),
       setBlinkOverride: (amount: number | null) => viewportRef.current?.setBlinkOverride(amount),
     };
   }, [asset]);
@@ -288,6 +318,8 @@ export const StudioApp: React.FC = () => {
       clipId,
       isPlaying,
       playbackFps,
+      lightingPreset,
+      transparentBg,
     });
     viewportRef.current = vp;
     return () => {
@@ -318,6 +350,8 @@ export const StudioApp: React.FC = () => {
       clipId,
       isPlaying,
       playbackFps,
+      lightingPreset,
+      transparentBg,
     });
   }, [
     theme,
@@ -329,6 +363,8 @@ export const StudioApp: React.FC = () => {
     clipId,
     isPlaying,
     playbackFps,
+    lightingPreset,
+    transparentBg,
   ]);
 
   // Global keyboard shortcuts & accessible viewport camera controls
@@ -426,9 +462,13 @@ export const StudioApp: React.FC = () => {
       </a>
 
       {/* LEFT / MAIN 3D STUDIO VIEWPORT */}
-      <main className="relative flex-1 min-w-0 h-full overflow-hidden">
+      <main
+        className={`relative flex-1 min-w-0 h-full overflow-hidden ${
+          transparentBg ? 'alpha-checkerboard' : ''
+        }`}
+      >
         {/* WebGL Canvas Container */}
-        <div ref={viewportHostRef} className="w-full h-full" />
+        <div ref={viewportHostRef} data-testid="studio-viewport" className="w-full h-full" />
 
         {/* Live status feedback toast (ARIA polite) */}
         <div aria-live="polite" aria-atomic="true" className="pointer-events-none fixed top-16 left-1/2 -translate-x-1/2 z-40">
@@ -485,7 +525,7 @@ export const StudioApp: React.FC = () => {
                 <strong className="text-[#17212b] dark:text-white">{definition.nodes.length}</strong>{' '}
                 nós
               </span>
-              <span className="pl-2 2xl:px-2 whitespace-nowrap">
+              <span className="hidden 2xl:inline px-2 whitespace-nowrap">
                 <strong className="text-[#17212b] dark:text-white">
                   {asset.skeleton.bones.length}
                 </strong>{' '}
@@ -494,6 +534,31 @@ export const StudioApp: React.FC = () => {
               <span className="hidden 2xl:inline pl-2 whitespace-nowrap">
                 <strong className="text-[#17212b] dark:text-white">{meshKb}</strong> KB
               </span>
+            </div>
+
+            {/* Lighting Preset Selector (CharsCraft Studio Style) */}
+            <div className="pointer-events-auto hidden xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-1 shrink-0">
+              <SunMedium className="w-3.5 h-3.5 text-[#0f6858] dark:text-[#2dd4bf] shrink-0" />
+              <label htmlFor="viewport-lighting-select" className="sr-only">
+                Iluminação do estúdio
+              </label>
+              <select
+                id="viewport-lighting-select"
+                value={lightingPreset}
+                onChange={(e) => setLightingPreset(e.target.value as LightingPresetId)}
+                title="Iluminação do estúdio"
+                className="h-8 bg-transparent text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1] focus:outline-none"
+              >
+                {LIGHTING_OPTIONS.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    className="bg-white dark:bg-[#171d28] text-[#17212b] dark:text-[#e6edf5]"
+                  >
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -567,6 +632,21 @@ export const StudioApp: React.FC = () => {
             </div>
 
             <div className="pointer-events-auto flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5">
+              <button
+                type="button"
+                onClick={() => setTransparentBg((v) => !v)}
+                aria-pressed={transparentBg}
+                title={transparentBg ? 'Desativar fundo transparente (Alpha)' : 'Ativar fundo transparente (Alpha PNG)'}
+                aria-label="Alternar fundo transparente Alpha"
+                className={`h-8 px-2 rounded-md flex items-center gap-1 text-[11px] font-semibold transition-colors ${
+                  transparentBg
+                    ? 'bg-[#0f6858]/15 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <Blend className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Alpha</span>
+              </button>
               <button
                 type="button"
                 onClick={handleScreenshot}
@@ -865,14 +945,15 @@ export const StudioApp: React.FC = () => {
           </div>
         </header>
 
-        {/* Accessible Tablist (5 Underlined Studio Tabs) */}
+        {/* Accessible Tablist (5 CharsCraft-Style Icon + Label Studio Tabs) */}
         <div
           role="tablist"
           aria-label="Seções de personalização"
-          className="grid grid-cols-5 border-b border-[#e2e8f0] dark:border-[#242e40] px-1.5 shrink-0 bg-[#fafcfe] dark:bg-[#141a24]"
+          className="grid grid-cols-5 border-b border-[#e2e8f0] dark:border-[#242e40] px-1 shrink-0 bg-[#fafcfe] dark:bg-[#141a24]"
         >
           {TABS.map((tab, idx) => {
             const active = activeTab === tab.id;
+            const Icon = tab.icon;
             return (
               <button
                 key={tab.id}
@@ -884,13 +965,14 @@ export const StudioApp: React.FC = () => {
                 tabIndex={active ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
                 onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`relative h-10 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`relative py-2 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                   active
                     ? 'text-[#0f6858] dark:text-[#2dd4bf]'
                     : 'text-[#53667a] dark:text-[#8f9fb3] hover:text-[#17212b] dark:hover:text-[#e6edf5]'
                 }`}
               >
-                {tab.label}
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
                 {active && (
                   <span
                     aria-hidden="true"

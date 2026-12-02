@@ -617,11 +617,9 @@ function buildLegLimb(
   const footUv =
     footwear === 'none'
       ? ATLAS_REGIONS.skin.uv
-      : footwear === 'armored_boots'
-        ? ATLAS_REGIONS.metal.uv
-        : footwear === 'sneakers'
-          ? ATLAS_REGIONS.primaryCloth.uv
-          : ATLAS_REGIONS.accent.uv;
+      : footwear === 'hooves'
+        ? ATLAS_REGIONS.accent.uv
+        : ATLAS_REGIONS.footwear.uv;
 
   if (isHoof) {
     // Cloven bovine hoof with subtle front cleft

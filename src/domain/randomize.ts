@@ -1,3 +1,4 @@
+import { enforceHeadgearConstraints } from './headgearRules';
 import { createSeededStream, formatSeedToken } from './prng';
 import { cloneCharacterDefinition } from './presets';
 import type {
@@ -9,10 +10,12 @@ import type {
   CapeStyle,
   CharacterDefinition,
   ClothPattern,
+  EarringStyle,
   EarStyle,
   EyeHighlightStyle,
   EyeShape,
   EyewearStyle,
+  FaceMaskStyle,
   FacePaintStyle,
   FacialHairStyle,
   FootwearStyle,
@@ -109,6 +112,8 @@ const TOPS: TopGarment[] = [
   'tshirt',
   'tunic',
   'shirt_collar',
+  'sweater',
+  'tank_top',
   'vest',
   'jacket',
   'hoodie',
@@ -117,6 +122,8 @@ const TOPS: TopGarment[] = [
   'chainmail',
   'robe',
   'crop_top',
+  'dress_casual',
+  'dress_long',
 ];
 const SLEEVES: SleeveStyle[] = ['auto', 'auto', 'sleeveless', 'short', 'three_quarter', 'long', 'flared'];
 const BOTTOMS: BottomGarment[] = [
@@ -135,20 +142,76 @@ const GLOVES: GloveStyle[] = ['none', 'fingerless', 'leather_gloves', 'bracers',
 const BELTS: BeltStyle[] = ['none', 'leather_belt', 'utility_belt', 'sash', 'armor_tassets'];
 const CAPES: CapeStyle[] = ['none', 'none', 'short_cape', 'long_cape', 'shoulder_mantle', 'tattered_cape'];
 const NECKWEAR: NeckwearStyle[] = ['none', 'none', 'scarf', 'necklace', 'choker', 'collar_fur'];
-const HELMETS: HelmetStyle[] = ['none', 'none', 'none', 'knight_helm', 'open_helm', 'hood', 'wizard_hat', 'beanie', 'bandana', 'cap', 'crown', 'visor'];
-const EYEWEAR: EyewearStyle[] = ['none', 'none', 'none', 'glasses_round', 'glasses_rect', 'sunglasses', 'eyepatch', 'monocle', 'face_mask'];
+const HELMETS: HelmetStyle[] = [
+  'none',
+  'none',
+  'none',
+  'knight_helm',
+  'helmet_sci_fi',
+  'open_helm',
+  'hood',
+  'wizard_hat',
+  'beanie',
+  'bandana',
+  'headband',
+  'cap',
+  'beret',
+  'tophat',
+  'crown',
+];
+const EYEWEAR: EyewearStyle[] = [
+  'none',
+  'none',
+  'none',
+  'glasses_round',
+  'glasses_rect',
+  'sunglasses',
+  'aviator',
+  'visor',
+  'eyepatch',
+  'monocle',
+];
+const FACE_MASKS: FaceMaskStyle[] = ['none', 'none', 'none', 'none', 'urban_mask', 'bandana_mask', 'tech_mask'];
+const EARRINGS: EarringStyle[] = ['none', 'none', 'none', 'studs', 'hoops', 'drops'];
 const PAULDRONS: PauldronStyle[] = ['none', 'none', 'leather', 'plate', 'spiked', 'asymmetric'];
-const BACKPACKS: BackpackStyle[] = ['none', 'none', 'adventurer_pack', 'quiver', 'shield_back', 'sword_back', 'wings_bat', 'wings_angel'];
+const BACKPACKS: BackpackStyle[] = [
+  'none',
+  'none',
+  'adventurer_pack',
+  'quiver',
+  'shield_back',
+  'sword_back',
+  'wings_bat',
+  'wings_angel',
+  'jetpack',
+];
 const CLOTH_PATTERNS: ClothPattern[] = [
   'solid_shaded',
   'woven_linen',
   'quilted',
   'striped',
+  'vertical_stripes',
   'plaid',
-  'ornate_trim',
-  'camo',
-  'chainmail',
+  'polka',
+  'denim',
+  'knit',
   'worn_leather',
+  'camo',
+  'center_emblem',
+  'ornate_trim',
+  'herringbone',
+  'houndstooth',
+  'gingham',
+  'chevron',
+  'argyle',
+  'floral',
+  'stars',
+  'marble',
+  'tie_dye',
+  'circuit',
+  'pinstripe',
+  'terrazzo',
+  'chainmail',
   'scales',
 ];
 
@@ -274,6 +337,8 @@ export function randomizeCharacter(
   if (unlocked('style.neckwear')) next.style.neckwear = rng.pick(NECKWEAR);
   if (unlocked('style.helmet')) next.style.helmet = rng.pick(HELMETS);
   if (unlocked('style.eyewear')) next.style.eyewear = rng.pick(EYEWEAR);
+  if (unlocked('style.faceMask')) next.style.faceMask = rng.pick(FACE_MASKS);
+  if (unlocked('style.earrings')) next.style.earrings = rng.pick(EARRINGS);
   if (unlocked('style.pauldrons')) next.style.pauldrons = rng.pick(PAULDRONS);
   if (unlocked('style.backpack')) next.style.backpack = rng.pick(BACKPACKS);
   if (unlocked('visual.clothPattern')) next.visual.clothPattern = rng.pick(CLOTH_PATTERNS);
@@ -293,7 +358,10 @@ export function randomizeCharacter(
     next.visual.palette.eye = eye;
     next.visual.palette.eyeSecondary = rng.next() > 0.85 ? rng.pick(EYE_SWATCHES) : eye;
     next.visual.palette.accent = rng.pick(TRIM_SWATCHES);
+    // Clear per-slot material overrides when palette is unlocked so random looks stay cohesive
+    next.visual.materials = {};
   }
 
+  enforceHeadgearConstraints(next);
   return next;
 }

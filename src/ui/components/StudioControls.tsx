@@ -95,6 +95,8 @@ interface SelectControlProps<T extends string> {
   options: ReadonlyArray<{ value: T; label: string }>;
   lockKey?: string;
   locked?: boolean;
+  disabled?: boolean;
+  disabledReason?: string;
   onToggleLock?: (key: string) => void;
   onChange: (value: T) => void;
 }
@@ -105,42 +107,60 @@ export function SelectControl<T extends string>({
   options,
   lockKey,
   locked = false,
+  disabled = false,
+  disabledReason,
   onToggleLock,
   onChange,
 }: SelectControlProps<T>) {
   const id = useId();
+  const isDisabled = locked || disabled;
   return (
     <div className="py-1.5">
       <div className="flex items-center justify-between gap-2 mb-1">
         <label
           htmlFor={id}
-          className="text-xs font-medium text-[#2c3b4a] dark:text-[#cbd5e1]"
+          className={`text-xs font-medium ${
+            disabled
+              ? 'text-[#7b8da0] dark:text-[#6b7b90]'
+              : 'text-[#2c3b4a] dark:text-[#cbd5e1]'
+          }`}
         >
           {label}
         </label>
-        {lockKey && onToggleLock && (
-          <button
-            type="button"
-            onClick={() => onToggleLock(lockKey)}
-            aria-pressed={locked}
-            aria-label={locked ? `Desbloquear ${label}` : `Travar ${label}`}
-            title={locked ? 'Travado contra aleatorização' : 'Travar parâmetro'}
-            className={`p-1 rounded transition-colors ${
-              locked
-                ? 'text-[#0f6858] dark:text-[#2dd4bf] bg-[#0f6858]/10 dark:bg-[#14967f]/20'
-                : 'text-[#64748b] hover:text-[#17212b] dark:text-[#7f90a6] dark:hover:text-[#e6edf5] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
-            }`}
-          >
-            {locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {disabled && disabledReason && (
+            <span
+              title={disabledReason}
+              className="text-[10px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              Bloqueado
+            </span>
+          )}
+          {lockKey && onToggleLock && !disabled && (
+            <button
+              type="button"
+              onClick={() => onToggleLock(lockKey)}
+              aria-pressed={locked}
+              aria-label={locked ? `Desbloquear ${label}` : `Travar ${label}`}
+              title={locked ? 'Travado contra aleatorização' : 'Travar parâmetro'}
+              className={`p-1 rounded transition-colors ${
+                locked
+                  ? 'text-[#0f6858] dark:text-[#2dd4bf] bg-[#0f6858]/10 dark:bg-[#14967f]/20'
+                  : 'text-[#64748b] hover:text-[#17212b] dark:text-[#7f90a6] dark:hover:text-[#e6edf5] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+              }`}
+            >
+              {locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+            </button>
+          )}
+        </div>
       </div>
       <select
         id={id}
         value={value}
-        disabled={locked}
+        disabled={isDisabled}
+        title={disabled ? disabledReason : undefined}
         onChange={(e) => onChange(e.target.value as T)}
-        className="w-full h-9 px-2.5 text-xs font-medium rounded-md border border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1e2636] text-[#17212b] dark:text-[#e6edf5] disabled:opacity-50"
+        className="w-full h-9 px-2.5 text-xs font-medium rounded-md border border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1e2636] text-[#17212b] dark:text-[#e6edf5] disabled:opacity-50 disabled:cursor-not-allowed"
       >
         {options.map((opt) => (
           <option key={opt.value} value={opt.value}>

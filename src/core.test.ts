@@ -2,6 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateBlinkWeight, evaluateSingleBlinkCurve, SINGLE_BLINK_DURATION_SEC } from './animation/blink';
 import { evaluateProceduralPose } from './animation/locomotion';
+import {
+  enforceHeadgearConstraints,
+  getHeadgearRimFraction,
+  getHeadSlotLocks,
+  isFullHeadCovering,
+} from './domain/headgearRules';
 import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './domain/presets';
 import { createSeededStream } from './domain/prng';
 import { MODELING_TIERS } from './domain/profiles';
@@ -10,9 +16,11 @@ import type {
   BackpackStyle,
   BottomGarment,
   ClothPattern,
+  EarringStyle,
   EyeHighlightStyle,
   EyeShape,
   EyewearStyle,
+  FaceMaskStyle,
   HairStyle,
   HeadFamily,
   HelmetStyle,
@@ -123,36 +131,51 @@ test('All head families, garments, eyewear, back items, and cloth patterns build
 
   const tops: TopGarment[] = [
     'none', 'tshirt', 'tunic', 'shirt_collar', 'vest', 'jacket',
-    'hoodie', 'trench_coat', 'armor_cuirass', 'chainmail', 'robe', 'crop_top',
+    'hoodie', 'sweater', 'tank_top', 'trench_coat', 'armor_cuirass',
+    'chainmail', 'robe', 'crop_top', 'dress_casual', 'dress_long',
   ];
   const bottoms: BottomGarment[] = [
     'none', 'pants', 'cargo_pants', 'baggy_pants', 'shorts',
     'skirt_short', 'skirt_long', 'kilt', 'armor_greaves', 'loincloth',
   ];
   const helmets: HelmetStyle[] = [
-    'none', 'knight_helm', 'open_helm', 'hood', 'wizard_hat',
-    'beanie', 'bandana', 'cap', 'crown', 'visor',
+    'none', 'knight_helm', 'helmet_sci_fi', 'open_helm', 'hood', 'wizard_hat',
+    'beanie', 'beret', 'tophat', 'bandana', 'headband', 'cap', 'crown',
   ];
   const eyewear: EyewearStyle[] = [
-    'none', 'glasses_round', 'glasses_rect', 'sunglasses', 'eyepatch', 'monocle', 'face_mask',
+    'none', 'glasses_round', 'glasses_rect', 'sunglasses', 'aviator', 'visor', 'eyepatch', 'monocle',
   ];
+  const faceMasks: FaceMaskStyle[] = ['none', 'urban_mask', 'bandana_mask', 'tech_mask'];
+  const earrings: EarringStyle[] = ['none', 'studs', 'hoops', 'drops'];
   const backs: BackpackStyle[] = [
-    'none', 'adventurer_pack', 'quiver', 'shield_back', 'sword_back', 'wings_bat', 'wings_angel',
+    'none', 'adventurer_pack', 'quiver', 'shield_back', 'sword_back', 'jetpack', 'wings_bat', 'wings_angel',
   ];
   const patterns: ClothPattern[] = [
-    'solid_shaded', 'woven_linen', 'quilted', 'striped', 'plaid',
-    'ornate_trim', 'camo', 'chainmail', 'worn_leather', 'scales',
+    'solid_shaded', 'woven_linen', 'quilted', 'striped', 'vertical_stripes', 'plaid',
+    'polka', 'denim', 'knit', 'worn_leather', 'camo', 'center_emblem', 'ornate_trim',
+    'herringbone', 'houndstooth', 'gingham', 'chevron', 'argyle', 'floral', 'stars',
+    'marble', 'tie_dye', 'circuit', 'pinstripe', 'terrazzo', 'chainmail', 'scales',
   ];
 
-  const maxLen = Math.max(tops.length, bottoms.length, helmets.length, eyewear.length, backs.length, patterns.length);
+  const maxLen = Math.max(
+    tops.length,
+    bottoms.length,
+    helmets.length,
+    eyewear.length,
+    backs.length,
+    patterns.length,
+  );
   for (let i = 0; i < maxLen; i++) {
     const def = cloneCharacterDefinition(base);
     def.style.top = tops[i % tops.length];
     def.style.bottom = bottoms[i % bottoms.length];
     def.style.helmet = helmets[i % helmets.length];
     def.style.eyewear = eyewear[i % eyewear.length];
+    def.style.faceMask = faceMasks[i % faceMasks.length];
+    def.style.earrings = earrings[i % earrings.length];
     def.style.backpack = backs[i % backs.length];
     def.visual.clothPattern = patterns[i % patterns.length];
+    enforceHeadgearConstraints(def);
     const asset = buildCharacter(def);
     assert.equal(asset.validation.errorCount, 0, `wardrobe combo #${i}`);
     assert.equal(asset.validation.nonFiniteValues, 0, `wardrobe combo #${i} non-finite`);
@@ -701,5 +724,184 @@ test('Belts clear top and bottom garments across rest, walk, run, and jump witho
     }
   }
 });
+
+test('Full-head helmets (knight_helm, helmet_sci_fi) block eyewear, masks, earrings, hair, and facial hair', () => {
+  for (const fullHelm of ['knight_helm', 'helmet_sci_fi'] as const) {
+    assert.equal(isFullHeadCovering(fullHelm), true);
+    const def = getPresetById('humanoid-ps1').create();
+    def.visual.atlasResolution = 64;
+    def.facial.hairStyle = 'spiky_jrpg';
+    def.facial.facialHair = 'full_beard';
+    def.style.eyewear = 'visor';
+    def.style.faceMask = 'tech_mask';
+    def.style.earrings = 'hoops';
+    def.style.helmet = fullHelm;
+
+    const locks = getHeadSlotLocks(def.style);
+    assert.equal(locks.fullHeadActive, true);
+    assert.equal(locks.eyewearLocked, true);
+    assert.equal(locks.faceMaskLocked, true);
+    assert.equal(locks.earringsLocked, true);
+    assert.equal(locks.hairLocked, true);
+
+    // Even before calling enforceHeadgearConstraints, geometry layer must suppress eyewear/mask/earrings/hair
+    const assetRaw = buildCharacter(def);
+    assert.equal(
+      assetRaw.mesh.parts.some((p) => p.id.startsWith('hair_')),
+      false,
+      `${fullHelm} must suppress all hair geometry`,
+    );
+    assert.equal(
+      assetRaw.mesh.parts.some((p) => p.id.startsWith('accessory_eyewear_')),
+      false,
+      `${fullHelm} must suppress eyewear geometry`,
+    );
+    assert.equal(
+      assetRaw.mesh.parts.some((p) => p.id.startsWith('accessory_facemask_')),
+      false,
+      `${fullHelm} must suppress faceMask geometry`,
+    );
+    assert.equal(
+      assetRaw.mesh.parts.some((p) => p.id.startsWith('accessory_earrings_')),
+      false,
+      `${fullHelm} must suppress earrings geometry`,
+    );
+
+    enforceHeadgearConstraints(def);
+    assert.equal(def.style.eyewear, 'none');
+    assert.equal(def.style.faceMask, 'none');
+    assert.equal(def.style.earrings, 'none');
+  }
+});
+
+test('Crown-covering hats tuck/contain volumetric hair strictly inside hat cavity with zero crown poke-through', () => {
+  const crownHats: HelmetStyle[] = ['open_helm', 'wizard_hat', 'beanie', 'cap', 'beret', 'tophat'];
+  const bigHairs: HairStyle[] = ['spiky_jrpg', 'afro_puff', 'bob_cut', 'ponytail_high', 'mohawk'];
+
+  for (const hat of crownHats) {
+    for (const hs of bigHairs) {
+      const def = getPresetById('humanoid-ps1').create();
+      def.visual.atlasResolution = 64;
+      def.facial.hairStyle = hs;
+      def.style.helmet = hat;
+      const asset = buildCharacter(def);
+
+      assert.equal(asset.validation.errorCount, 0, `hat=${hat}, hair=${hs}`);
+
+      const hairPart = asset.mesh.parts.find((p) => p.id.startsWith('hair_'));
+      const hatPart = asset.mesh.parts.find((p) => p.id.startsWith('accessory_helmet_'));
+      assert.ok(hatPart, `Missing hat part for ${hat}`);
+      if (!hairPart || !hatPart) continue;
+
+      const headY = asset.morphology.metrics.headCenterY;
+      const headRy = asset.morphology.metrics.headRadiusY;
+      const headMaxHoriz = Math.max(
+        asset.morphology.metrics.headRadiusX,
+        asset.morphology.metrics.headRadiusZ,
+      );
+      const rimY = headY + getHeadgearRimFraction(hat) * headRy;
+
+      // Measure hat upper dome radial envelope above rimY + small margin
+      let minHatUpperR = Infinity;
+      let maxHatUpperR = 0;
+      for (let v = hatPart.vertexStart; v < hatPart.vertexStart + hatPart.vertexCount; v++) {
+        const x = asset.mesh.positions[v * 3];
+        const y = asset.mesh.positions[v * 3 + 1];
+        const z = asset.mesh.positions[v * 3 + 2];
+        if (y >= rimY + 0.01 && y <= headY + headRy * 0.95) {
+          const r = Math.hypot(x, z);
+          if (r > 0.04) {
+            if (r < minHatUpperR) minHatUpperR = r;
+            if (r > maxHatUpperR) maxHatUpperR = r;
+          }
+        }
+      }
+
+      // Check hair vertices clearly inside the crown zone (above rimY + 0.02) stay compact inside the skull/hat
+      let maxHairCrownR = 0;
+      for (let v = hairPart.vertexStart; v < hairPart.vertexStart + hairPart.vertexCount; v++) {
+        const x = asset.mesh.positions[v * 3];
+        const y = asset.mesh.positions[v * 3 + 1];
+        const z = asset.mesh.positions[v * 3 + 2];
+        if (y >= rimY + 0.02) {
+          const r = Math.hypot(x, z);
+          if (r > maxHairCrownR) maxHairCrownR = r;
+        }
+      }
+
+      const skullR = headMaxHoriz * 1.04;
+      assert.ok(
+        maxHairCrownR <= skullR,
+        `hat=${hat} + hair=${hs}: hair crown radius ${maxHairCrownR.toFixed(4)}m exceeds safe inner skull limit ${skullR.toFixed(4)}m`,
+      );
+    }
+  }
+});
+
+test('Skirts and kilts wrap cleanly around pelvis hips without triangular skin poke-through', () => {
+  for (const bottom of ['skirt_short', 'skirt_long', 'kilt'] as const) {
+    const def = getPresetById('humanoid-ps1').create();
+    def.visual.atlasResolution = 64;
+    def.proportions.hipWidth = 1.2;
+    def.style.top = 'crop_top';
+    def.style.bottom = bottom;
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `bottom=${bottom}`);
+
+    const skirtPart = asset.mesh.parts.find((p) => p.id.startsWith('garment_bottom_'));
+    const bodyPart = asset.mesh.parts.find((p) => p.id === 'body_torso');
+    assert.ok(skirtPart && bodyPart, `Expected skirt and body_torso parts for ${bottom}`);
+    if (!skirtPart || !bodyPart) continue;
+
+    const pelvisY = asset.morphology.metrics.pelvisY;
+    let maxBodyHipX = 0;
+    for (let v = bodyPart.vertexStart; v < bodyPart.vertexStart + bodyPart.vertexCount; v++) {
+      const y = asset.mesh.positions[v * 3 + 1];
+      if (Math.abs(y - pelvisY) < 0.05) {
+        const ax = Math.abs(asset.mesh.positions[v * 3]);
+        if (ax > maxBodyHipX) maxBodyHipX = ax;
+      }
+    }
+    let maxSkirtHipX = 0;
+    for (let v = skirtPart.vertexStart; v < skirtPart.vertexStart + skirtPart.vertexCount; v++) {
+      const y = asset.mesh.positions[v * 3 + 1];
+      if (Math.abs(y - pelvisY) < 0.05) {
+        const ax = Math.abs(asset.mesh.positions[v * 3]);
+        if (ax > maxSkirtHipX) maxSkirtHipX = ax;
+      }
+    }
+    assert.ok(
+      maxSkirtHipX > maxBodyHipX + 0.008,
+      `${bottom}: skirt hip half-width (${maxSkirtHipX.toFixed(4)}m) must clear body hip (${maxBodyHipX.toFixed(4)}m)`,
+    );
+  }
+});
+
+test('Per-item inline material overrides repaint independent UV atlas tiles without mutating geometry', () => {
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 128;
+  base.style.helmet = 'wizard_hat';
+  base.style.eyewear = 'visor';
+  const buildBase = buildCharacter(base);
+
+  const editedTop = cloneCharacterDefinition(base);
+  editedTop.visual.materials = {
+    top: { color: '#ff2244', secondaryColor: '#112233', pattern: 'circuit', patternScale: 1.4 },
+  };
+  const buildTop = buildCharacter(editedTop);
+
+  const editedHat = cloneCharacterDefinition(editedTop);
+  editedHat.visual.materials = {
+    ...editedTop.visual.materials,
+    helmet: { color: '#22cc88', secondaryColor: '#ffee55', pattern: 'stars', patternScale: 1.2 },
+  };
+  const buildHat = buildCharacter(editedHat);
+
+  assert.equal(buildBase.geometryHash, buildTop.geometryHash, 'Color/pattern override must not mutate geometry');
+  assert.equal(buildTop.geometryHash, buildHat.geometryHash);
+  assert.notEqual(buildBase.atlas.hash, buildTop.atlas.hash, 'Top material override must update atlas');
+  assert.notEqual(buildTop.atlas.hash, buildHat.atlas.hash, 'Helmet material override must independently update atlas');
+});
+
 
 

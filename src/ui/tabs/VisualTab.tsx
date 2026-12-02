@@ -1,14 +1,14 @@
 import React from 'react';
-import { Check, Lock, Unlock } from 'lucide-react';
+import { Check, Lock, RotateCcw, Unlock } from 'lucide-react';
 import { MODELING_TIER_LIST } from '../../domain/profiles';
 import type {
   AtlasResolution,
   BuiltCharacterAsset,
   CharacterDefinition,
-  ClothPattern,
   ColorPalette,
   ModelingTierId,
 } from '../../domain/types';
+import { CLOTH_PATTERN_OPTIONS } from '../components/ItemStyleControls';
 import {
   AtlasPreviewCanvas,
   SectionGroup,
@@ -31,19 +31,6 @@ const ATLAS_SIZES: Array<{ value: '64' | '128' | '256' | '512' | '1024'; label: 
   { value: '256', label: '256 × 256 (PS1 Autêntico)' },
   { value: '512', label: '512 × 512 (N64 / Dreamcast)' },
   { value: '1024', label: '1024 × 1024 (Retrô HD · Quake/HL1)' },
-];
-
-const CLOTH_PATTERNS: Array<{ value: ClothPattern; label: string }> = [
-  { value: 'solid_shaded', label: 'Liso com dobras pintadas' },
-  { value: 'woven_linen', label: 'Linho trançado artesanal' },
-  { value: 'quilted', label: 'Acolchoado em losangos (Gambeson)' },
-  { value: 'striped', label: 'Listrado clássico' },
-  { value: 'plaid', label: 'Xadrez escocês (Tartan)' },
-  { value: 'ornate_trim', label: 'Brocado com bordado dourado' },
-  { value: 'camo', label: 'Camuflagem tática' },
-  { value: 'chainmail', label: 'Cota de malha metálica' },
-  { value: 'worn_leather', label: 'Couro curtido granulado' },
-  { value: 'scales', label: 'Escamas dracônicas' },
 ];
 
 const PALETTE_FIELDS: Array<{ key: keyof ColorPalette; label: string }> = [
@@ -231,18 +218,38 @@ export const VisualTab: React.FC<VisualTabProps> = ({
           <AtlasPreviewCanvas atlas={asset.atlas} />
 
           <SelectControl
-            label="Padrão de tecido / armadura"
+            label="Padrão global de tecido / armadura"
             value={vis.clothPattern}
-            options={CLOTH_PATTERNS}
+            options={CLOTH_PATTERN_OPTIONS}
             lockKey="visual.clothPattern"
             locked={lockedKeys.has('visual.clothPattern')}
             onToggleLock={onToggleLock}
             onChange={(val) =>
               onUpdateDefinition((draft) => {
                 draft.visual.clothPattern = val;
-              }, 'Padrão de tecido')
+              }, 'Padrão global de tecido')
             }
           />
+
+          {Object.keys(vis.materials ?? {}).length > 0 && (
+            <div className="flex items-center justify-between gap-2 p-2 rounded-md border border-[#0f6858]/30 dark:border-[#14967f]/40 bg-[#f4faf8] dark:bg-[#132225] text-[11px]">
+              <span className="text-[#1e2c3a] dark:text-[#d5e4e2]">
+                {Object.keys(vis.materials ?? {}).length} peça(s) com estilo individual
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateDefinition((draft) => {
+                    draft.visual.materials = {};
+                  }, 'Sincronizar peças com paleta global')
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#0f6858]/40 dark:border-[#2dd4bf]/40 text-[#0f6858] dark:text-[#2dd4bf] font-semibold text-[10px] hover:bg-[#0f6858]/10 shrink-0"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Sincronizar
+              </button>
+            </div>
+          )}
 
           <SliderControl
             label="Detalhe da trama / textura"

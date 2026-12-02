@@ -1,0 +1,364 @@
+import type {
+  CharacterDefinition,
+  ClothPattern,
+  EyewearStyle,
+  FaceMaskStyle,
+  HairStyle,
+  HelmetStyle,
+  ItemMaterialConfig,
+  MaterialSlotId,
+  StyleConfig,
+} from './types';
+
+export type HeadgearCoverageMode = 'none' | 'band' | 'crown_cover' | 'full_head';
+
+/**
+ * Classifies how each headgear piece interacts with the head, hair, and facial accessories.
+ * - 'full_head': encloses the entire head & face (blocks eyewear, face masks, earrings, hair, facial hair).
+ * - 'crown_cover': wraps the entire upper cranium/scalp (compresses hair crown & lifts/tucks bangs).
+ * - 'band': wraps around the brow/temples (dynamically expands to clear the active hairstyle's brow volume).
+ */
+export function getHeadgearCoverageMode(helmet: HelmetStyle): HeadgearCoverageMode {
+  switch (helmet) {
+    case 'none':
+      return 'none';
+    case 'knight_helm':
+    case 'helmet_sci_fi':
+      return 'full_head';
+    case 'open_helm':
+    case 'hood':
+    case 'wizard_hat':
+    case 'beanie':
+    case 'cap':
+    case 'beret':
+    case 'tophat':
+      return 'crown_cover';
+    case 'bandana':
+    case 'headband':
+    case 'crown':
+      return 'band';
+  }
+}
+
+export function isFullHeadCovering(helmet: HelmetStyle): boolean {
+  return getHeadgearCoverageMode(helmet) === 'full_head';
+}
+
+export interface HeadSlotLocks {
+  fullHeadActive: boolean;
+  eyewearLocked: boolean;
+  faceMaskLocked: boolean;
+  earringsLocked: boolean;
+  hairLocked: boolean;
+  facialHairLocked: boolean;
+  reason: string | null;
+}
+
+/**
+ * Returns which head-mounted slots are blocked by the currently equipped headgear.
+ */
+export function getHeadSlotLocks(style: Pick<StyleConfig, 'helmet'>): HeadSlotLocks {
+  const full = isFullHeadCovering(style.helmet);
+  const helmetLabel =
+    style.helmet === 'helmet_sci_fi' ? 'Capacete Sci-Fi' : 'Elmo fechado';
+  return {
+    fullHeadActive: full,
+    eyewearLocked: full,
+    faceMaskLocked: full,
+    earringsLocked: full,
+    hairLocked: full,
+    facialHairLocked: full,
+    reason: full
+      ? `Bloqueado pelo ${helmetLabel} (cobre toda a cabeça).`
+      : null,
+  };
+}
+
+/**
+ * Enforces headgear exclusivity constraints in-place on a mutable CharacterDefinition draft.
+ * When a full-head helmet is equipped, eyewear, face masks, and earrings are automatically cleared.
+ */
+export function enforceHeadgearConstraints(draft: CharacterDefinition): void {
+  if (isFullHeadCovering(draft.style.helmet)) {
+    draft.style.eyewear = 'none';
+    draft.style.faceMask = 'none';
+    draft.style.earrings = 'none';
+  }
+}
+
+/**
+ * Computes the vertical rim fraction (relative to headCenterY + rimFrac * headRy)
+ * where a crown-covering hat grips the skull, used by hair.ts to suppress/tuck hair cleanly underneath.
+ */
+export function getHeadgearRimFraction(helmet: HelmetStyle): number {
+  switch (helmet) {
+    case 'open_helm':
+      return 0.16;
+    case 'hood':
+      return 0.18;
+    case 'beanie':
+      return 0.3;
+    case 'cap':
+      return 0.38;
+    case 'beret':
+      return 0.44;
+    case 'wizard_hat':
+      return 0.46;
+    case 'tophat':
+      return 0.48;
+    default:
+      return 0.42;
+  }
+}
+
+/**
+ * Estimates the outward radial scale of the active hairstyle at the brow/temple line (y ≈ headY + 0.35 * headRy)
+ * so band-style headgear (bandana, headband, crown) wraps cleanly OUTSIDE the hair instead of sinking inside it.
+ */
+export function estimateHairBrowScale(hairStyle: HairStyle, hairVolume: number): number {
+  if (hairStyle === 'none') return 1.03;
+  const vol = Math.max(0.7, Math.min(1.45, hairVolume || 1.0));
+  const vFactor = 0.94 + vol * 0.08;
+  switch (hairStyle) {
+    case 'buzz_cut':
+      return 1.05 * vFactor;
+    case 'afro_puff':
+      return 1.28 * vFactor;
+    case 'dreadlocks':
+    case 'long_mane':
+      return 1.18 * vFactor;
+    case 'messy_shag':
+    case 'spiky_jrpg':
+    case 'pompadour':
+    case 'bob_cut':
+    case 'layered_shoulder':
+    case 'long_wavy':
+      return 1.14 * vFactor;
+    default:
+      return 1.11 * vFactor;
+  }
+}
+
+/**
+ * Resolves the effective material (primary color, secondary color, trim color, pattern, scale)
+ * for any garment or accessory slot, seamlessly falling back to the global character palette
+ * when no per-item override is set.
+ */
+export function resolveItemMaterial(
+  def: CharacterDefinition,
+  slot: MaterialSlotId,
+): Required<ItemMaterialConfig> {
+  const pal = def.visual.palette;
+  const globalPat = def.visual.clothPattern;
+  const override = def.visual.materials?.[slot];
+
+  const defaults: Record<MaterialSlotId, Required<ItemMaterialConfig>> = {
+    top: {
+      color: pal.primaryCloth,
+      secondaryColor: pal.secondaryCloth,
+      trimColor: pal.clothTrim,
+      pattern: globalPat,
+      patternScale: 1.0,
+      metallic:
+        def.style.top === 'armor_cuirass' || def.style.top === 'chainmail' ? 0.65 : 0.04,
+      roughness:
+        def.style.top === 'armor_cuirass' || def.style.top === 'chainmail' ? 0.35 : 0.85,
+    },
+    bottom: {
+      color: pal.secondaryCloth,
+      secondaryColor: pal.primaryCloth,
+      trimColor: pal.clothTrim,
+      pattern:
+        globalPat === 'plaid' ||
+        globalPat === 'camo' ||
+        globalPat === 'striped' ||
+        globalPat === 'vertical_stripes' ||
+        globalPat === 'denim' ||
+        globalPat === 'houndstooth' ||
+        globalPat === 'gingham'
+          ? globalPat
+          : globalPat === 'chainmail'
+            ? 'quilted'
+            : 'woven_linen',
+      patternScale: 1.0,
+      metallic: def.style.bottom === 'armor_greaves' ? 0.65 : 0.04,
+      roughness: def.style.bottom === 'armor_greaves' ? 0.35 : 0.86,
+    },
+    footwear: {
+      color: def.style.footwear === 'armored_boots' ? pal.metal : pal.accent,
+      secondaryColor: pal.secondaryCloth,
+      trimColor: pal.clothTrim,
+      pattern: def.style.footwear === 'armored_boots' ? 'solid_shaded' : 'worn_leather',
+      patternScale: 1.0,
+      metallic: def.style.footwear === 'armored_boots' ? 0.65 : 0.06,
+      roughness: def.style.footwear === 'armored_boots' ? 0.32 : 0.78,
+    },
+    gloves: {
+      color: def.style.gloves === 'gauntlets' ? pal.metal : pal.accent,
+      secondaryColor: pal.secondaryCloth,
+      trimColor: pal.clothTrim,
+      pattern: def.style.gloves === 'gauntlets' ? 'solid_shaded' : 'worn_leather',
+      patternScale: 1.0,
+      metallic: def.style.gloves === 'gauntlets' ? 0.65 : 0.05,
+      roughness: def.style.gloves === 'gauntlets' ? 0.32 : 0.8,
+    },
+    belt: {
+      color:
+        def.style.belt === 'armor_tassets'
+          ? pal.metal
+          : def.style.belt === 'sash'
+            ? pal.secondaryCloth
+            : pal.accent,
+      secondaryColor: pal.metal,
+      trimColor: pal.clothTrim,
+      pattern: def.style.belt === 'sash' ? 'woven_linen' : 'worn_leather',
+      patternScale: 1.0,
+      metallic: def.style.belt === 'armor_tassets' ? 0.55 : 0.12,
+      roughness: 0.72,
+    },
+    cape: {
+      color: pal.primaryCloth,
+      secondaryColor: pal.clothTrim,
+      trimColor: pal.clothTrim,
+      pattern: globalPat,
+      patternScale: 1.0,
+      metallic: 0.04,
+      roughness: 0.88,
+    },
+    neckwear: {
+      color: def.style.neckwear === 'collar_fur' ? pal.hair : pal.accent,
+      secondaryColor: pal.clothTrim,
+      trimColor: pal.metal,
+      pattern: def.style.neckwear === 'scarf' ? 'knit' : 'solid_shaded',
+      patternScale: 1.0,
+      metallic: def.style.neckwear === 'necklace' ? 0.7 : 0.04,
+      roughness: 0.8,
+    },
+    helmet: {
+      color:
+        def.style.helmet === 'knight_helm' ||
+        def.style.helmet === 'open_helm' ||
+        def.style.helmet === 'crown' ||
+        def.style.helmet === 'helmet_sci_fi'
+          ? pal.metal
+          : def.style.helmet === 'beanie'
+            ? pal.secondaryCloth
+            : def.style.helmet === 'bandana' || def.style.helmet === 'headband'
+              ? pal.accent
+              : pal.primaryCloth,
+      secondaryColor: pal.clothTrim,
+      trimColor: pal.accent,
+      pattern:
+        def.style.helmet === 'knight_helm' ||
+        def.style.helmet === 'open_helm' ||
+        def.style.helmet === 'crown' ||
+        def.style.helmet === 'helmet_sci_fi'
+          ? 'solid_shaded'
+          : def.style.helmet === 'beanie'
+            ? 'knit'
+            : globalPat,
+      patternScale: 1.0,
+      metallic:
+        def.style.helmet === 'knight_helm' ||
+        def.style.helmet === 'open_helm' ||
+        def.style.helmet === 'crown' ||
+        def.style.helmet === 'helmet_sci_fi'
+          ? 0.72
+          : 0.05,
+      roughness: 0.55,
+    },
+    eyewear: {
+      color: def.style.eyewear === 'eyepatch' ? pal.accent : pal.metal,
+      secondaryColor:
+        def.style.eyewear === 'visor'
+          ? pal.eye
+          : def.style.eyewear === 'sunglasses' || def.style.eyewear === 'aviator'
+            ? '#1d2430'
+            : '#8ec5e8',
+      trimColor: pal.clothTrim,
+      pattern: 'solid_shaded',
+      patternScale: 1.0,
+      metallic: 0.65,
+      roughness: 0.25,
+    },
+    faceMask: {
+      color: pal.secondaryCloth,
+      secondaryColor: pal.clothTrim,
+      trimColor: pal.accent,
+      pattern: def.style.faceMask === 'tech_mask' ? 'circuit' : 'woven_linen',
+      patternScale: 1.0,
+      metallic: def.style.faceMask === 'tech_mask' ? 0.35 : 0.04,
+      roughness: 0.8,
+    },
+    earrings: {
+      color: pal.clothTrim,
+      secondaryColor: pal.eye,
+      trimColor: pal.metal,
+      pattern: 'solid_shaded',
+      patternScale: 1.0,
+      metallic: 0.85,
+      roughness: 0.22,
+    },
+    pauldrons: {
+      color:
+        def.style.pauldrons === 'leather' ? pal.accent : pal.metal,
+      secondaryColor: pal.clothTrim,
+      trimColor: pal.accent,
+      pattern: def.style.pauldrons === 'leather' ? 'worn_leather' : 'solid_shaded',
+      patternScale: 1.0,
+      metallic: def.style.pauldrons === 'leather' ? 0.1 : 0.72,
+      roughness: def.style.pauldrons === 'leather' ? 0.75 : 0.32,
+    },
+    backpack: {
+      color:
+        def.style.backpack === 'shield_back' || def.style.backpack === 'sword_back'
+          ? pal.metal
+          : def.style.backpack === 'wings_angel'
+            ? pal.secondaryCloth
+            : pal.accent,
+      secondaryColor: pal.secondaryCloth,
+      trimColor: pal.clothTrim,
+      pattern:
+        def.style.backpack === 'adventurer_pack' || def.style.backpack === 'quiver'
+          ? 'worn_leather'
+          : 'solid_shaded',
+      patternScale: 1.0,
+      metallic:
+        def.style.backpack === 'shield_back' || def.style.backpack === 'sword_back' ? 0.65 : 0.08,
+      roughness: 0.7,
+    },
+  };
+
+  const base = defaults[slot];
+  if (!override) return base;
+  return {
+    color: override.color ?? base.color,
+    secondaryColor: override.secondaryColor ?? base.secondaryColor,
+    trimColor: override.trimColor ?? base.trimColor,
+    pattern: (override.pattern ?? base.pattern) as ClothPattern,
+    patternScale: override.patternScale ?? base.patternScale,
+    metallic: override.metallic ?? base.metallic,
+    roughness: override.roughness ?? base.roughness,
+  };
+}
+
+/**
+ * Helper to check if an eyewear style is valid in the eyewear category (including visor).
+ */
+export const VALID_EYEWEAR_STYLES: readonly EyewearStyle[] = [
+  'none',
+  'glasses_round',
+  'glasses_rect',
+  'sunglasses',
+  'aviator',
+  'visor',
+  'eyepatch',
+  'monocle',
+];
+
+export const VALID_FACE_MASK_STYLES: readonly FaceMaskStyle[] = [
+  'none',
+  'urban_mask',
+  'bandana_mask',
+  'tech_mask',
+];

@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertTriangle, Info } from 'lucide-react';
+import { AlertTriangle, Eraser, Info, ShieldAlert } from 'lucide-react';
+import { enforceHeadgearConstraints, getHeadSlotLocks } from '../../domain/headgearRules';
 import type {
   BackpackStyle,
   BeltStyle,
@@ -7,7 +8,9 @@ import type {
   BuiltCharacterAsset,
   CapeStyle,
   CharacterDefinition,
+  EarringStyle,
   EyewearStyle,
+  FaceMaskStyle,
   FootwearStyle,
   GloveStyle,
   HelmetStyle,
@@ -16,7 +19,8 @@ import type {
   SleeveStyle,
   TopGarment,
 } from '../../domain/types';
-import { SectionGroup, SelectControl } from '../components/StudioControls';
+import { ItemMaterialInline } from '../components/ItemStyleControls';
+import { SectionGroup, SelectControl, ToggleControl } from '../components/StudioControls';
 
 interface StyleTabProps {
   asset: BuiltCharacterAsset;
@@ -28,12 +32,16 @@ interface StyleTabProps {
 const TOP_OPTIONS: Array<{ value: TopGarment; label: string }> = [
   { value: 'none', label: 'Sem peça superior' },
   { value: 'tshirt', label: 'Camiseta ajustada' },
-  { value: 'tunic', label: 'Túnica de aventureiro' },
+  { value: 'tank_top', label: 'Regata (Tank Top)' },
+  { value: 'sweater', label: 'Suéter de gola redonda' },
   { value: 'shirt_collar', label: 'Camisa social com gola' },
+  { value: 'tunic', label: 'Túnica de aventureiro' },
   { value: 'vest', label: 'Colete aberto' },
   { value: 'jacket', label: 'Jaqueta com lapelas' },
   { value: 'hoodie', label: 'Moletom com capuz' },
   { value: 'trench_coat', label: 'Sobretudo / Trench Coat' },
+  { value: 'dress_casual', label: 'Vestido casual (peça única)' },
+  { value: 'dress_long', label: 'Vestido longo de gala' },
   { value: 'armor_cuirass', label: 'Couraça de placas' },
   { value: 'chainmail', label: 'Cota de malha' },
   { value: 'robe', label: 'Manto arcano longo' },
@@ -107,15 +115,18 @@ const CAPE_OPTIONS: Array<{ value: CapeStyle; label: string }> = [
 
 const HELMET_OPTIONS: Array<{ value: HelmetStyle; label: string }> = [
   { value: 'none', label: 'Nenhum' },
-  { value: 'knight_helm', label: 'Elmo fechado de cavaleiro' },
+  { value: 'knight_helm', label: 'Elmo fechado de cavaleiro (cabeça inteira)' },
+  { value: 'helmet_sci_fi', label: 'Capacete Sci-Fi espacial (cabeça inteira)' },
   { value: 'open_helm', label: 'Elmo aberto com nasal' },
   { value: 'hood', label: 'Capuz de tecido' },
   { value: 'wizard_hat', label: 'Chapéu pontudo de mago' },
   { value: 'beanie', label: 'Gorro (Beanie)' },
-  { value: 'bandana', label: 'Bandana com fitas' },
+  { value: 'beret', label: 'Boina clássica (Beret)' },
+  { value: 'tophat', label: 'Cartola (Top Hat)' },
   { value: 'cap', label: 'Boné com aba' },
+  { value: 'bandana', label: 'Bandana com fitas' },
+  { value: 'headband', label: 'Faixa esportiva (Headband)' },
   { value: 'crown', label: 'Coroa real' },
-  { value: 'visor', label: 'Visor tático futurista' },
 ];
 
 const EYEWEAR_OPTIONS: Array<{ value: EyewearStyle; label: string }> = [
@@ -123,9 +134,24 @@ const EYEWEAR_OPTIONS: Array<{ value: EyewearStyle; label: string }> = [
   { value: 'glasses_round', label: 'Óculos redondos' },
   { value: 'glasses_rect', label: 'Óculos retangulares' },
   { value: 'sunglasses', label: 'Óculos escuros' },
+  { value: 'aviator', label: 'Óculos aviador' },
+  { value: 'visor', label: 'Visor tático futurista' },
   { value: 'eyepatch', label: 'Tapa-olho com faixa' },
   { value: 'monocle', label: 'Monóculo metálico' },
-  { value: 'face_mask', label: 'Máscara ninja / tática' },
+];
+
+const FACE_MASK_OPTIONS: Array<{ value: FaceMaskStyle; label: string }> = [
+  { value: 'none', label: 'Nenhuma' },
+  { value: 'urban_mask', label: 'Máscara urbana / ninja' },
+  { value: 'bandana_mask', label: 'Bandana cobrindo o rosto' },
+  { value: 'tech_mask', label: 'Máscara respiradora cibernética' },
+];
+
+const EARRING_OPTIONS: Array<{ value: EarringStyle; label: string }> = [
+  { value: 'none', label: 'Nenhum' },
+  { value: 'studs', label: 'Pinos metálicos (Studs)' },
+  { value: 'hoops', label: 'Argolas (Hoops)' },
+  { value: 'drops', label: 'Pingentes com gema' },
 ];
 
 const PAULDRON_OPTIONS: Array<{ value: PauldronStyle; label: string }> = [
@@ -139,6 +165,7 @@ const PAULDRON_OPTIONS: Array<{ value: PauldronStyle; label: string }> = [
 const BACKPACK_OPTIONS: Array<{ value: BackpackStyle; label: string }> = [
   { value: 'none', label: 'Nenhum' },
   { value: 'adventurer_pack', label: 'Mochila de aventureiro' },
+  { value: 'jetpack', label: 'Jetpack propulsor retrô' },
   { value: 'quiver', label: 'Aljava com flechas' },
   { value: 'shield_back', label: 'Escudo preso às costas' },
   { value: 'sword_back', label: 'Espada longa nas costas' },
@@ -146,17 +173,74 @@ const BACKPACK_OPTIONS: Array<{ value: BackpackStyle; label: string }> = [
   { value: 'wings_bat', label: 'Asas membranosas (Morcego)' },
 ];
 
+const TUCKABLE_TOPS: ReadonlySet<TopGarment> = new Set([
+  'tshirt',
+  'shirt_collar',
+  'tank_top',
+  'sweater',
+  'tunic',
+]);
+
+const POCKET_TOPS: ReadonlySet<TopGarment> = new Set([
+  'tshirt',
+  'shirt_collar',
+  'sweater',
+  'jacket',
+  'hoodie',
+  'vest',
+  'trench_coat',
+]);
+
 export const StyleTab: React.FC<StyleTabProps> = ({
   asset,
   lockedKeys,
   onToggleLock,
   onUpdateDefinition,
 }) => {
-  const s = asset.definition.style;
+  const def = asset.definition;
+  const s = def.style;
   const occ = asset.morphology.occupancyDiagnostics;
+  const headLocks = getHeadSlotLocks(s);
+  const customSlotCount = Object.keys(def.visual.materials ?? {}).length;
+
+  const handleClearWardrobe = () => {
+    onUpdateDefinition((draft) => {
+      draft.style.top = 'none';
+      draft.style.bottom = 'none';
+      draft.style.footwear = 'none';
+      draft.style.gloves = 'none';
+      draft.style.belt = 'none';
+      draft.style.neckwear = 'none';
+      draft.style.cape = 'none';
+      draft.style.helmet = 'none';
+      draft.style.eyewear = 'none';
+      draft.style.faceMask = 'none';
+      draft.style.earrings = 'none';
+      draft.style.pauldrons = 'none';
+      draft.style.backpack = 'none';
+    }, 'Limpar roupas e acessórios');
+  };
 
   return (
     <div className="space-y-1">
+      {/* Quick Studio Wardrobe Header Bar */}
+      <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-[#e2e8f0] dark:border-[#242e40]">
+        <span className="text-[11px] text-[#53667a] dark:text-[#8f9fb3]">
+          {customSlotCount > 0
+            ? `${customSlotCount} peça(s) com cor/estampa própria`
+            : 'Clique na paleta sob cada peça para personalizar'}
+        </span>
+        <button
+          type="button"
+          onClick={handleClearWardrobe}
+          title="Remover todas as roupas e acessórios"
+          className="inline-flex items-center gap-1 h-7 px-2 rounded border border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1e2636] text-[11px] font-medium text-[#334155] dark:text-[#cbd5e1] hover:border-[#0f6858] dark:hover:border-[#2dd4bf] shrink-0 transition-colors"
+        >
+          <Eraser className="w-3 h-3" />
+          Limpar
+        </button>
+      </div>
+
       {/* Occupancy Diagnostics Banner (when relevant) */}
       {occ.length > 0 && (
         <div className="space-y-1.5 mb-2">
@@ -186,8 +270,8 @@ export const StyleTab: React.FC<StyleTabProps> = ({
 
       {/* 1. Main Wardrobe */}
       <SectionGroup
-        title="Vestuário Principal (ADR-05)"
-        subtitle="Conformação SDF + mangas automáticas para N braços"
+        title="Vestuário Principal"
+        subtitle="Cores e estampas independentes por peça"
         defaultOpen={true}
       >
         <SelectControl
@@ -203,17 +287,52 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar peça superior')
           }
         />
+        {s.top !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="top"
+            itemLabel="Peça superior"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
-        <SelectControl
-          label="Estilo das mangas"
-          value={s.sleeveStyle}
-          options={SLEEVE_OPTIONS}
-          onChange={(val) =>
-            onUpdateDefinition((draft) => {
-              draft.style.sleeveStyle = val;
-            }, 'Alterar estilo das mangas')
-          }
-        />
+        {s.top !== 'none' && (
+          <SelectControl
+            label="Estilo das mangas"
+            value={s.sleeveStyle}
+            options={SLEEVE_OPTIONS}
+            onChange={(val) =>
+              onUpdateDefinition((draft) => {
+                draft.style.sleeveStyle = val;
+              }, 'Alterar estilo das mangas')
+            }
+          />
+        )}
+
+        {TUCKABLE_TOPS.has(s.top) && (
+          <ToggleControl
+            label="Por dentro da calça / saia"
+            checked={Boolean(s.topTucked)}
+            onChange={(checked) =>
+              onUpdateDefinition((draft) => {
+                draft.style.topTucked = checked;
+              }, 'Alternar camisa por dentro')
+            }
+          />
+        )}
+
+        {POCKET_TOPS.has(s.top) && (
+          <ToggleControl
+            label="Bolso frontal no peito"
+            checked={Boolean(s.topPocket)}
+            onChange={(checked) =>
+              onUpdateDefinition((draft) => {
+                draft.style.topPocket = checked;
+              }, 'Alternar bolso no peito')
+            }
+          />
+        )}
 
         <SelectControl
           label="Peça inferior"
@@ -228,6 +347,15 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar peça inferior')
           }
         />
+        {s.bottom !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="bottom"
+            itemLabel="Peça inferior"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
         <SelectControl
           label="Calçado / Cascos"
@@ -239,6 +367,15 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar calçado')
           }
         />
+        {s.footwear !== 'none' && s.footwear !== 'hooves' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="footwear"
+            itemLabel="Calçado"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
         <SelectControl
           label="Luvas / Braçadeiras"
@@ -250,10 +387,138 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar luvas')
           }
         />
+        {s.gloves !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="gloves"
+            itemLabel="Luvas"
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
       </SectionGroup>
 
-      {/* 2. Waist, Neck & Cape */}
-      <SectionGroup title="Cintura, Pescoço e Capa" defaultOpen={true}>
+      {/* 2. Headgear, Eyewear, Face Mask & Earrings */}
+      <SectionGroup
+        title="Cabeça, Óculos, Máscara e Brincos"
+        subtitle="Ajuste automático de cabelo e bloqueio de capacete fechado"
+        defaultOpen={true}
+      >
+        <SelectControl
+          label="Chapéu / Elmo / Faixa"
+          value={s.helmet}
+          options={HELMET_OPTIONS}
+          lockKey="style.helmet"
+          locked={lockedKeys.has('style.helmet')}
+          onToggleLock={onToggleLock}
+          onChange={(val) =>
+            onUpdateDefinition((draft) => {
+              draft.style.helmet = val;
+              enforceHeadgearConstraints(draft);
+            }, 'Alterar chapéu / elmo')
+          }
+        />
+        {s.helmet !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="helmet"
+            itemLabel="Chapéu / Elmo"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
+
+        {headLocks.fullHeadActive && (
+          <div
+            role="status"
+            className="my-2 p-2 rounded-md border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 text-[11px] leading-snug text-amber-900 dark:text-amber-200 flex items-start gap-2"
+          >
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">{headLocks.reason}</div>
+              <div className="opacity-85 mt-0.5">
+                Óculos, visor, máscaras, brincos, cabelo e barba ficam desativados enquanto o capacete fechado estiver equipado.
+              </div>
+            </div>
+          </div>
+        )}
+
+        <SelectControl
+          label="Óculos / Visor"
+          value={s.eyewear}
+          options={EYEWEAR_OPTIONS}
+          lockKey="style.eyewear"
+          locked={lockedKeys.has('style.eyewear')}
+          disabled={headLocks.eyewearLocked}
+          disabledReason={headLocks.reason ?? undefined}
+          onToggleLock={onToggleLock}
+          onChange={(val) =>
+            onUpdateDefinition((draft) => {
+              draft.style.eyewear = val;
+            }, 'Alterar óculos / visor')
+          }
+        />
+        {s.eyewear !== 'none' && !headLocks.eyewearLocked && (
+          <ItemMaterialInline
+            definition={def}
+            slot="eyewear"
+            itemLabel="Óculos / Visor"
+            showPattern={false}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
+
+        <SelectControl
+          label="Máscara facial"
+          value={s.faceMask ?? 'none'}
+          options={FACE_MASK_OPTIONS}
+          lockKey="style.faceMask"
+          locked={lockedKeys.has('style.faceMask')}
+          disabled={headLocks.faceMaskLocked}
+          disabledReason={headLocks.reason ?? undefined}
+          onToggleLock={onToggleLock}
+          onChange={(val) =>
+            onUpdateDefinition((draft) => {
+              draft.style.faceMask = val;
+            }, 'Alterar máscara facial')
+          }
+        />
+        {(s.faceMask ?? 'none') !== 'none' && !headLocks.faceMaskLocked && (
+          <ItemMaterialInline
+            definition={def}
+            slot="faceMask"
+            itemLabel="Máscara facial"
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
+
+        <SelectControl
+          label="Brincos"
+          value={s.earrings ?? 'none'}
+          options={EARRING_OPTIONS}
+          lockKey="style.earrings"
+          locked={lockedKeys.has('style.earrings')}
+          disabled={headLocks.earringsLocked}
+          disabledReason={headLocks.reason ?? undefined}
+          onToggleLock={onToggleLock}
+          onChange={(val) =>
+            onUpdateDefinition((draft) => {
+              draft.style.earrings = val;
+            }, 'Alterar brincos')
+          }
+        />
+        {(s.earrings ?? 'none') !== 'none' && !headLocks.earringsLocked && (
+          <ItemMaterialInline
+            definition={def}
+            slot="earrings"
+            itemLabel="Brincos"
+            showPattern={false}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
+      </SectionGroup>
+
+      {/* 3. Waist, Neck, Cape, Armor & Back */}
+      <SectionGroup title="Cintura, Pescoço, Capa e Costas" defaultOpen={true}>
         <SelectControl
           label="Cinto / Faixa"
           value={s.belt}
@@ -267,6 +532,15 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar cinto')
           }
         />
+        {s.belt !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="belt"
+            itemLabel="Cinto"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
         <SelectControl
           label="Acessório de pescoço"
@@ -278,6 +552,14 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar acessório de pescoço')
           }
         />
+        {s.neckwear !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="neckwear"
+            itemLabel="Acessório de pescoço"
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
         <SelectControl
           label="Capa / Manto (rig auxiliar)"
@@ -292,37 +574,15 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar capa')
           }
         />
-      </SectionGroup>
-
-      {/* 3. Headgear, Eyewear, Armor & Back Equipment */}
-      <SectionGroup title="Cabeça, Óculos, Armadura e Costas" defaultOpen={true}>
-        <SelectControl
-          label="Chapéu / Elmo"
-          value={s.helmet}
-          options={HELMET_OPTIONS}
-          lockKey="style.helmet"
-          locked={lockedKeys.has('style.helmet')}
-          onToggleLock={onToggleLock}
-          onChange={(val) =>
-            onUpdateDefinition((draft) => {
-              draft.style.helmet = val;
-            }, 'Alterar chapéu / elmo')
-          }
-        />
-
-        <SelectControl
-          label="Óculos / Máscara facial"
-          value={s.eyewear}
-          options={EYEWEAR_OPTIONS}
-          lockKey="style.eyewear"
-          locked={lockedKeys.has('style.eyewear')}
-          onToggleLock={onToggleLock}
-          onChange={(val) =>
-            onUpdateDefinition((draft) => {
-              draft.style.eyewear = val;
-            }, 'Alterar óculos / máscara')
-          }
-        />
+        {s.cape !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="cape"
+            itemLabel="Capa"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
         <SelectControl
           label="Ombreiras"
@@ -337,6 +597,15 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar ombreiras')
           }
         />
+        {s.pauldrons !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="pauldrons"
+            itemLabel="Ombreiras"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
 
         <SelectControl
           label="Equipamento dorsal / Asas"
@@ -351,6 +620,15 @@ export const StyleTab: React.FC<StyleTabProps> = ({
             }, 'Alterar equipamento dorsal')
           }
         />
+        {s.backpack !== 'none' && (
+          <ItemMaterialInline
+            definition={def}
+            slot="backpack"
+            itemLabel="Equipamento dorsal"
+            showTrim={true}
+            onUpdateDefinition={onUpdateDefinition}
+          />
+        )}
       </SectionGroup>
     </div>
   );

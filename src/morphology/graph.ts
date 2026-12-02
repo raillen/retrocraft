@@ -741,7 +741,11 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     helmetSocket.occupants.push(`accessory:${s.helmet}`);
     if (
       hornNodes.length > 0 &&
-      (s.helmet === 'knight_helm' || s.helmet === 'open_helm' || s.helmet === 'hood' || s.helmet === 'wizard_hat')
+      (s.helmet === 'knight_helm' ||
+        s.helmet === 'helmet_sci_fi' ||
+        s.helmet === 'open_helm' ||
+        s.helmet === 'hood' ||
+        s.helmet === 'wizard_hat')
     ) {
       occupancyDiagnostics.push({
         id: 'occ-head-helmet-horns',

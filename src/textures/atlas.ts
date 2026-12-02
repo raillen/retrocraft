@@ -1,3 +1,4 @@
+import { resolveItemMaterial } from '../domain/headgearRules';
 import { fnv1a32 } from '../domain/prng';
 import type {
   CharacterDefinition,
@@ -5,6 +6,7 @@ import type {
   EyeHighlightStyle,
   EyeShape,
   HeadFamily,
+  MaterialSlotId,
   ProceduralAtlasData,
   PupilStyle,
 } from '../domain/types';
@@ -75,6 +77,7 @@ function distToSegment(px: number, py: number, ax: number, ay: number, bx: numbe
 
 /**
  * Evaluates a rich cloth/armor procedural pattern in local region UV [0..1]^2.
+ * Supports 27 patterns (matching & exceeding CharsCraft's cloth diversity) with configurable patternScale.
  */
 function sampleClothPattern(
   pattern: ClothPattern,
@@ -86,9 +89,13 @@ function sampleClothPattern(
   accent: Rgb,
   detail: number,
   seed: number,
+  scale = 1.0,
 ): Rgb {
-  const fbm = fbm2D(lu * 18, lv * 18, seed);
-  const fine = valueNoise2D(lu * 58, lv * 58, seed + 13);
+  const sc = clamp(scale, 0.45, 2.4);
+  const su = lu * sc;
+  const sv = lv * sc;
+  const fbm = fbm2D(su * 18, sv * 18, seed);
+  const fine = valueNoise2D(su * 58, sv * 58, seed + 13);
   const fold = Math.sin(lu * Math.PI * 10 + fbm * 1.4) * 0.08 * (1 - lv * 0.4);
   const grad = lerp(0.76, 1.09, lv);
   const weaveAmt = 0.03 + detail * 0.06;
@@ -100,17 +107,16 @@ function sampleClothPattern(
     }
 
     case 'woven_linen': {
-      const warp = Math.sin(lu * Math.PI * 64) * 0.5;
-      const weft = Math.sin(lv * Math.PI * 64) * 0.5;
-      const weave = (warp * weft) * (0.06 + detail * 0.08);
+      const warp = Math.sin(su * Math.PI * 64) * 0.5;
+      const weft = Math.sin(sv * Math.PI * 64) * 0.5;
+      const weave = warp * weft * (0.06 + detail * 0.08);
       const slub = (fbm - 0.5) * 0.09 * detail;
       return shadeRgb255(base, grad + fold + weave + slub);
     }
 
     case 'quilted': {
-      // Diamond quilted gambeson with stitch lines and puffed centers
-      const du = ((lu * 10 + lv * 10) % 1 + 1) % 1;
-      const dv = ((lu * 10 - lv * 10) % 1 + 1) % 1;
+      const du = (((su * 10 + sv * 10) % 1) + 1) % 1;
+      const dv = (((su * 10 - sv * 10) % 1) + 1) % 1;
       const edge = Math.min(Math.min(du, 1 - du), Math.min(dv, 1 - dv));
       const puff = smoothstep(0.0, 0.24, edge);
       const seamDark = edge < 0.06 ? -0.26 * (0.5 + detail * 0.5) : 0;
@@ -119,38 +125,214 @@ function sampleClothPattern(
     }
 
     case 'striped': {
-      const stripe = Math.sin(lu * Math.PI * 16) > 0.15 ? 1 : 0;
-      const c = stripe ? mixRgb255(base, trim, 0.42) : base;
+      // Horizontal stripes
+      const stripe = Math.sin(sv * Math.PI * 14) > 0.1 ? 1 : 0;
+      const c = stripe ? mixRgb255(base, trim, 0.55) : base;
       return shadeRgb255(c, grad + fold + (fine - 0.5) * weaveAmt);
     }
 
-    case 'plaid': {
-      const bandU = Math.abs(((lu * 6) % 1) - 0.5) < 0.14 ? 1 : 0;
-      const bandV = Math.abs(((lv * 6) % 1) - 0.5) < 0.14 ? 1 : 0;
-      const thinU = Math.abs(((lu * 6 + 0.5) % 1) - 0.5) < 0.035 ? 1 : 0;
-      const thinV = Math.abs(((lv * 6 + 0.5) % 1) - 0.5) < 0.035 ? 1 : 0;
-      let c = base;
-      if (bandU || bandV) c = mixRgb255(c, shadeRgb255(base, 0.62), bandU && bandV ? 0.68 : 0.42);
-      if (thinU || thinV) c = mixRgb255(c, trim, 0.65);
+    case 'vertical_stripes': {
+      const stripe = Math.sin(su * Math.PI * 16) > 0.1 ? 1 : 0;
+      const c = stripe ? mixRgb255(base, trim, 0.55) : base;
+      return shadeRgb255(c, grad + fold + (fine - 0.5) * weaveAmt);
+    }
+
+    case 'pinstripe': {
+      const line = Math.abs((((su * 22) % 1) + 1) % 1 - 0.5) < 0.08 ? 1 : 0;
+      const c = line ? mixRgb255(base, trim, 0.72) : base;
       return shadeRgb255(c, grad + fold * 0.8 + (fine - 0.5) * weaveAmt);
     }
 
+    case 'plaid': {
+      const bandU = Math.abs((((su * 6) % 1) + 1) % 1 - 0.5) < 0.14 ? 1 : 0;
+      const bandV = Math.abs((((sv * 6) % 1) + 1) % 1 - 0.5) < 0.14 ? 1 : 0;
+      const thinU = Math.abs((((su * 6 + 0.5) % 1) + 1) % 1 - 0.5) < 0.035 ? 1 : 0;
+      const thinV = Math.abs((((sv * 6 + 0.5) % 1) + 1) % 1 - 0.5) < 0.035 ? 1 : 0;
+      let c = base;
+      if (bandU || bandV) c = mixRgb255(c, shadeRgb255(base, 0.62), bandU && bandV ? 0.68 : 0.42);
+      if (thinU || thinV) c = mixRgb255(c, trim, 0.68);
+      return shadeRgb255(c, grad + fold * 0.8 + (fine - 0.5) * weaveAmt);
+    }
+
+    case 'gingham': {
+      const cu = Math.floor(su * 12) & 1;
+      const cv = Math.floor(sv * 12) & 1;
+      const c =
+        cu && cv
+          ? shadeRgb255(base, 0.72)
+          : cu || cv
+            ? mixRgb255(base, trim, 0.45)
+            : mixRgb255(base, [244, 244, 240], 0.58);
+      return shadeRgb255(c, grad + fold * 0.7 + (fine - 0.5) * 0.03);
+    }
+
+    case 'polka': {
+      const row = Math.floor(sv * 10);
+      const uOff = (row & 1) * 0.5;
+      const dx = ((((su * 10 + uOff) % 1) + 1) % 1) - 0.5;
+      const dy = ((((sv * 10) % 1) + 1) % 1) - 0.5;
+      const d = Math.hypot(dx, dy);
+      const dot = 1 - smoothstep(0.2, 0.27, d);
+      const c = mixRgb255(base, trim, dot * 0.82);
+      return shadeRgb255(c, grad + fold * 0.8 + (fine - 0.5) * weaveAmt);
+    }
+
+    case 'denim': {
+      // Diagonal 3:1 denim twill + faded vertical slub
+      const twill = Math.sin((su * 52 + sv * 26) * Math.PI) * 0.065;
+      const slub = (valueNoise2D(su * 14, sv * 60, seed + 61) - 0.5) * 0.1;
+      const wash = smoothstep(0.25, 0.75, fbm) * 0.08;
+      return shadeRgb255(base, grad + fold + twill + slub + wash);
+    }
+
+    case 'knit': {
+      // Ribbed V-stitch sweater knit
+      const colIdx = Math.floor(su * 20);
+      const cu = ((((su * 20) % 1) + 1) % 1) - 0.5;
+      const vShift = Math.abs(cu) * 0.6;
+      const loop = Math.sin((sv * 24 + vShift) * Math.PI * 2);
+      const rib = (colIdx & 1) ? 0.05 : -0.04;
+      const bump = loop * (0.08 + detail * 0.06) + rib;
+      return shadeRgb255(base, grad + fold * 0.7 + bump + (fine - 0.5) * 0.03);
+    }
+
+    case 'herringbone': {
+      const col = Math.floor(su * 12);
+      const dir = (col & 1) ? 1 : -1;
+      const wave = Math.sin((sv * 28 + dir * su * 28) * Math.PI) > 0 ? 1 : 0;
+      const c = wave ? mixRgb255(base, trim, 0.24) : shadeRgb255(base, 0.86);
+      return shadeRgb255(c, grad + fold * 0.7 + (fine - 0.5) * 0.04);
+    }
+
+    case 'houndstooth': {
+      const x = (((su * 10) % 1) + 1) % 1;
+      const y = (((sv * 10) % 1) + 1) % 1;
+      const hit =
+        (x < 0.5 && y < 0.5) ||
+        (x >= 0.5 && y < 0.5 && x + y < 1.0) ||
+        (x < 0.5 && y >= 0.5 && x + y < 1.0);
+      const c = hit ? base : mixRgb255(base, trim, 0.74);
+      return shadeRgb255(c, grad + fold * 0.7 + (fine - 0.5) * 0.03);
+    }
+
+    case 'chevron': {
+      const zig = Math.abs(((((su * 8) % 1) + 1) % 1) - 0.5) * 2;
+      const band = Math.sin((sv * 10 + zig * 0.85) * Math.PI * 2) > 0 ? 1 : 0;
+      const c = band ? mixRgb255(base, trim, 0.58) : base;
+      return shadeRgb255(c, grad + fold * 0.75 + (fine - 0.5) * weaveAmt);
+    }
+
+    case 'argyle': {
+      const ux = ((((su * 7) % 1) + 1) % 1) - 0.5;
+      const vy = ((((sv * 7) % 1) + 1) % 1) - 0.5;
+      const diamond = Math.abs(ux) + Math.abs(vy);
+      let c = diamond < 0.44 ? mixRgb255(base, accent, 0.52) : base;
+      // Thin criss-cross overstitch lines
+      if (Math.abs(Math.abs(ux) - Math.abs(vy)) < 0.045) {
+        c = mixRgb255(c, trim, 0.78);
+      }
+      return shadeRgb255(c, grad + fold * 0.7 + (fine - 0.5) * 0.03);
+    }
+
+    case 'floral': {
+      const cellU = ((((su * 7) % 1) + 1) % 1) - 0.5;
+      const cellV = ((((sv * 7) % 1) + 1) % 1) - 0.5;
+      const r = Math.hypot(cellU, cellV);
+      const ang = Math.atan2(cellV, cellU);
+      const petalR = 0.24 + 0.1 * Math.cos(ang * 5);
+      let c = base;
+      if (r < 0.1) c = mixRgb255(trim, [245, 215, 110], 0.5);
+      else if (r < petalR) c = mixRgb255(base, trim, 0.72);
+      else if (Math.hypot(cellU - 0.26, cellV + 0.22) < 0.12) c = mixRgb255(base, accent, 0.52);
+      return shadeRgb255(c, grad + fold * 0.75 + (fine - 0.5) * 0.03);
+    }
+
+    case 'stars': {
+      const row = Math.floor(sv * 8);
+      const cu = ((((su * 8 + (row & 1) * 0.5) % 1) + 1) % 1) - 0.5;
+      const cv = ((((sv * 8) % 1) + 1) % 1) - 0.5;
+      const r = Math.hypot(cu, cv);
+      const ang = Math.atan2(cv, cu);
+      const starR = 0.16 + 0.12 * Math.cos(ang * 5);
+      const star = 1 - smoothstep(starR - 0.03, starR + 0.02, r);
+      const c = mixRgb255(base, trim, star * 0.88);
+      return shadeRgb255(c, grad + fold * 0.75 + (fine - 0.5) * 0.03);
+    }
+
+    case 'marble': {
+      const vein = Math.abs(Math.sin((su * 7 + sv * 4 + fbm * 5.2) * Math.PI));
+      const streak = smoothstep(0.0, 0.18, 1 - vein);
+      const c = mixRgb255(base, trim, streak * 0.65);
+      return shadeRgb255(c, grad + fold * 0.6 + (fbm - 0.5) * 0.14);
+    }
+
+    case 'tie_dye': {
+      const dx = lu - 0.5;
+      const dy = lv - 0.5;
+      const r = Math.hypot(dx, dy) * sc;
+      const ang = Math.atan2(dy, dx);
+      const swirl = Math.sin(r * 18 + ang * 3 + fbm * 4.5);
+      let c = base;
+      if (swirl > 0.35) c = mixRgb255(base, trim, (swirl - 0.35) * 1.25);
+      else if (swirl < -0.35) c = mixRgb255(base, accent, (-swirl - 0.35) * 1.25);
+      return shadeRgb255(c, grad + fold * 0.65);
+    }
+
+    case 'circuit': {
+      const gx = (((su * 12) % 1) + 1) % 1;
+      const gy = (((sv * 12) % 1) + 1) % 1;
+      const cx = Math.floor(su * 12);
+      const cy = Math.floor(sv * 12);
+      const h = hash2(cx, cy, seed + 83);
+      const trace =
+        (h > 0.45 && Math.abs(gx - 0.5) < 0.09) ||
+        (h < 0.62 && Math.abs(gy - 0.5) < 0.09);
+      const node = Math.hypot(gx - 0.5, gy - 0.5) < 0.17 && h > 0.65;
+      let c = shadeRgb255(base, 0.88);
+      if (trace) c = mixRgb255(c, trim, 0.65);
+      if (node) c = mixRgb255(trim, [235, 250, 255], 0.45);
+      return shadeRgb255(c, grad + fold * 0.55);
+    }
+
+    case 'terrazzo': {
+      const n1 = valueNoise2D(su * 22, sv * 22, seed + 91);
+      const n2 = valueNoise2D(su * 26 + 5.1, sv * 26 + 2.3, seed + 97);
+      let c = base;
+      if (n1 > 0.78) c = mixRgb255(base, trim, 0.78);
+      else if (n2 > 0.79) c = mixRgb255(base, accent, 0.72);
+      else if (n1 < 0.2) c = shadeRgb255(base, 0.7);
+      return shadeRgb255(c, grad + fold * 0.65 + (fine - 0.5) * 0.04);
+    }
+
+    case 'center_emblem': {
+      let c = shadeRgb255(base, grad + fold + (fine - 0.5) * weaveAmt);
+      const dx = (lu - 0.5) * 2.2;
+      const dy = (lv - 0.64) * 2.4;
+      const r = Math.hypot(dx, dy);
+      const diamond = Math.abs(dx) + Math.abs(dy);
+      if (diamond < 0.34 && diamond > 0.24) {
+        c = mixRgb255(c, trim, 0.88);
+      } else if (r < 0.18) {
+        c = mixRgb255(c, accent, 0.85);
+      }
+      return c;
+    }
+
     case 'ornate_trim': {
-      // Refined damask weave + delicate gold border piping near hem & collar
-      const brocade = Math.sin(lu * Math.PI * 26) * Math.cos(lv * Math.PI * 26);
+      const brocade = Math.sin(su * Math.PI * 26) * Math.cos(sv * Math.PI * 26);
       const brocadeAmt = smoothstep(0.55, 0.92, Math.abs(brocade)) * 0.1 * (0.4 + detail * 0.6);
       let c = mixRgb255(base, trim, brocadeAmt);
       c = shadeRgb255(c, grad + fold + (fine - 0.5) * 0.03);
       if ((lv > 0.09 && lv < 0.13) || (lv > 0.87 && lv < 0.91)) {
-        const diamond = Math.abs(((lu * 18) % 1) - 0.5) + Math.abs((((lv - 0.09) * 18) % 1) - 0.5);
+        const diamond = Math.abs(((su * 18) % 1) - 0.5) + Math.abs((((sv - 0.09) * 18) % 1) - 0.5);
         if (diamond < 0.28) c = mixRgb255(c, trim, 0.78);
       }
       return c;
     }
 
     case 'camo': {
-      const n1 = fbm2D(lu * 7.5, lv * 7.5, seed + 21);
-      const n2 = fbm2D(lu * 12 + 4.3, lv * 12 + 1.7, seed + 55);
+      const n1 = fbm2D(su * 7.5, sv * 7.5, seed + 21);
+      const n2 = fbm2D(su * 12 + 4.3, sv * 12 + 1.7, seed + 55);
       let c = base;
       if (n1 > 0.57) c = shadeRgb255(base, 0.66);
       else if (n2 > 0.6) c = mixRgb255(base, accent, 0.58);
@@ -159,11 +341,10 @@ function sampleClothPattern(
     }
 
     case 'chainmail': {
-      // Interlocking metallic maille ring rows
-      const row = Math.floor(lv * 26);
+      const row = Math.floor(sv * 26);
       const uOff = (row & 1) * 0.5;
-      const cellU = ((lu * 24 + uOff) % 1) - 0.5;
-      const cellV = ((lv * 26) % 1) - 0.5;
+      const cellU = ((((su * 24 + uOff) % 1) + 1) % 1) - 0.5;
+      const cellV = ((((sv * 26) % 1) + 1) % 1) - 0.5;
       const r = Math.hypot(cellU, cellV);
       const isRing = r > 0.24 && r < 0.48;
       const ringSpec = isRing ? 1.15 - Math.abs(r - 0.36) * 2.5 + (cellV > 0 ? 0.15 : -0.15) : 0.42;
@@ -172,7 +353,7 @@ function sampleClothPattern(
     }
 
     case 'worn_leather': {
-      const pebble = valueNoise2D(lu * 38, lv * 38, seed + 31) * 0.12 * (0.4 + detail * 0.6);
+      const pebble = valueNoise2D(su * 38, sv * 38, seed + 31) * 0.12 * (0.4 + detail * 0.6);
       const grain = (fbm - 0.5) * 0.16;
       const sheen = Math.exp(-Math.pow((lv - 0.65) / 0.22, 2)) * 0.16;
       const c = mixRgb255(base, accent, 0.22);
@@ -180,10 +361,10 @@ function sampleClothPattern(
     }
 
     case 'scales': {
-      const row = Math.floor(lv * 18);
+      const row = Math.floor(sv * 18);
       const uOff = (row & 1) * 0.5;
-      const cu = ((lu * 16 + uOff) % 1) - 0.5;
-      const cv = (lv * 18) % 1;
+      const cu = ((((su * 16 + uOff) % 1) + 1) % 1) - 0.5;
+      const cv = (((sv * 18) % 1) + 1) % 1;
       const d = Math.hypot(cu * 1.15, (cv - 0.18) * 1.05);
       const edgeShadow = smoothstep(0.42, 0.54, d) * -0.34;
       const centerSpec = Math.exp(-Math.pow(d / 0.26, 2)) * 0.22;
@@ -207,8 +388,6 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
 
   const skin = hexToRgb255(pal.skin);
   const skinShadow = hexToRgb255(pal.skinShadow);
-  const cloth1 = hexToRgb255(pal.primaryCloth);
-  const cloth2 = hexToRgb255(pal.secondaryCloth);
   const clothTrim = hexToRgb255(pal.clothTrim);
   const hair = hexToRgb255(pal.hair);
   const eyebrowCol = hexToRgb255(pal.eyebrow);
@@ -288,27 +467,43 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   });
 
   // =========================================================================
-  // 2. HAIR / FUR REGION (multi-frequency painted locks + PS1 anisotropic specular halo!)
+  // 2. HAIR / FUR REGION (multicolor modes: solid, ombre, split, streaks, tips + specular halo!)
   // =========================================================================
+  const hc = f.hairColor;
+  const hairMode = hc?.mode ?? 'solid';
+  const hairSec = hexToRgb255(hc?.secondary ?? pal.hair);
+  const hairRootCol = hexToRgb255(hc?.root ?? pal.hair);
+  const hairTipCol = hexToRgb255(hc?.tip ?? pal.clothTrim);
+  const hairHiAmt = clamp(hc?.highlightStrength ?? 0.55, 0, 1);
+
   paintRegion(ATLAS_REGIONS.hair.rect, (lu, lv) => {
     const macroLock = Math.sin(lu * Math.PI * 10 + valueNoise2D(lu * 6, lv * 2, seedNum + 41) * 1.6) * 0.11;
     const fineStrand = Math.sin(lu * Math.PI * 38 + valueNoise2D(lu * 24, lv * 6, seedNum + 47) * 2.2) * 0.075;
     const micro = (valueNoise2D(lu * 64, lv * 16, seedNum + 53) - 0.5) * 0.06;
 
-    // Deep dark roots -> rich midtone -> subtle tip lightening
-    const rootGrad = lerp(0.68, 1.08, smoothstep(0.0, 0.85, lv));
-    // Classic JRPG / PS1 curved glossy highlight ribbon across upper-mid hair
-    const haloWave = 0.7 + Math.sin(lu * Math.PI * 6) * 0.045;
-    const halo = Math.exp(-Math.pow((lv - haloWave) / 0.085, 2)) * (0.28 + Math.max(0, macroLock) * 0.8);
-    const secondHalo = Math.exp(-Math.pow((lv - (haloWave - 0.16)) / 0.05, 2)) * 0.09;
+    let baseHair = hair;
+    if (hairMode === 'ombre') {
+      baseHair = mixRgb255(hairRootCol, mixRgb255(hair, hairTipCol, smoothstep(0.45, 0.95, 1 - lv)), smoothstep(0.08, 0.55, 1 - lv));
+    } else if (hairMode === 'split') {
+      baseHair = lu < 0.5 ? hair : hairSec;
+    } else if (hairMode === 'streaks') {
+      const streak = smoothstep(0.35, 0.72, Math.sin(lu * Math.PI * 12 + valueNoise2D(lu * 8, lv * 3, seedNum + 59) * 2.1));
+      baseHair = mixRgb255(hair, hairSec, streak * 0.82);
+    } else if (hairMode === 'tips') {
+      baseHair = mixRgb255(hair, hairTipCol, smoothstep(0.55, 0.92, 1 - lv));
+    }
 
-    let col = shadeRgb255(hair, rootGrad + macroLock + fineStrand + micro);
-    // Warm sunlit shift in the anisotropic highlight
+    const rootGrad = lerp(0.68, 1.08, smoothstep(0.0, 0.85, lv));
+    const haloWave = 0.7 + Math.sin(lu * Math.PI * 6) * 0.045;
+    const halo = Math.exp(-Math.pow((lv - haloWave) / 0.085, 2)) * (0.28 + Math.max(0, macroLock) * 0.8) * (0.35 + hairHiAmt * 0.85);
+    const secondHalo = Math.exp(-Math.pow((lv - (haloWave - 0.16)) / 0.05, 2)) * 0.09 * hairHiAmt;
+
+    let col = shadeRgb255(baseHair, rootGrad + macroLock + fineStrand + micro);
     if (halo + secondHalo > 0.04) {
       const hiCol: Rgb = [
-        clamp(hair[0] * 1.35 + 42, 0, 255),
-        clamp(hair[1] * 1.32 + 38, 0, 255),
-        clamp(hair[2] * 1.28 + 34, 0, 255),
+        clamp(baseHair[0] * 1.35 + 42, 0, 255),
+        clamp(baseHair[1] * 1.32 + 38, 0, 255),
+        clamp(baseHair[2] * 1.28 + 34, 0, 255),
       ];
       col = mixRgb255(col, hiCol, clamp(halo + secondHalo, 0, 0.72));
     }
@@ -316,48 +511,49 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   });
 
   // =========================================================================
-  // 3. PRIMARY CLOTH REGION (10 patterns + folds + embroidered trim + placket + weathering)
+  // 3. TOP GARMENT REGION (primaryCloth — own color, secondary, trim, pattern & scale!)
   // =========================================================================
+  const topMat = resolveItemMaterial(def, 'top');
+  const topBase = hexToRgb255(topMat.color);
+  const topSec = hexToRgb255(topMat.secondaryColor);
+  const topTrim = hexToRgb255(topMat.trimColor);
+  const hasTopPocket = def.style.topPocket !== false;
+
   paintRegion(ATLAS_REGIONS.primaryCloth.rect, (lu, lv) => {
     let col = sampleClothPattern(
-      vis.clothPattern,
+      topMat.pattern,
       lu,
       lv,
-      cloth1,
-      clothTrim,
+      topBase,
+      topTrim,
       metal,
-      accent,
+      topSec,
       fabricDetail,
       seedNum + 101,
+      topMat.patternScale,
     );
 
-    // Refined hem & collar trim + dark piping seam
     if (lv < 0.068 || lv > 0.955) {
       const trimShine = lerp(0.86, 1.1, lv) + Math.sin(lu * Math.PI * 28) * 0.05;
-      col = shadeRgb255(clothTrim, trimShine);
+      col = shadeRgb255(topTrim, trimShine);
     } else if (lv < 0.085 || lv > 0.94) {
-      col = shadeRgb255(cloth1, 0.52);
+      col = shadeRgb255(topBase, 0.52);
     }
 
-    // Center front placket seam, stitching & small crisp buttons (lu ≈ 0.5)
     const centerD = Math.abs(lu - 0.5);
     if (centerD < 0.022 && lv > 0.2 && lv < 0.92) {
-      col = mixRgb255(col, shadeRgb255(cloth1, 0.78), 0.45);
-      if (centerD < 0.005) {
-        col = shadeRgb255(col, 0.55);
-      }
+      col = mixRgb255(col, shadeRgb255(topBase, 0.78), 0.45);
+      if (centerD < 0.005) col = shadeRgb255(col, 0.55);
       const btn = ((lv * 9) % 1) - 0.5;
       if (Math.hypot(centerD * 22, btn * 1.6) < 0.16) {
-        col = shadeRgb255(clothTrim, 1.12);
+        col = shadeRgb255(topTrim, 1.12);
       }
     }
 
-    // Subtle chest-pocket / seam contour lines
-    if (Math.abs(lv - 0.64) < 0.01 && centerD > 0.08 && centerD < 0.2) {
+    if (hasTopPocket && Math.abs(lv - 0.64) < 0.01 && centerD > 0.08 && centerD < 0.2) {
       col = shadeRgb255(col, 0.68);
     }
 
-    // Weathering: hem dirt/grime + subtle worn scuffs
     if (weathering > 0.01) {
       const dirtNoise = fbm2D(lu * 12, lv * 10, seedNum + 131);
       const hemDirt = smoothstep(0.32, 0.0, lv) * dirtNoise * weathering * 0.65;
@@ -370,29 +566,27 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   });
 
   // =========================================================================
-  // 4. SECONDARY CLOTH REGION (pants/skirts/underlayers with twill, creases, cuff trim)
+  // 4. BOTTOM GARMENT REGION (secondaryCloth — own color, secondary, trim, pattern & scale!)
   // =========================================================================
-  paintRegion(ATLAS_REGIONS.secondaryCloth.rect, (lu, lv) => {
-    const secPattern: ClothPattern =
-      vis.clothPattern === 'plaid' || vis.clothPattern === 'camo' || vis.clothPattern === 'striped'
-        ? vis.clothPattern
-        : vis.clothPattern === 'chainmail'
-          ? 'worn_leather'
-          : 'woven_linen';
+  const botMat = resolveItemMaterial(def, 'bottom');
+  const botBase = hexToRgb255(botMat.color);
+  const botSec = hexToRgb255(botMat.secondaryColor);
+  const botTrim = hexToRgb255(botMat.trimColor);
 
+  paintRegion(ATLAS_REGIONS.secondaryCloth.rect, (lu, lv) => {
     let col = sampleClothPattern(
-      secPattern,
+      botMat.pattern,
       lu,
       1 - lv,
-      cloth2,
-      clothTrim,
+      botBase,
+      botTrim,
       metal,
-      accent,
+      botSec,
       fabricDetail * 0.85,
       seedNum + 203,
+      botMat.patternScale,
     );
 
-    // Subtle knee highlight / fade & outer seam stitch
     const kneeFade = Math.exp(-Math.pow((lv - 0.54) / 0.14, 2)) * (0.08 + weathering * 0.14);
     col = shadeRgb255(col, 1 + kneeFade);
 
@@ -400,12 +594,10 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
       col = shadeRgb255(col, 0.72);
     }
 
-    // Hem & waist edge trim
     if (lv < 0.07 || lv > 0.93) {
-      col = mixRgb255(shadeRgb255(cloth2, 0.65), clothTrim, 0.35);
+      col = mixRgb255(shadeRgb255(botBase, 0.65), botTrim, 0.45);
     }
 
-    // Bottom cuff mud weathering
     if (weathering > 0.01) {
       const dirt = smoothstep(0.7, 1.0, lv) * fbm2D(lu * 14, lv * 14, seedNum + 223) * weathering * 0.6;
       col = mixRgb255(col, [54, 44, 34], clamp(dirt, 0, 0.58));
@@ -414,56 +606,95 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   });
 
   // =========================================================================
-  // 5. METAL & ARMOR REGION (brushed steel reflection bands, beveled trim, 3D rivets, scratches)
+  // 5. DEDICATED PER-ACCESSORY MATERIAL TILES (each updates live in the atlas!)
+  // =========================================================================
+  const paintAccessoryTile = (slot: MaterialSlotId, region: { u0: number; v0: number; u1: number; v1: number }, seedOffset: number) => {
+    const mat = resolveItemMaterial(def, slot);
+    const mBase = hexToRgb255(mat.color);
+    const mSec = hexToRgb255(mat.secondaryColor);
+    const mTrim = hexToRgb255(mat.trimColor);
+    const isMet = mat.metallic > 0.45;
+
+    paintRegion(region, (lu, lv) => {
+      if (slot === 'eyewear') {
+        // Upper band: frame color (mBase); lower/center band: lens tint (mSec) with diagonal reflection
+        const isLens = lv > 0.22 && lv < 0.78;
+        const spec = Math.exp(-Math.pow((lu + lv - 1.15) / 0.16, 2)) * 0.45;
+        const baseC = isLens ? mSec : mBase;
+        return shadeRgb255(baseC, lerp(0.84, 1.14, lv) + spec);
+      }
+
+      if (slot === 'earrings') {
+        const spec = Math.exp(-Math.pow((lv - 0.7) / 0.16, 2)) * 0.42;
+        const col = lv < 0.35 ? mSec : mBase;
+        return shadeRgb255(col, 0.88 + spec);
+      }
+
+      let col = sampleClothPattern(
+        mat.pattern,
+        lu,
+        lv,
+        mBase,
+        mSec,
+        mBase,
+        mTrim,
+        fabricDetail,
+        seedNum + seedOffset,
+        mat.patternScale,
+      );
+
+      if (isMet) {
+        const skySpec = Math.exp(-Math.pow((lv - 0.72) / 0.14, 2)) * 0.36;
+        const horizonDark = Math.exp(-Math.pow((lv - 0.42) / 0.12, 2)) * 0.24;
+        col = shadeRgb255(col, 0.96 + skySpec - horizonDark);
+      }
+
+      if (lv < 0.08 || lv > 0.92) {
+        col = mixRgb255(col, mSec, 0.55);
+      }
+      return col;
+    });
+  };
+
+  paintAccessoryTile('footwear', ATLAS_REGIONS.footwear.rect, 501);
+  paintAccessoryTile('helmet', ATLAS_REGIONS.helmet.rect, 521);
+  paintAccessoryTile('cape', ATLAS_REGIONS.cape.rect, 541);
+  paintAccessoryTile('belt', ATLAS_REGIONS.belt.rect, 561);
+  paintAccessoryTile('neckwear', ATLAS_REGIONS.neckwear.rect, 581);
+  paintAccessoryTile('gloves', ATLAS_REGIONS.gloves.rect, 601);
+  paintAccessoryTile('pauldrons', ATLAS_REGIONS.pauldrons.rect, 621);
+  paintAccessoryTile('backpack', ATLAS_REGIONS.backpack.rect, 641);
+  paintAccessoryTile('eyewear', ATLAS_REGIONS.eyewear.rect, 661);
+  paintAccessoryTile('faceMask', ATLAS_REGIONS.faceMask.rect, 681);
+  paintAccessoryTile('earrings', ATLAS_REGIONS.earrings.rect, 701);
+
+  // =========================================================================
+  // 6. SHARED METAL & ACCENT REGIONS (buckles, rivets, horns, trims)
   // =========================================================================
   paintRegion(ATLAS_REGIONS.metal.rect, (lu, lv) => {
-    // Classic painterly chrome/steel environment reflection bands
     const skySpec = Math.exp(-Math.pow((lv - 0.72) / 0.13, 2)) * 0.42;
     const horizonDark = Math.exp(-Math.pow((lv - 0.44) / 0.11, 2)) * 0.32;
     const groundBounce = Math.exp(-Math.pow((lv - 0.22) / 0.14, 2)) * 0.18;
     const brush = (valueNoise2D(lu * 46, lv * 8, seedNum + 307) - 0.5) * 0.11;
     let col = shadeRgb255(metal, 0.9 + skySpec - horizonDark + groundBounce + brush);
 
-    // Gold/trim beveled border
     if (lv < 0.085 || lv > 0.915) {
       col = shadeRgb255(clothTrim, 0.95 + Math.exp(-Math.pow((lu - 0.5) / 0.3, 2)) * 0.18);
     } else if (lv < 0.105 || lv > 0.895) {
       col = shadeRgb255(metal, 0.38);
     }
 
-    // Shaded 3D rivets along upper & lower armor borders
-    for (const rV of [0.15, 0.85]) {
-      const cellU = ((lu * 10) % 1) - 0.5;
-      const cellV = (lv - rV) * 14;
-      const r = Math.hypot(cellU, cellV);
-      if (r < 0.24) {
-        const rivetLit = 1.38 - cellU * 0.5 + cellV * 0.6;
-        col = shadeRgb255(metal, clamp(rivetLit, 0.55, 1.55));
-      } else if (r < 0.31 && cellV < 0) {
-        col = shadeRgb255(col, 0.55); // tiny rivet drop shadow
-      }
-    }
-
-    // Center armor ridge line
     if (Math.abs(lu - 0.5) < 0.022) {
       col = shadeRgb255(col, lu < 0.5 ? 1.18 : 0.84);
     }
 
-    // Battle scratches & patina weathering
     if (weathering > 0.01) {
       const patina = smoothstep(0.55, 0.85, fbm2D(lu * 16, lv * 16, seedNum + 331)) * weathering * 0.45;
       col = mixRgb255(col, [78, 56, 38], patina);
-      const scratch = valueNoise2D(lu * 42 + lv * 14, lv * 6, seedNum + 337);
-      if (scratch > 0.88 - weathering * 0.08) {
-        col = shadeRgb255(metal, 1.36);
-      }
     }
     return col;
   });
 
-  // =========================================================================
-  // 6. ACCENT / LEATHER / BOOTS / HORNS REGION (stitched leather, straps & horn ridges)
-  // =========================================================================
   paintRegion(ATLAS_REGIONS.accent.rect, (lu, lv) => {
     const fbm = fbm2D(lu * 16, lv * 16, seedNum + 401);
     const grain = (valueNoise2D(lu * 48, lv * 48, seedNum + 409) - 0.5) * 0.1;
@@ -472,7 +703,6 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     const grad = lerp(0.7, 1.12, lv);
     let col = shadeRgb255(accent, grad + ridge + sheen + (fbm - 0.5) * 0.14 + grain);
 
-    // Subtle saddle stitching lines near borders
     if (Math.abs(lv - 0.12) < 0.016 || Math.abs(lv - 0.88) < 0.016) {
       const dash = ((lu * 28) % 1) < 0.55;
       if (dash) col = mixRgb255(col, clothTrim, 0.55);

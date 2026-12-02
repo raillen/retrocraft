@@ -1,5 +1,6 @@
 import React from 'react';
-import { Camera, Eye, Maximize2 } from 'lucide-react';
+import { Camera, Eye, Maximize2, ShieldAlert } from 'lucide-react';
+import { getHeadSlotLocks } from '../../domain/headgearRules';
 import type {
   BangsStyle,
   BlinkRate,
@@ -11,6 +12,8 @@ import type {
   EyeShape,
   FacePaintStyle,
   FacialHairStyle,
+  HairColorConfig,
+  HairColorMode,
   HairStyle,
   HeadFamily,
   MouthStyle,
@@ -19,6 +22,7 @@ import type {
   ScarStyle,
 } from '../../domain/types';
 import type { CameraPresetId } from '../../adapters/three/StudioViewport';
+import { HAIR_COLOR_SWATCHES } from '../components/ItemStyleControls';
 import { SectionGroup, SelectControl, SliderControl, ToggleControl } from '../components/StudioControls';
 
 interface FaceTabProps {
@@ -29,6 +33,14 @@ interface FaceTabProps {
   onCameraPreset?: (preset: CameraPresetId) => void;
   onTriggerBlink?: () => void;
 }
+
+const HAIR_COLOR_MODES: Array<{ value: HairColorMode; label: string }> = [
+  { value: 'solid', label: 'Cor sólida natural' },
+  { value: 'ombre', label: 'Degradê (Raiz → Pontas)' },
+  { value: 'split', label: 'Dividido 50/50 (Split)' },
+  { value: 'streaks', label: 'Mechas contrastantes' },
+  { value: 'tips', label: 'Pontas coloridas (Dip-Dye)' },
+];
 
 const HEAD_FAMILIES: Array<{ value: HeadFamily; label: string }> = [
   { value: 'human', label: 'Humana' },
@@ -201,21 +213,20 @@ const InlineColorPicker: React.FC<{
   value: string;
   onChange: (hex: string) => void;
 }> = ({ label, value, onChange }) => (
-  <label className="flex items-center justify-between gap-2 py-1 px-2 rounded border border-[#dce4ec] dark:border-[#2a3548] bg-white dark:bg-[#1a2230] cursor-pointer">
+  <label
+    title={`${label}: ${value.toUpperCase()}`}
+    className="flex items-center justify-between gap-2 py-1.5 px-2 rounded border border-[#dce4ec] dark:border-[#2a3548] bg-white dark:bg-[#1a2230] cursor-pointer"
+  >
     <span className="text-[11px] font-medium text-[#2c3b4a] dark:text-[#cbd5e1] truncate">
       {label}
     </span>
-    <span className="flex items-center gap-1.5 shrink-0">
-      <span className="font-mono-tabular text-[10px] text-[#55687c] dark:text-[#8f9fb3] uppercase">
-        {value}
-      </span>
-      <input
-        type="color"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-5 h-5 rounded border-0 bg-transparent cursor-pointer"
-      />
-    </span>
+    <input
+      type="color"
+      aria-label={label}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className="w-5 h-5 rounded border-0 bg-transparent cursor-pointer shrink-0"
+    />
   </label>
 );
 
@@ -229,6 +240,14 @@ export const FaceTab: React.FC<FaceTabProps> = ({
 }) => {
   const f = asset.definition.facial;
   const pal = asset.definition.visual.palette;
+  const headLocks = getHeadSlotLocks(asset.definition.style);
+  const hairCfg: HairColorConfig = f.hairColor ?? {
+    mode: 'solid',
+    secondary: pal.clothTrim,
+    root: pal.hair,
+    tip: pal.clothTrim,
+    highlightStrength: 0.45,
+  };
 
   const setFace = <K extends keyof CharacterDefinition['facial']>(
     key: K,
@@ -237,6 +256,19 @@ export const FaceTab: React.FC<FaceTabProps> = ({
   ) => {
     onUpdateDefinition((draft) => {
       draft.facial[key] = val;
+    }, label);
+  };
+
+  const patchHairColor = (patch: Partial<HairColorConfig>, label: string) => {
+    onUpdateDefinition((draft) => {
+      const base: HairColorConfig = draft.facial.hairColor ?? {
+        mode: 'solid',
+        secondary: draft.visual.palette.clothTrim,
+        root: draft.visual.palette.hair,
+        tip: draft.visual.palette.clothTrim,
+        highlightStrength: 0.45,
+      };
+      draft.facial.hairColor = { ...base, ...patch };
     }, label);
   };
 
@@ -266,16 +298,46 @@ export const FaceTab: React.FC<FaceTabProps> = ({
 
       {/* 1. Hair, Bangs & Facial Hair */}
       <SectionGroup
-        title="Cabelo, Franja e Barba"
-        subtitle="23 cortes esculpidos + 8 franjas + 9 barbas"
+        title="Cabelo, Cores e Barba"
+        subtitle="23 cortes + 5 modos multicolor + 9 barbas"
         defaultOpen={true}
       >
+        {headLocks.fullHeadActive && (
+          <div
+            role="status"
+            className="mb-2 p-2 rounded-md border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 text-[11px] leading-snug text-amber-900 dark:text-amber-200 flex items-start justify-between gap-2"
+          >
+            <div className="flex items-start gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold">{headLocks.reason}</div>
+                <div className="opacity-85 mt-0.5">
+                  Cabelo e barba ficam ocultos sob o capacete fechado.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateDefinition((draft) => {
+                  draft.style.helmet = 'none';
+                }, 'Remover capacete')
+              }
+              className="shrink-0 px-2 py-1 rounded border border-amber-400/70 dark:border-amber-600/70 bg-white/80 dark:bg-amber-900/40 text-[10px] font-semibold hover:bg-white dark:hover:bg-amber-900/70"
+            >
+              Remover
+            </button>
+          </div>
+        )}
+
         <SelectControl
           label="Modelo de cabelo"
           value={f.hairStyle}
           options={HAIR_STYLES}
           lockKey="facial.hairStyle"
           locked={lockedKeys.has('facial.hairStyle')}
+          disabled={headLocks.hairLocked}
+          disabledReason={headLocks.reason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('hairStyle', v, 'Alterar modelo de cabelo')}
         />
@@ -285,6 +347,8 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           options={BANGS_STYLES}
           lockKey="facial.bangsStyle"
           locked={lockedKeys.has('facial.bangsStyle')}
+          disabled={headLocks.hairLocked}
+          disabledReason={headLocks.reason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('bangsStyle', v, 'Alterar franja')}
         />
@@ -296,6 +360,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           step={0.04}
           unit="×"
           defaultValue={1.0}
+          locked={headLocks.hairLocked}
           onChange={(v) => setFace('hairLength', v, 'Comprimento do cabelo')}
         />
         <SliderControl
@@ -306,37 +371,119 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           step={0.04}
           unit="×"
           defaultValue={1.0}
+          locked={headLocks.hairLocked}
           onChange={(v) => setFace('hairVolume', v, 'Volume do cabelo')}
         />
+
+        {/* Multicolor Hair Studio Controls */}
+        <div className="mt-2 p-2 rounded-md border border-[#dce4ec] dark:border-[#263143] bg-[#f8fafc] dark:bg-[#141b26] space-y-2">
+          <div className="flex items-center justify-between text-[10px] font-semibold text-[#475569] dark:text-[#94a3b8]">
+            <span>Tons rápidos de cabelo</span>
+            <span className="font-mono-tabular uppercase">{pal.hair}</span>
+          </div>
+          <div className="grid grid-cols-5 gap-1">
+            {HAIR_COLOR_SWATCHES.map((sw) => (
+              <button
+                key={sw.hex}
+                type="button"
+                title={sw.name}
+                aria-label={`Cor de cabelo ${sw.name}`}
+                onClick={() =>
+                  onUpdateDefinition((d) => {
+                    d.visual.palette.hair = sw.hex;
+                  }, `Cor de cabelo: ${sw.name}`)
+                }
+                className={`h-5 rounded border transition-transform hover:scale-105 ${
+                  pal.hair.toLowerCase() === sw.hex.toLowerCase()
+                    ? 'ring-2 ring-[#0f6858] dark:ring-[#2dd4bf] border-white dark:border-[#0f172a]'
+                    : 'border-black/15 dark:border-white/15'
+                }`}
+                style={{ backgroundColor: sw.hex }}
+              />
+            ))}
+          </div>
+
+          <SelectControl
+            label="Estilo de coloração"
+            value={hairCfg.mode}
+            options={HAIR_COLOR_MODES}
+            onChange={(mode) => patchHairColor({ mode }, `Coloração do cabelo: ${mode}`)}
+          />
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <InlineColorPicker
+              label="Cor Base"
+              value={pal.hair}
+              onChange={(hex) =>
+                onUpdateDefinition((d) => {
+                  d.visual.palette.hair = hex;
+                }, 'Cor do cabelo')
+              }
+            />
+            <InlineColorPicker
+              label="Sobrancelha"
+              value={pal.eyebrow}
+              onChange={(hex) =>
+                onUpdateDefinition((d) => {
+                  d.visual.palette.eyebrow = hex;
+                }, 'Cor da sobrancelha')
+              }
+            />
+          </div>
+
+          {hairCfg.mode === 'ombre' && (
+            <div className="grid grid-cols-2 gap-1.5">
+              <InlineColorPicker
+                label="Cor Raiz"
+                value={hairCfg.root}
+                onChange={(hex) => patchHairColor({ root: hex }, 'Cor da raiz do cabelo')}
+              />
+              <InlineColorPicker
+                label="Cor Pontas"
+                value={hairCfg.tip}
+                onChange={(hex) => patchHairColor({ tip: hex }, 'Cor das pontas do cabelo')}
+              />
+            </div>
+          )}
+
+          {(hairCfg.mode === 'split' || hairCfg.mode === 'streaks') && (
+            <InlineColorPicker
+              label={hairCfg.mode === 'split' ? 'Cor Segunda Metade' : 'Cor das Mechas'}
+              value={hairCfg.secondary}
+              onChange={(hex) => patchHairColor({ secondary: hex }, 'Cor secundária do cabelo')}
+            />
+          )}
+
+          {hairCfg.mode === 'tips' && (
+            <InlineColorPicker
+              label="Cor das Pontas (Dip-Dye)"
+              value={hairCfg.tip}
+              onChange={(hex) => patchHairColor({ tip: hex }, 'Cor das pontas do cabelo')}
+            />
+          )}
+
+          <SliderControl
+            label="Brilho / Reflexo do cabelo"
+            value={hairCfg.highlightStrength}
+            min={0}
+            max={1}
+            step={0.05}
+            defaultValue={0.45}
+            onChange={(v) => patchHairColor({ highlightStrength: v }, 'Brilho do cabelo')}
+          />
+        </div>
+
         <SelectControl
           label="Barba / Bigode"
           value={f.facialHair}
           options={FACIAL_HAIR_STYLES}
           lockKey="facial.facialHair"
           locked={lockedKeys.has('facial.facialHair')}
+          disabled={headLocks.facialHairLocked}
+          disabledReason={headLocks.reason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('facialHair', v, 'Alterar barba')}
         />
-        <div className="grid grid-cols-2 gap-1.5 mt-1.5">
-          <InlineColorPicker
-            label="Cor Cabelo"
-            value={pal.hair}
-            onChange={(hex) =>
-              onUpdateDefinition((d) => {
-                d.visual.palette.hair = hex;
-              }, 'Cor do cabelo')
-            }
-          />
-          <InlineColorPicker
-            label="Sobrancelha"
-            value={pal.eyebrow}
-            onChange={(hex) =>
-              onUpdateDefinition((d) => {
-                d.visual.palette.eyebrow = hex;
-              }, 'Cor da sobrancelha')
-            }
-          />
-        </div>
       </SectionGroup>
 
       {/* 2. Eyes, Expression & Blinking */}

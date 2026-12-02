@@ -498,7 +498,8 @@ export function buildHeadAndHairGeometry(
     f.facialHair !== 'none' &&
     f.facialHair !== 'stubble' &&
     f.facialHair !== 'sideburns' &&
-    def.style.helmet !== 'knight_helm'
+    def.style.helmet !== 'knight_helm' &&
+    def.style.helmet !== 'helmet_sci_fi'
   ) {
     buildFacialHairGeometry(builder, f.facialHair, cx, cy, cz, rx, ry, rz, jawScale, headBoneIndex);
   }
