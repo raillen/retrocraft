@@ -63,6 +63,7 @@ export function buildThreeCharacter(
     blinkTexture,
     definition.visual.shader,
     fogHex,
+    atlas.hasAlphaCutout,
   );
 
   // 3. Three.js Bone hierarchy matching compiledSkel exactly

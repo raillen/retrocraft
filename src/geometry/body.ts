@@ -10,6 +10,7 @@ import { chainSkinWeights } from '../rigging/skeleton';
 import { ATLAS_REGIONS } from '../textures/atlasLayout';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
 import { add3, clamp, lerp, lerp3, normalize3, scale3, sub3 } from './math';
+import { buildSkeletalBodyGeometry } from './skeletonBody';
 
 export interface DetailSegments {
   torsoRadial: number;
@@ -78,6 +79,20 @@ export function buildBodyGeometry(
   const p = def.proportions;
   const totalH = morph.capabilities.totalHeight;
   const scaleH = totalH / 1.75;
+
+  // Hollow low-poly PS1 skeleton body (3D spine, alpha-cutout ribcage & pelvis, dual-bone limbs)
+  if (def.facial.headFamily === 'skeletal') {
+    buildSkeletalBodyGeometry(builder, def, morph, skel, seg);
+    const hornNodes = morph.nodes.filter((n) => n.family === 'horn');
+    for (const hornNode of hornNodes) {
+      buildHornNode(builder, hornNode, def, morph, skel, seg.hornRadial);
+    }
+    const tailNodes = morph.nodes.filter((n) => n.family === 'tail');
+    for (const tailNode of tailNodes) {
+      buildTailNode(builder, tailNode, morph, skel, seg.tailRadial, scaleH);
+    }
+    return;
+  }
 
   const pelvisBone = boneIdx(skel, 'torso_main/pelvis');
   const spineBone = boneIdx(skel, 'torso_main/spine', pelvisBone);

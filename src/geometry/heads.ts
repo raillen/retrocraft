@@ -9,6 +9,7 @@ import { getDetailSegments } from './body';
 import { buildHairGeometry } from './hair';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
 import { clamp, lerp } from './math';
+import { buildSkeletalSkullGeometry } from './skeletonBody';
 
 /**
  * Generates anatomically sculpted parametric heads across 8 head families
@@ -190,15 +191,26 @@ export function buildHeadAndHairGeometry(
   ];
 
   builder.beginPart('head_cranium', 'Cabeça', 'head_primary', 'head');
-  builder.addLoft({
-    rings,
-    radialSegments: seg.headRadial,
-    uvRect: ATLAS_REGIONS.face.uv,
-    capStart: true,
-    capEnd: true,
-    hintNormal: [0, 0, 1],
-    fallbackBoneIndex: headBoneIndex,
-  });
+  if (family === 'skeletal') {
+    buildSkeletalSkullGeometry(
+      builder,
+      def,
+      headBoneIndex,
+      [cx, cy, cz],
+      [rx, ry, rz],
+      seg.headRadial,
+    );
+  } else {
+    builder.addLoft({
+      rings,
+      radialSegments: seg.headRadial,
+      uvRect: ATLAS_REGIONS.face.uv,
+      capStart: true,
+      capEnd: true,
+      hintNormal: [0, 0, 1],
+      fallbackBoneIndex: headBoneIndex,
+    });
+  }
 
   // --- 2. INTEGRATED 3D SCULPTED SNOUT OR NOSE (ZERO BOXES!) ---
   const hasSnout =

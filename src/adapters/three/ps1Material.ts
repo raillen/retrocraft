@@ -117,6 +117,7 @@ export function createRetroCharacterMaterial(
   blinkMap: THREE.Texture,
   initialSettings: RetroShaderSettings,
   fogHex = '#e8edf2',
+  hasAlphaCutout = false,
 ): RetroMaterialBundle {
   const uniforms: RetroMaterialUniforms = {
     uRetroEnabled: { value: initialSettings.enabled ? 1 : 0 },
@@ -140,6 +141,9 @@ export function createRetroCharacterMaterial(
     envMapIntensity: 0.3,
     flatShading: initialSettings.enabled && initialSettings.flatShading,
     side: THREE.DoubleSide,
+    alphaTest: hasAlphaCutout ? 0.5 : 0,
+    transparent: false,
+    depthWrite: true,
   });
 
   material.onBeforeCompile = (shader) => {
@@ -250,6 +254,7 @@ export function createRetroCharacterMaterial(
             }
           }
           diffuseColor *= sampledDiffuseColor;
+          ${hasAlphaCutout ? 'if (!gl_FrontFacing) { diffuseColor.rgb *= 0.62; }' : ''}
         #endif`,
       )
       .replace(
@@ -269,7 +274,8 @@ export function createRetroCharacterMaterial(
       );
   };
 
-  material.customProgramCacheKey = () => 'retrocraft-ps1-standard-v3-blink';
+  material.customProgramCacheKey = () =>
+    hasAlphaCutout ? 'retrocraft-ps1-standard-v4-blink-mask' : 'retrocraft-ps1-standard-v4-blink-opaque';
 
   const updateSettings = (settings: RetroShaderSettings, fogHexNext: string) => {
     uniforms.uRetroEnabled.value = settings.enabled ? 1 : 0;

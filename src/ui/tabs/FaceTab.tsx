@@ -876,6 +876,14 @@ export const FaceTab: React.FC<FaceTabProps> = ({
               } else if (val === 'mechanical') {
                 draft.facial.snoutLength = 0;
                 draft.facial.earStyle = 'mechanical';
+              } else if (val === 'skeletal') {
+                draft.facial.snoutLength = 0;
+                draft.facial.earStyle = 'none';
+                draft.facial.noseStyle = 'flat';
+                draft.facial.browStyle = 'none';
+                draft.facial.hairStyle = 'none';
+                draft.facial.facialHair = 'none';
+                draft.facial.blush = 0;
               } else {
                 draft.facial.snoutLength = 0;
                 draft.facial.earStyle = 'human';

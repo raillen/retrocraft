@@ -284,12 +284,23 @@ export const AtlasPreviewCanvas: React.FC<{ atlas: ProceduralAtlasData }> = ({ a
   return (
     <div className="rounded-lg border border-[#d4dde6] dark:border-[#2c384b] bg-[#f1f5f9] dark:bg-[#0f141d] p-2">
       <div className="flex items-center justify-between mb-1.5 text-[11px] text-[#4f6275] dark:text-[#9aa9bc]">
-        <span className="font-medium">Atlas UV Procedural</span>
+        <span className="font-medium flex items-center gap-1.5">
+          Atlas UV Procedural
+          {atlas.hasAlphaCutout && (
+            <span className="text-[9px] font-semibold uppercase tracking-wide px-1 py-0.5 rounded bg-[#0f6858]/15 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]">
+              Alpha Mask
+            </span>
+          )}
+        </span>
         <span className="font-mono-tabular">
           {atlas.width}×{atlas.height} · #{atlas.hash}
         </span>
       </div>
-      <div className="relative aspect-square w-full max-w-[200px] mx-auto overflow-hidden rounded border border-[#cbd5e1] dark:border-[#2c384b] bg-[#17212b]">
+      <div
+        className={`relative aspect-square w-full max-w-[200px] mx-auto overflow-hidden rounded border border-[#cbd5e1] dark:border-[#2c384b] ${
+          atlas.hasAlphaCutout ? 'alpha-checkerboard' : 'bg-[#17212b]'
+        }`}
+      >
         <canvas
           ref={canvasRef}
           aria-label={`Pré-visualização do atlas de textura procedural ${atlas.width} por ${atlas.height} pixels`}

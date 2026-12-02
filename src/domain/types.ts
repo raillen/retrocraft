@@ -715,6 +715,7 @@ export interface ProceduralAtlasData {
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
+  hasAlphaCutout: boolean;
   blinkFace: ProceduralBlinkFaceData;
   hash: string;
   regions: Array<{

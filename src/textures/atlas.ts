@@ -11,9 +11,10 @@ import type {
   PupilStyle,
 } from '../domain/types';
 import { clamp, hexToRgb255, lerp, mixRgb255, shadeRgb255 } from '../geometry/math';
-import { ATLAS_REGION_LIST, ATLAS_REGIONS } from './atlasLayout';
+import { ATLAS_REGION_LIST, ATLAS_REGIONS, SKELETAL_SKIN_SUBREGIONS } from './atlasLayout';
 
 type Rgb = [number, number, number];
+type RgbaPixel = Rgb | [number, number, number, number];
 
 const BAYER_4X4 = [
   [0, 8, 2, 10],
@@ -404,18 +405,22 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   const fabricDetail = clamp(vis.fabricDetail, 0, 1);
   const skinDetail = clamp(vis.skinDetail, 0, 1);
 
-  const setPixel = (x: number, y: number, rgb: Rgb) => {
+  let hasAlphaCutout = false;
+
+  const setPixel = (x: number, y: number, px: RgbaPixel) => {
     if (x < 0 || y < 0 || x >= size || y >= size) return;
     const idx = (y * size + x) * 4;
-    rgba[idx] = clamp(rgb[0], 0, 255);
-    rgba[idx + 1] = clamp(rgb[1], 0, 255);
-    rgba[idx + 2] = clamp(rgb[2], 0, 255);
-    rgba[idx + 3] = 255;
+    const a = px.length === 4 ? clamp(Math.round(px[3]), 0, 255) : 255;
+    if (a < 128) hasAlphaCutout = true;
+    rgba[idx] = clamp(px[0], 0, 255);
+    rgba[idx + 1] = clamp(px[1], 0, 255);
+    rgba[idx + 2] = clamp(px[2], 0, 255);
+    rgba[idx + 3] = a;
   };
 
   const paintRegion = (
     rect: { u0: number; v0: number; u1: number; v1: number },
-    painter: (lu: number, lv: number, px: number, py: number) => Rgb,
+    painter: (lu: number, lv: number, px: number, py: number) => RgbaPixel,
   ) => {
     const x0 = Math.floor(rect.u0 * size);
     const x1 = Math.ceil(rect.u1 * size);
@@ -434,37 +439,266 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   };
 
   // =========================================================================
-  // 1. SKIN & LIMBS REGION (anatomical muscle tone, warm subsurface, species pattern)
+  // 1. SKIN & LIMBS REGION (anatomical muscle tone, OR hollow alpha-cutout PS1 bone atlas)
   // =========================================================================
-  paintRegion(ATLAS_REGIONS.skin.rect, (lu, lv) => {
-    const grad = lerp(0.82, 1.07, lv);
-    const sideAo = 1 - Math.abs(lu - 0.5) * 0.2;
-    const fbm = fbm2D(lu * 14, lv * 14, seedNum + 5);
-    const fine = valueNoise2D(lu * 44, lv * 44, seedNum + 19);
+  if (f.headFamily === 'skeletal') {
+    // Warm bone shadow RGB placed on alpha=0 texels so bilinear/mipmap filtering never creates black fringes
+    const cutoutRgb = shadeRgb255(skinShadow, 0.72);
+    const boneAt = (u: number, v: number, light: number, seedOff: number): Rgb => {
+      const n1 = fbm2D(u * 14, v * 14, seedNum + seedOff);
+      const n2 = valueNoise2D(u * 42, v * 42, seedNum + seedOff + 17);
+      const dirty = smoothstep(0.5, 0.86, n1) * (0.26 + weathering * 0.44);
+      const base = mixRgb255(skinShadow, skin, clamp(0.24 + light * 0.76 - dirty * 0.45, 0, 1));
+      const grain = (n1 - 0.5) * 0.16 * (0.5 + skinDetail * 0.5) + (n2 - 0.5) * 0.08;
+      return shadeRgb255(base, clamp(0.54 + light * 0.54 + grain, 0.28, 1.24));
+    };
 
-    // Subtle anatomical muscle highlight + elbow/knee crease AO
-    const muscleHi = Math.exp(-Math.pow((lv - 0.72) / 0.16, 2)) * (1 - Math.abs(lu - 0.5) * 1.4) * 0.1 * (0.5 + def.proportions.musculature * 0.7);
-    const jointCrease = Math.exp(-Math.pow((lv - 0.48) / 0.055, 2)) * 0.13;
-    let col = mixRgb255(skinShadow, skin, clamp(0.38 + lv * 0.62, 0, 1));
+    // Safe solid bone gutter fill across entire skin tile
+    paintRegion(ATLAS_REGIONS.skin.rect, (lu, lv) => boneAt(lu, lv, 0.52, 3));
 
-    // Species skin finish
-    if (f.headFamily === 'reptilian') {
-      const row = Math.floor(lv * 22);
-      const cu = ((lu * 18 + (row & 1) * 0.5) % 1) - 0.5;
-      const cv = (lv * 22) % 1;
-      const d = Math.hypot(cu * 1.1, cv - 0.25);
-      col = shadeRgb255(col, 1.06 - smoothstep(0.32, 0.52, d) * 0.24);
-    } else if (f.headFamily === 'bovine' || f.headFamily === 'feline') {
-      const fur = (Math.sin(lu * 54 + fbm * 4) * 0.07 + (fine - 0.5) * 0.08) * (0.5 + skinDetail * 0.5);
-      col = shadeRgb255(col, 1 + fur);
-    } else if (f.headFamily === 'mechanical') {
-      const panel = Math.abs(lv - 0.5) < 0.015 || Math.abs(lu - 0.25) < 0.014 || Math.abs(lu - 0.75) < 0.014;
-      col = panel ? shadeRgb255(metal, 0.45) : shadeRgb255(mixRgb255(skin, metal, 0.4), 0.94 + Math.exp(-Math.pow((lv - 0.68) / 0.16, 2)) * 0.22);
-    }
+    // 1A. RIBCAGE SUB-TILE: 360° thoracic cage with crisp alpha-cutout intercostal gaps & subcostal arch
+    // Mapping: lu = 0.5 is FRONT sternum (twist = PI), lu = 0/1 is BACK thoracic spine
+    paintRegion(SKELETAL_SKIN_SUBREGIONS.ribcage.rect, (lu, lv) => {
+      const frontDist = Math.abs(lu - 0.5) * 2; // 0 = front center sternum, 0.5 = lateral flank, 1 = back center spine
+      const xWave = Math.sin(frontDist * Math.PI);
 
-    const grain = (fbm - 0.5) * 0.07 * skinDetail + (fine - 0.5) * 0.04 * skinDetail;
-    return shadeRgb255(col, grad * sideAo * (1 - jointCrease) + muscleHi + grain);
-  });
+      // Inverted-V anterior subcostal arch cutout revealing exposed lumbar spine & inner back ribs
+      const archLine = Math.max(0, 0.35 - frontDist * 0.74);
+      if (lv < archLine) {
+        return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+      }
+
+      // Solid central sternum (manubrium widens near lv > 0.76, tapers to xiphoid at lv ~ 0.34)
+      const sternumW = lv > 0.76 ? 0.125 : lv < 0.44 ? 0.068 : 0.092;
+      if (frontDist < sternumW && lv >= 0.33 && lv <= 0.94) {
+        const segDip = Math.abs(Math.sin(lv * Math.PI * 6.5)) < 0.12 ? -0.18 : 0;
+        const edgeAo = smoothstep(sternumW, sternumW * 0.45, frontDist);
+        const light = 0.78 + edgeAo * 0.28 + segDip;
+        return boneAt(lu, lv, light, 11);
+      }
+
+      // Posterior thoracic vertebral spine column along back center (frontDist > 0.89)
+      if (frontDist > 0.885) {
+        const vertWave = Math.sin(lv * Math.PI * 16);
+        const ridge = smoothstep(0.885, 0.97, frontDist) * 0.22;
+        const light = 0.62 + ridge + vertWave * 0.16;
+        return boneAt(lu, lv, light, 19);
+      }
+
+      // Upper posterior triangular scapulae (shoulder blades visible in back view)
+      if (frontDist > 0.58 && frontDist < 0.86 && lv > 0.6 && lv < 0.94) {
+        const normV = (lv - 0.6) / 0.34;
+        const normU = (0.86 - frontDist) / 0.28; // 0 near spine, 1 near outer shoulder
+        if (normV > normU * 0.74) {
+          const spineRidge = Math.exp(-Math.pow((lv - 0.84) / 0.035, 2)) * 0.28;
+          const rimAo = Math.min(normV - normU * 0.74, 0.22) * 1.4;
+          return boneAt(lu, lv, clamp(0.64 + rimAo * 0.3 + spineRidge, 0.42, 1.15), 29);
+        }
+      }
+
+      // Anterior costal cartilage arch border hugging the inverted-V opening
+      if (archLine > 0.01 && lv - archLine < 0.062) {
+        const t = (lv - archLine) / 0.062;
+        const round = Math.sin(t * Math.PI);
+        return boneAt(lu, lv, 0.56 + round * 0.42, 37);
+      }
+
+      // First-rib / shoulder-girdle rim at very top (leave front suprasternal notch open!)
+      if (lv > 0.935 && frontDist > 0.22) {
+        return boneAt(lu, lv, 0.74, 43);
+      }
+
+      // 6.5 Curved Thoracic Rib Bands with crisp 50% transparent alpha-cutout intercostal slots!
+      const ribCurve = lv + 0.125 * xWave + 0.035 * frontDist;
+      const ribCycle = ribCurve * 6.4;
+      const phase = ((ribCycle % 1) + 1) % 1;
+      const solidDuty = 0.5;
+      if (phase >= solidDuty) {
+        return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+      }
+
+      // Cylindrical bone cross-section across each rib band + costal cartilage darkening near sternum
+      const ribNorm = phase / solidDuty; // 0 = bottom edge of rib, 1 = top edge of rib
+      const cylinder = Math.sin(ribNorm * Math.PI);
+      const topBias = lerp(0.84, 1.1, ribNorm);
+      const cartilageShade = frontDist < 0.22 ? lerp(0.76, 1.0, (frontDist - sternumW) / 0.14) : 1.0;
+      const flankLight = 0.86 + 0.18 * (1 - xWave * 0.45);
+      const light = (0.36 + cylinder * 0.68) * topBias * cartilageShade * flankLight;
+      return boneAt(lu, lv, light, 53);
+    });
+
+    // 1B. PELVIS SUB-TILE: Flared ilium wings + curved anterior iliac scoop + twin oval obturator foramina
+    paintRegion(SKELETAL_SKIN_SUBREGIONS.pelvis.rect, (lu, lv) => {
+      const theta = lu * Math.PI * 2;
+      const xCoord = -Math.sin(theta); // 0 at front/back center, +-1 at left/right sides
+      const absX = Math.abs(xCoord);
+      const frontBack = Math.cos(theta); // +1 front pubic symphysis, -1 back sacrum
+
+      // Open curved anterior scoop between left & right iliac crests
+      const notchFloor = 0.56 + Math.pow(absX / 0.54, 1.45) * 0.42;
+      if (frontBack > 0.16 && absX < 0.54 && lv > notchFloor) {
+        return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+      }
+
+      // Twin clean rounded-oval obturator foramina flanking a solid central pubic symphysis
+      const obDist = Math.hypot((absX - 0.34) / 0.145, (lv - 0.27) / 0.125);
+      if (obDist < 1.0 && absX > 0.13) {
+        return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+      }
+
+      // Rim darkening around obturator holes and deep iliac fossae shading
+      let light = lerp(0.5, 0.96, lv);
+      if (obDist < 1.42) {
+        light *= lerp(0.52, 1.0, clamp((obDist - 1.0) / 0.42, 0, 1));
+      }
+      // Subtle concave shadow inside front iliac wings
+      const fossa = Math.exp(-Math.pow((absX - 0.68) / 0.22, 2)) * Math.exp(-Math.pow((lv - 0.72) / 0.18, 2));
+      if (frontBack > 0.0) {
+        light *= 1 - fossa * 0.34;
+      }
+      // Iliac crest top highlight
+      if (lv > 0.85) {
+        light += smoothstep(0.85, 0.98, lv) * 0.22;
+      }
+      // Posterior sacrum vertebrae & dark sacral foramina dots
+      if (frontBack < -0.52) {
+        const sacrumSeg = Math.sin(lv * Math.PI * 10) * 0.16;
+        const hole = Math.hypot((absX - 0.15) / 0.055, (((lv * 4.5) % 1) - 0.5) / 0.22);
+        light = light * 0.84 + sacrumSeg - (hole < 1 ? 0.36 : 0);
+      }
+      // Pubic symphysis center seam on front bottom
+      if (frontBack > 0.65 && absX < 0.045 && lv < 0.44) {
+        light *= 0.56;
+      }
+      return boneAt(lu, lv, light, 67);
+    });
+
+    // 1C. DUAL-BONE SUB-TILE: Radius+Ulna (forearm) & Tibia+Fibula (shin) with aligned vertical alpha slit
+    paintRegion(SKELETAL_SKIN_SUBREGIONS.dualBone.rect, (lu, lv) => {
+      const xCoord = -Math.sin(lu * Math.PI * 2); // aligned identically on front & back faces!
+      const absX = Math.abs(xCoord);
+
+      // Interosseous transparent slit between the two parallel bones
+      if (lv > 0.16 && lv < 0.84) {
+        const span = Math.sin(((lv - 0.16) / 0.68) * Math.PI);
+        const gapHalf = 0.36 * (0.58 + 0.42 * span);
+        if (absX < gapHalf) {
+          return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+        }
+        // Cylindrical shading on each individual bone shaft + dark inner edge along gap
+        const shaftT = clamp((absX - gapHalf) / Math.max(0.08, 1 - gapHalf), 0, 1);
+        const shaftRound = Math.sin(shaftT * Math.PI * 0.88 + 0.12);
+        const jointAo = 1 - Math.exp(-Math.pow((lv - 0.16) / 0.08, 2)) * 0.18 - Math.exp(-Math.pow((lv - 0.84) / 0.08, 2)) * 0.18;
+        return boneAt(lu, lv, (0.38 + shaftRound * 0.66) * jointAo, 79);
+      }
+
+      // Solid flared condyle / wrist / ankle epiphysis ends with subtle medial groove
+      const epiphysisLight = 0.72 + (1 - Math.abs(absX - 0.52)) * 0.24 - (absX < 0.14 ? 0.2 : 0);
+      return boneAt(lu, lv, epiphysisLight, 83);
+    });
+
+    // 1D. SOLID LONG-BONE SUB-TILE: Humerus, femur, clavicles, patella, mandible
+    paintRegion(SKELETAL_SKIN_SUBREGIONS.solidBone.rect, (lu, lv) => {
+      const sideAo = 0.74 + 0.3 * Math.sin(lu * Math.PI);
+      const jointShadow =
+        Math.exp(-Math.pow((lv - 0.08) / 0.075, 2)) * 0.28 +
+        Math.exp(-Math.pow((lv - 0.92) / 0.075, 2)) * 0.28;
+      const epiphysisRim =
+        Math.exp(-Math.pow(lv / 0.04, 2)) * 0.18 +
+        Math.exp(-Math.pow((1 - lv) / 0.04, 2)) * 0.18;
+      const shaftHighlight = Math.exp(-Math.pow((lu - 0.5) / 0.24, 2)) * 0.2;
+      const striation = Math.sin(lu * Math.PI * 22) * 0.04;
+      const light = sideAo * (1 - jointShadow) + epiphysisRim + shaftHighlight + striation;
+      return boneAt(lu, lv, light, 97);
+    });
+
+    // 1D-2. SEGMENTED VERTEBRAL SPINE SUB-TILE: 15 stacked cervical/thoracic/lumbar vertebrae!
+    paintRegion(SKELETAL_SKIN_SUBREGIONS.spine.rect, (lu, lv) => {
+      const vertCycle = lv * 15;
+      const phase = ((vertCycle % 1) + 1) % 1;
+      // Dark sepia intervertebral disc groove between each vertebra
+      const isDisc = phase < 0.22 || phase > 0.92;
+      const vertCenter = Math.sin(clamp((phase - 0.18) / 0.74, 0, 1) * Math.PI);
+      const sideAo = 0.66 + 0.34 * Math.sin(lu * Math.PI);
+      // Spinous dorsal ridge highlight along back (lu ~ 0/1) + anterior body highlight (lu ~ 0.5)
+      const frontHi = Math.exp(-Math.pow((lu - 0.5) / 0.2, 2)) * 0.22;
+      const backRidge = Math.exp(-Math.pow(Math.min(lu, 1 - lu) / 0.12, 2)) * 0.24;
+      const light = isDisc
+        ? 0.24 * sideAo
+        : (0.48 + vertCenter * 0.52) * sideAo + frontHi + backRidge;
+      return boneAt(lu, lv, light, 103);
+    });
+
+    // 1E. HAND & FOOT FAN SUB-TILE: 4 distinct alpha-cutout finger/toe rays + metacarpal/tarsal base
+    paintRegion(SKELETAL_SKIN_SUBREGIONS.handFoot.rect, (lu, lv) => {
+      const xCoord = -Math.sin(lu * Math.PI * 2); // -1..+1, identically aligned front/back & top/bottom!
+      const rayCenters = [-0.74, -0.25, 0.25, 0.74];
+      const rayLens = [0.89, 1.0, 0.98, 0.87];
+
+      let minDist = 99;
+      let nearestIdx = 0;
+      for (let i = 0; i < rayCenters.length; i++) {
+        const d = Math.abs(xCoord - rayCenters[i]);
+        if (d < minDist) {
+          minDist = d;
+          nearestIdx = i;
+        }
+      }
+
+      if (lv > 0.34) {
+        if (lv > rayLens[nearestIdx]) {
+          return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+        }
+        const knucklePulse =
+          Math.exp(-Math.pow((lv - 0.44) / 0.045, 2)) * 0.025 +
+          Math.exp(-Math.pow((lv - 0.7) / 0.04, 2)) * 0.02;
+        const rayHalfW = lerp(0.15, 0.1, (lv - 0.34) / 0.66) + knucklePulse;
+        if (minDist > rayHalfW) {
+          return [cutoutRgb[0], cutoutRgb[1], cutoutRgb[2], 0];
+        }
+        const cyl = Math.cos((minDist / rayHalfW) * Math.PI * 0.5);
+        const jointRing =
+          Math.exp(-Math.pow((lv - 0.44) / 0.024, 2)) * 0.22 +
+          Math.exp(-Math.pow((lv - 0.7) / 0.022, 2)) * 0.2;
+        return boneAt(lu, lv, 0.42 + cyl * 0.62 - jointRing, 109);
+      }
+
+      // Carpal / tarsal base with dark grooves radiating into the 4 metacarpals/metatarsals
+      const groove = smoothstep(0.11, 0.22, minDist) * smoothstep(0.06, 0.34, lv);
+      const wristShadow = smoothstep(0.0, 0.14, lv);
+      return boneAt(lu, lv, (0.58 + wristShadow * 0.32) * (1 - groove * 0.52), 113);
+    });
+  } else {
+    paintRegion(ATLAS_REGIONS.skin.rect, (lu, lv) => {
+      const grad = lerp(0.82, 1.07, lv);
+      const sideAo = 1 - Math.abs(lu - 0.5) * 0.2;
+      const fbm = fbm2D(lu * 14, lv * 14, seedNum + 5);
+      const fine = valueNoise2D(lu * 44, lv * 44, seedNum + 19);
+
+      // Subtle anatomical muscle highlight + elbow/knee crease AO
+      const muscleHi = Math.exp(-Math.pow((lv - 0.72) / 0.16, 2)) * (1 - Math.abs(lu - 0.5) * 1.4) * 0.1 * (0.5 + def.proportions.musculature * 0.7);
+      const jointCrease = Math.exp(-Math.pow((lv - 0.48) / 0.055, 2)) * 0.13;
+      let col = mixRgb255(skinShadow, skin, clamp(0.38 + lv * 0.62, 0, 1));
+
+      // Species skin finish
+      if (f.headFamily === 'reptilian') {
+        const row = Math.floor(lv * 22);
+        const cu = ((lu * 18 + (row & 1) * 0.5) % 1) - 0.5;
+        const cv = (lv * 22) % 1;
+        const d = Math.hypot(cu * 1.1, cv - 0.25);
+        col = shadeRgb255(col, 1.06 - smoothstep(0.32, 0.52, d) * 0.24);
+      } else if (f.headFamily === 'bovine' || f.headFamily === 'feline') {
+        const fur = (Math.sin(lu * 54 + fbm * 4) * 0.07 + (fine - 0.5) * 0.08) * (0.5 + skinDetail * 0.5);
+        col = shadeRgb255(col, 1 + fur);
+      } else if (f.headFamily === 'mechanical') {
+        const panel = Math.abs(lv - 0.5) < 0.015 || Math.abs(lu - 0.25) < 0.014 || Math.abs(lu - 0.75) < 0.014;
+        col = panel ? shadeRgb255(metal, 0.45) : shadeRgb255(mixRgb255(skin, metal, 0.4), 0.94 + Math.exp(-Math.pow((lv - 0.68) / 0.16, 2)) * 0.22);
+      }
+
+      const grain = (fbm - 0.5) * 0.07 * skinDetail + (fine - 0.5) * 0.04 * skinDetail;
+      return shadeRgb255(col, grad * sideAo * (1 - jointCrease) + muscleHi + grain);
+    });
+  }
 
   // =========================================================================
   // 2. HAIR / FUR REGION (multicolor modes: solid, ombre, split, streaks, tips + specular halo!)
@@ -777,12 +1011,26 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     }
 
     if (f.headFamily === 'skeletal') {
-      const d = Math.hypot(ex * 0.92, ry * 0.92);
-      if (d < 1.12) {
-        col = [16, 13, 16];
-        if (d < 0.38) {
-          const glowCol = shadeRgb255(ei % 2 === 1 ? eyeCol2 : eyeCol, 1.0 + eyeGlowAmt * 0.65);
-          col = mixRgb255(col, glowCol, smoothstep(0.38, 0.08, d));
+      // Classic PS1 rounded-trapezoidal skull orbital sockets with sculpted umber bevel + optional ember glow
+      const sx = ex * 0.88;
+      // Subtle anatomical outer-lower orbital droop (+ex is outer corner)
+      const sy = (ry + ex * 0.12) * 0.84;
+      const sqD = Math.pow(Math.abs(sx), 2.5) + Math.pow(Math.abs(sy), 2.5);
+      const d = Math.pow(sqD, 1 / 2.5);
+      if (d < 1.44) {
+        const rimAo = smoothstep(1.44, 1.06, d);
+        col = mixRgb255(col, shadeRgb255(skinShadow, 0.52), rimAo * 0.78);
+      }
+      if (d < 1.08) {
+        const upperDark = smoothstep(-0.6, 0.7, sy);
+        const cavityDeep: Rgb = [18, 13, 10];
+        const cavityFloor = shadeRgb255(skinShadow, 0.42);
+        const innerBase = mixRgb255(cavityFloor, cavityDeep, clamp(0.45 + upperDark * 0.55, 0, 1));
+        const rimBlend = smoothstep(0.76, 1.08, d);
+        col = mixRgb255(innerBase, shadeRgb255(skinShadow, 0.46), rimBlend * 0.62);
+        if (eyeGlowAmt > 0.04 && d < 0.44) {
+          const glowCol = shadeRgb255(ei % 2 === 1 ? eyeCol2 : eyeCol, 1.05 + eyeGlowAmt * 0.8);
+          col = mixRgb255(col, glowCol, smoothstep(0.44, 0.08, d) * clamp(eyeGlowAmt * 1.4, 0, 1));
         }
       }
       return col;
@@ -1036,19 +1284,63 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
         col = vent ? [28, 34, 42] : shadeRgb255(metal, 0.76);
       }
     } else if (f.headFamily === 'skeletal') {
-      // Deep temporal & zygomatic hollows, inverted-heart nasal cavity, sculpted teeth
-      const hollow = Math.exp(-Math.pow((lv - 0.34) / 0.09, 2)) * Math.exp(-Math.pow((dxAbs - 0.13) / 0.055, 2));
-      col = mixRgb255(col, [32, 26, 24], hollow * 0.78);
-      // Nasal cavity
-      const noseCav = Math.hypot(dxAbs / 0.036, (lv - 0.4) / 0.055);
-      if (noseCav < 1) {
-        col = mixRgb255(col, [22, 18, 18], smoothstep(1, 0.4, noseCav) * 0.94);
+      // Aged bone mottling, cranial sutures, deep zygomatic hollows, piriform nasal cavity & maxilla teeth
+      const boneMottle = (fbm - 0.5) * 0.2 * (0.5 + skinDetail * 0.5) + (fine - 0.5) * 0.08;
+      col = shadeRgb255(col, 1 + boneMottle);
+
+      // Coronal & sagittal cranial suture cracks across upper cranium
+      const sutureWave = Math.sin(lu * 85 + fbm * 6) * 0.006;
+      const coronalDist = Math.abs(lv - (0.76 - dxAbs * 0.14 + sutureWave));
+      if (coronalDist < 0.0055 && dxAbs < 0.36) {
+        col = mixRgb255(col, shadeRgb255(skinShadow, 0.48), smoothstep(0.0055, 0.001, coronalDist) * 0.58);
       }
-      // Sculpted upper & lower teeth
-      if (dxAbs < 0.11 && lv > 0.15 && lv < 0.28) {
-        const toothBar = Math.sin(dx * 155) > -0.25;
-        const biteLine = Math.abs(lv - 0.215) < 0.01;
-        col = toothBar && !biteLine ? shadeRgb255(skin, 1.14) : [28, 22, 20];
+
+      // Deep temporal fossa & sub-zygomatic cheek hollows
+      const cheekHollow =
+        Math.exp(-Math.pow((lv - 0.35) / 0.075, 2)) *
+        Math.exp(-Math.pow((dxAbs - 0.135) / 0.06, 2));
+      const tempHollow =
+        Math.exp(-Math.pow((lv - 0.58) / 0.12, 2)) *
+        Math.exp(-Math.pow((dxAbs - 0.24) / 0.06, 2));
+      col = mixRgb255(col, shadeRgb255(skinShadow, 0.38), clamp(cheekHollow * 0.82 + tempHollow * 0.65, 0, 0.88));
+
+      // Pronounced zygomatic bone ridge highlight right under orbits
+      const zygoRidge =
+        Math.exp(-Math.pow((lv - 0.445) / 0.032, 2)) *
+        Math.exp(-Math.pow((dxAbs - 0.135) / 0.055, 2));
+      col = shadeRgb255(col, 1 + zygoRidge * 0.22);
+
+      // Inverted-heart piriform nasal cavity with thin central bony nasal septum
+      const noseY = (lv - 0.405) / 0.058; // -1 bottom, +1 top apex
+      const noseHalfW = 0.04 * clamp(1 - Math.max(0, noseY) * 0.64, 0.2, 1.0);
+      const noseCav = Math.hypot(dxAbs / noseHalfW, noseY);
+      if (noseCav < 1.3 && noseY > -1.05 && noseY < 1.08) {
+        if (noseCav < 0.98) {
+          col = mixRgb255(col, [22, 15, 11], smoothstep(0.98, 0.4, noseCav) * 0.94);
+          // Thin bony nasal septum down center
+          if (dxAbs < 0.0055 && noseY > -0.82 && noseY < 0.74) {
+            col = mixRgb255(col, shadeRgb255(skinShadow, 0.82), 0.76);
+          }
+        } else {
+          col = mixRgb255(col, shadeRgb255(skinShadow, 0.56), smoothstep(1.3, 0.98, noseCav) * 0.56);
+        }
+      }
+
+      // Sculpted upper maxilla teeth row (compact natural height + fine warm-sepia vertical tooth fissures)
+      if (dxAbs < 0.115 && lv > 0.205 && lv < 0.305) {
+        const toothWave = Math.sin(dx * 175);
+        const toothGap = smoothstep(-0.62, -0.88, toothWave);
+        const gumArc = 0.285 - dxAbs * 0.16 + Math.max(0, toothWave) * 0.005;
+        if (lv < gumArc) {
+          const toothLight = lerp(1.14, 0.94, smoothstep(0.21, gumArc, lv));
+          let tCol = shadeRgb255(skin, toothLight);
+          if (toothGap > 0.08) {
+            tCol = mixRgb255(tCol, shadeRgb255(skinShadow, 0.38), toothGap * 0.82);
+          }
+          col = tCol;
+        } else if (lv < gumArc + 0.016) {
+          col = mixRgb255(col, shadeRgb255(skinShadow, 0.6), 0.55);
+        }
       }
     }
 
@@ -1374,7 +1666,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
             }
           }
 
-          if (blinkIdx >= 0 && blinkIdx + 3 < blinkRgba.length) {
+          if (f.headFamily !== 'skeletal' && blinkIdx >= 0 && blinkIdx + 3 < blinkRgba.length) {
             blinkRgba[blinkIdx] = clamp(Math.round(closedCol[0]), 0, 255);
             blinkRgba[blinkIdx + 1] = clamp(Math.round(closedCol[1]), 0, 255);
             blinkRgba[blinkIdx + 2] = clamp(Math.round(closedCol[2]), 0, 255);
@@ -1424,8 +1716,8 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     }
   }
 
-  // Deterministic full-buffer FNV-1a checksum over all RGBA pixels
-  let h = fnv1a32(`${size}|${def.seed}|${vis.clothPattern}`);
+  // Deterministic full-buffer FNV-1a checksum over all RGBA pixels (including alpha cutout channel)
+  let h = fnv1a32(`${size}|${def.seed}|${vis.clothPattern}|${hasAlphaCutout ? 'mask' : 'opaque'}`);
   for (let i = 0; i < rgba.length; i += 4) {
     h ^= rgba[i];
     h = Math.imul(h, 0x01000193);
@@ -1433,12 +1725,15 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     h = Math.imul(h, 0x01000193);
     h ^= rgba[i + 2];
     h = Math.imul(h, 0x01000193);
+    h ^= rgba[i + 3];
+    h = Math.imul(h, 0x01000193);
   }
 
   return {
     width: size,
     height: size,
     rgba,
+    hasAlphaCutout,
     blinkFace: {
       width: faceW,
       height: faceH,

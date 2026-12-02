@@ -43,6 +43,8 @@ export async function exportCharacterGlb(asset: BuiltCharacterAsset): Promise<st
     metalness: 0.08,
     flatShading: asset.definition.visual.shader.enabled && asset.definition.visual.shader.flatShading,
     side: THREE.DoubleSide,
+    alphaTest: asset.atlas.hasAlphaCutout ? 0.5 : 0,
+    transparent: false,
   });
   built.skinnedMesh.material = exportMat;
 
@@ -191,6 +193,8 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
       resolution: asset.atlas.width,
       filtering: asset.definition.visual.shader.nearestFilter ? 'nearest' : 'linear',
       colorSpace: 'sRGB',
+      alphaMode: asset.atlas.hasAlphaCutout ? 'MASK' : 'OPAQUE',
+      alphaCutoff: asset.atlas.hasAlphaCutout ? 0.5 : 0,
       regions: asset.atlas.regions,
     },
     sockets: asset.morphology.sockets.map((s) => ({

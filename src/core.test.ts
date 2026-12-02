@@ -30,6 +30,7 @@ import type {
 } from './domain/types';
 import { hasExtraArmPair, toggleExtraArmPair, toggleHornPair } from './morphology/graph';
 import { buildCharacter } from './pipeline/buildCharacter';
+import { SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
 
 test('PRNG streams are strictly deterministic and namespace-isolated', () => {
   const a1 = createSeededStream('RC-A7K4M2', 'geometry', 'arm_upper_l', 'profile');
@@ -902,6 +903,94 @@ test('Per-item inline material overrides repaint independent UV atlas tiles with
   assert.notEqual(buildBase.atlas.hash, buildTop.atlas.hash, 'Top material override must update atlas');
   assert.notEqual(buildTop.atlas.hash, buildHat.atlas.hash, 'Helmet material override must independently update atlas');
 });
+
+test('Hollow PS1 skeleton uses alpha-cutout bone atlas with fringe-free transparent dilation and zero blink mask', () => {
+  const def = getPresetById('skeleton-ps1').create();
+  def.visual.atlasResolution = 256;
+  const asset = buildCharacter(def);
+
+  assert.equal(asset.validation.errorCount, 0, `skeleton-ps1 errors: ${JSON.stringify(asset.validation.issues)}`);
+  assert.equal(asset.validation.nonFiniteValues, 0);
+  assert.equal(asset.validation.degenerateTriangles, 0);
+  assert.equal(asset.atlas.hasAlphaCutout, true, 'Skeleton atlas must advertise hasAlphaCutout = true');
+
+  const size = asset.atlas.width;
+  const rgba = asset.atlas.rgba;
+
+  // Verify each hollow sub-tile has BOTH transparent cutout texels (alpha === 0) AND solid bone texels (alpha === 255),
+  // and that transparent texels carry warm bone-shadow RGB dilation (never pure black 0,0,0) to avoid dark fringes.
+  const hollowTiles = [
+    ['ribcage', SKELETAL_SKIN_SUBREGIONS.ribcage.rect],
+    ['pelvis', SKELETAL_SKIN_SUBREGIONS.pelvis.rect],
+    ['dualBone', SKELETAL_SKIN_SUBREGIONS.dualBone.rect],
+    ['handFoot', SKELETAL_SKIN_SUBREGIONS.handFoot.rect],
+  ] as const;
+
+  for (const [name, rect] of hollowTiles) {
+    const x0 = Math.floor(rect.u0 * size);
+    const x1 = Math.ceil(rect.u1 * size);
+    const y0 = Math.floor(rect.v0 * size);
+    const y1 = Math.ceil(rect.v1 * size);
+    let transparentCount = 0;
+    let opaqueCount = 0;
+    let blackCutoutCount = 0;
+
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const idx = (y * size + x) * 4;
+        const a = rgba[idx + 3];
+        if (a === 0) {
+          transparentCount++;
+          if (rgba[idx] + rgba[idx + 1] + rgba[idx + 2] < 40) {
+            blackCutoutCount++;
+          }
+        } else if (a === 255) {
+          opaqueCount++;
+        }
+      }
+    }
+
+    assert.ok(transparentCount > 20, `${name}: expected genuine alpha-cutout transparent pixels (found ${transparentCount})`);
+    assert.ok(opaqueCount > 20, `${name}: expected solid bone pixels (found ${opaqueCount})`);
+    assert.equal(blackCutoutCount, 0, `${name}: transparent pixels must carry bone-shadow RGB dilation to prevent black fringes`);
+  }
+
+  // Skeleton skulls must not paint fleshy eyelids into blinkFace
+  let blinkPixels = 0;
+  for (let p = 3; p < asset.atlas.blinkFace.rgba.length; p += 4) {
+    if (asset.atlas.blinkFace.rgba[p] > 0) blinkPixels++;
+  }
+  assert.equal(blinkPixels, 0, 'Skeletal skulls must not emit blinkFace eyelid alpha mask');
+
+  // Non-skeletal presets remain strictly opaque (hasAlphaCutout === false)
+  for (const id of ['humanoid-ps1', 'valkyrie-jrpg', 'minotaur-guardian'] as const) {
+    const nonSkel = getPresetById(id).create();
+    nonSkel.visual.atlasResolution = 64;
+    const nonAsset = buildCharacter(nonSkel);
+    assert.equal(nonAsset.atlas.hasAlphaCutout, false, `${id} must have hasAlphaCutout === false`);
+    for (let p = 3; p < nonAsset.atlas.rgba.length; p += 4) {
+      assert.equal(nonAsset.atlas.rgba[p], 255, `${id} must remain 100% opaque`);
+    }
+  }
+
+  // Dressed skeleton knight (armor + pauldrons + open helm + tattered cape + sword + belt) builds cleanly
+  const knight = cloneCharacterDefinition(def);
+  knight.visual.atlasResolution = 64;
+  knight.style.top = 'armor_cuirass';
+  knight.style.bottom = 'pants';
+  knight.style.footwear = 'boots';
+  knight.style.belt = 'leather_belt';
+  knight.style.pauldrons = 'plate';
+  knight.style.helmet = 'open_helm';
+  knight.style.cape = 'tattered_cape';
+  knight.style.backpack = 'sword_back';
+  const knightAsset = buildCharacter(knight);
+  assert.equal(knightAsset.validation.errorCount, 0, `Dressed skeleton errors: ${JSON.stringify(knightAsset.validation.issues)}`);
+  assert.equal(knightAsset.validation.nonFiniteValues, 0);
+  assert.equal(knightAsset.validation.degenerateTriangles, 0);
+  assert.equal(knightAsset.atlas.hasAlphaCutout, true);
+});
+
 
 
 

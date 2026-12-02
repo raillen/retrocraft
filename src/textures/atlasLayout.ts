@@ -67,3 +67,53 @@ export const ATLAS_REGIONS = {
 } as const;
 
 export const ATLAS_REGION_LIST: AtlasRegionSpec[] = Object.values(ATLAS_REGIONS);
+
+function makeSubRegion(
+  parent: UvRect,
+  lu0: number,
+  lv0: number,
+  lu1: number,
+  lv1: number,
+  localPad = 0.014,
+): { rect: UvRect; uv: UvRect } {
+  const pw = parent.u1 - parent.u0;
+  const ph = parent.v1 - parent.v0;
+  const padU = pw * localPad;
+  const padV = ph * localPad;
+  const rect: UvRect = {
+    u0: parent.u0 + pw * lu0,
+    v0: parent.v0 + ph * lv0,
+    u1: parent.u0 + pw * lu1,
+    v1: parent.v0 + ph * lv1,
+  };
+  return {
+    rect,
+    uv: {
+      u0: rect.u0 + padU,
+      v0: rect.v0 + padV,
+      u1: rect.u1 - padU,
+      v1: rect.v1 - padV,
+    },
+  };
+}
+
+/**
+ * Dedicated sub-tiles carved cleanly inside ATLAS_REGIONS.skin.rect exclusively when
+ * headFamily === 'skeletal'. Provides crisp alpha-cutout masks for the hollow ribcage,
+ * pelvic obturator foramina, forearm/shin dual-bone slits, and metacarpal/metatarsal fans.
+ */
+export const SKELETAL_SKIN_SUBREGIONS = {
+  /** Full-width 360° thoracic ribcage with alpha-cutout intercostal gaps & subcostal arch */
+  ribcage: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.0, 0.48, 1.0, 1.0, 0.012),
+  /** 360° pelvic bowl with alpha-cutout obturator foramina & anterior iliac notch */
+  pelvis: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.0, 0.0, 0.48, 0.45, 0.014),
+  /** Twin-bone shafts (radius+ulna, tibia+fibula) with aligned front/back alpha cutout slit */
+  dualBone: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.5, 0.0, 0.74, 0.45, 0.014),
+  /** Solid long-bone texture (humerus, femur, clavicles, mandible, patella) */
+  solidBone: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.76, 0.24, 0.88, 0.45, 0.01),
+  /** Stacked cervical/thoracic/lumbar vertebral column with intervertebral disc shading */
+  spine: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.89, 0.24, 1.0, 0.45, 0.01),
+  /** Fanned metacarpal/metatarsal hand & foot paddle with aligned alpha-cutout finger/toe gaps */
+  handFoot: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.76, 0.0, 1.0, 0.22, 0.012),
+} as const;
+
