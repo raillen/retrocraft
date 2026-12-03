@@ -1,14 +1,16 @@
+import { resolveEffectiveFootType } from '../domain/headgearRules';
 import type {
   AnatomyNode,
   CharacterDefinition,
   CompiledSkeleton,
+  FootType,
   ResolvedMorphology,
   TopologyDetailLevel,
   Vec3,
 } from '../domain/types';
 import { resolveAnatomicalSurfaceFromMorphology } from '../morphology/anatomicalSurface';
 import { chainSkinWeights } from '../rigging/skeleton';
-import { ATLAS_REGIONS } from '../textures/atlasLayout';
+import { ATLAS_REGIONS, ORGANIC_SKIN_SUBREGIONS } from '../textures/atlasLayout';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
 import { add3, clamp, lerp, lerp3, normalize3, scale3, sub3 } from './math';
 import { buildSkeletalBodyGeometry } from './skeletonBody';
@@ -84,6 +86,14 @@ export function buildBodyGeometry(
   // Hollow low-poly PS1 skeleton body (3D spine, alpha-cutout ribcage & pelvis, dual-bone limbs)
   if (def.facial.headFamily === 'skeletal') {
     buildSkeletalBodyGeometry(builder, def, morph, skel, seg);
+    const surfaceSkel = resolveAnatomicalSurfaceFromMorphology(def, morph);
+    if (morph.capabilities.bodyPlan === 'centaur') {
+      buildCentaurChassis(builder, def, morph, skel, seg, surfaceSkel, scaleH);
+    } else if (morph.capabilities.bodyPlan === 'arachnid') {
+      buildArachnidChassis(builder, def, morph, skel, seg, surfaceSkel, scaleH);
+    } else if (morph.capabilities.bodyPlan === 'serpentine') {
+      buildSerpentineBody(builder, def, morph, skel, seg, surfaceSkel, scaleH);
+    }
     const hornNodes = morph.nodes.filter((n) => n.family === 'horn');
     for (const hornNode of hornNodes) {
       buildHornNode(builder, hornNode, def, morph, skel, seg.hornRadial);
@@ -113,15 +123,31 @@ export function buildBodyGeometry(
   const neckR = surface.neckR;
   const musc = surface.musculature;
   const bust = surface.bust;
+  const chestDef = clamp(def.proportions.chestDefinition ?? 0.25, 0, 1);
+  const abDef = clamp(def.proportions.abDefinition ?? 0.2, 0, 1);
 
   const sec03 = surface.sampleTorsoSection(0.03);
   const sec19 = surface.sampleTorsoSection(0.19);
   const sec36 = surface.sampleTorsoSection(0.36);
+  const sec47 = surface.sampleTorsoSection(0.47);
   const sec56 = surface.sampleTorsoSection(0.56);
   const sec74 = surface.sampleTorsoSection(0.74);
   const sec90 = surface.sampleTorsoSection(0.9);
 
-  // --- 1. CONTINUOUS SCULPTED TORSO & NECK (10 anatomical stations from shared AnatomicalSurface) ---
+  // Sculpted abdominal 6-pack columns + central linea alba crease helper
+  const abRelief = (theta: number, strength: number) => {
+    const front = Math.max(0, Math.cos(theta));
+    const absSin = Math.abs(Math.sin(theta));
+    // Twin rectus abdominis columns sit around ±22° (|sin| ~ 0.36)
+    const rectusCols = Math.exp(-Math.pow((absSin - 0.34) / 0.22, 2)) * front;
+    // Central recessed linea alba down the front midline
+    const lineaAlba = Math.pow(front, 8);
+    // Lateral external oblique fullness
+    const obliques = Math.exp(-Math.pow((absSin - 0.84) / 0.22, 2));
+    return (rectusCols * 0.135 - lineaAlba * 0.075 + obliques * 0.075) * abDef * strength;
+  };
+
+  // --- 1. CONTINUOUS SCULPTED TORSO & NECK (11 anatomical stations from shared AnatomicalSurface) ---
   builder.beginPart('body_torso', 'Tronco', 'torso_main', 'body');
   const torsoChain = [pelvisBone, spineBone, chestBone, neckBone];
   const torsoStops = [0.26, 0.6, 0.9];
@@ -158,95 +184,137 @@ export function buildBodyGeometry(
       },
       influences: chainSkinWeights(0.1, torsoChain, torsoStops, 0.12),
     },
-    // Iliac crest / lower abdomen
+    // Iliac crest / lower abdomen (lower "gomos" + Apollo's belt V-taper)
     {
       center: [0, sec19.y, sec19.centerZ],
       rx: sec19.rx,
       rz: sec19.rz,
-      exponent: 0.94,
+      exponent: 0.92,
       twist: Math.PI,
       vCoord: 0.25,
       profileMod: (theta) => {
         const front = Math.max(0, Math.cos(theta));
         const back = Math.max(0, -Math.cos(theta));
-        return 1 + front * 0.03 - back * 0.04 + surface.abdomenProfileBoost(0.19, theta);
+        return (
+          1 +
+          front * (0.03 + musc * 0.04) -
+          back * 0.04 +
+          abRelief(theta, 0.72) +
+          surface.abdomenProfileBoost(0.19, theta)
+        );
       },
       influences: chainSkinWeights(0.24, torsoChain, torsoStops, 0.14),
     },
-    // Anatomical waist with lumbar inward dip + independent anterior belly projection
+    // Anatomical waist / middle 6-pack abdominal blocks
     {
       center: [0, sec36.y, sec36.centerZ],
-      rx: sec36.rx,
-      rz: sec36.rz,
-      exponent: 0.94,
+      rx: sec36.rx * (1 + musc * 0.05 + abDef * 0.03),
+      rz: sec36.rz * (1 + musc * 0.03),
+      exponent: 0.91,
       twist: Math.PI,
-      vCoord: 0.4,
+      vCoord: 0.39,
       profileMod: (theta) => {
         const backCenter = Math.pow(Math.max(0, -Math.cos(theta)), 3);
         const abs = Math.pow(Math.max(0, Math.cos(theta)), 2);
-        return 1 - backCenter * 0.08 + abs * musc * 0.06 + surface.abdomenProfileBoost(0.36, theta);
+        return (
+          1 -
+          backCenter * (0.08 + musc * 0.04) +
+          abs * musc * 0.07 +
+          abRelief(theta, 1.0) +
+          surface.abdomenProfileBoost(0.36, theta)
+        );
       },
-      influences: chainSkinWeights(0.4, torsoChain, torsoStops, 0.14),
+      influences: chainSkinWeights(0.39, torsoChain, torsoStops, 0.14),
     },
-    // Lower ribcage / lats expansion
+    // Upper abdominal blocks & serratus ribcage taper
+    {
+      center: [0, sec47.y, sec47.centerZ],
+      rx: sec47.rx * (1 + musc * 0.06 + abDef * 0.02),
+      rz: sec47.rz * (1 + musc * 0.04),
+      exponent: 0.89,
+      twist: Math.PI,
+      vCoord: 0.49,
+      profileMod: (theta) => {
+        const backCenter = Math.pow(Math.max(0, -Math.cos(theta)), 4);
+        const lat = Math.pow(Math.abs(Math.sin(theta)), 2);
+        return (
+          1 -
+          backCenter * 0.06 +
+          lat * musc * 0.07 +
+          abRelief(theta, 0.92) +
+          surface.abdomenProfileBoost(0.47, theta)
+        );
+      },
+      influences: chainSkinWeights(0.5, torsoChain, torsoStops, 0.14),
+    },
+    // Lower pectoral shelf / lats expansion
     {
       center: [0, sec56.y, sec56.centerZ],
-      rx: sec56.rx,
-      rz: sec56.rz,
-      exponent: 0.9,
+      rx: sec56.rx * (1 + musc * 0.05 + chestDef * 0.03),
+      rz: sec56.rz * (1 + chestDef * 0.04),
+      exponent: 0.88,
       twist: Math.PI,
-      vCoord: 0.56,
+      vCoord: 0.58,
       profileMod: (theta) => {
         const front = Math.max(0, Math.cos(theta));
         const pecPair = Math.sin(theta * 2) * Math.sin(theta * 2);
         const lat = Math.pow(Math.abs(Math.sin(theta)), 2);
+        const sternumDip = Math.pow(front, 6) * chestDef * 0.07;
         return (
           1 +
-          front * (0.04 + bust * 0.12 * pecPair + musc * 0.06) +
-          lat * musc * 0.06 +
+          front * (0.04 + (bust * 0.14 + chestDef * 0.1) * pecPair + musc * 0.07) -
+          sternumDip +
+          lat * (musc * 0.09 + chestDef * 0.04) +
           surface.abdomenProfileBoost(0.56, theta)
         );
       },
-      influences: chainSkinWeights(0.58, torsoChain, torsoStops, 0.14),
+      influences: chainSkinWeights(0.6, torsoChain, torsoStops, 0.14),
     },
-    // Pectoral / Bust apex & scapula fullness
+    // Pectoral / Bust apex & broad muscular scapula fullness
     {
       center: [0, sec74.y, sec74.centerZ],
-      rx: sec74.rx,
-      rz: sec74.rz,
-      exponent: 0.86,
+      rx: sec74.rx * (1 + musc * 0.05 + chestDef * 0.04),
+      rz: sec74.rz * (1 + musc * 0.04 + chestDef * 0.07),
+      exponent: 0.84,
       twist: Math.PI,
-      vCoord: 0.71,
+      vCoord: 0.72,
       profileMod: (theta) => {
         const front = Math.max(0, Math.cos(theta));
         const back = Math.max(0, -Math.cos(theta));
-        const twinLobe = Math.pow(Math.abs(Math.sin(theta)), 0.85) * front;
-        const sternumDip = Math.pow(front, 6) * (bust * 0.12 + musc * 0.05);
-        const spineDip = Math.pow(back, 5) * 0.06;
-        return 1 + twinLobe * (0.08 + bust * 0.28 + musc * 0.12) - sternumDip + back * 0.05 - spineDip;
+        const twinLobe = Math.pow(Math.abs(Math.sin(theta)), 0.82) * front;
+        const sternumDip = Math.pow(front, 6) * (bust * 0.12 + musc * 0.06 + chestDef * 0.14);
+        const spineDip = Math.pow(back, 5) * (0.06 + musc * 0.06);
+        return (
+          1 +
+          twinLobe * (0.08 + bust * 0.28 + musc * 0.15 + chestDef * 0.16) -
+          sternumDip +
+          back * (0.05 + musc * 0.07) -
+          spineDip
+        );
       },
       influences: chainSkinWeights(0.74, torsoChain, torsoStops, 0.12),
     },
-    // Clavicle & shoulder girdle (broad upper plane tapering cleanly into deltoids)
+    // Clavicle & shoulder girdle (broad muscular trapezius/deltoid shelf)
     {
       center: [0, sec90.y, sec90.centerZ],
-      rx: sec90.rx,
-      rz: sec90.rz,
+      rx: sec90.rx * (1 + musc * 0.05),
+      rz: sec90.rz * (1 + musc * 0.04),
       exponent: 0.84,
       twist: Math.PI,
-      vCoord: 0.82,
+      vCoord: 0.83,
       tiltZ: 0.14,
       profileMod: (theta) => {
         const side = Math.pow(Math.abs(Math.sin(theta)), 2);
-        return 1 + side * 0.04;
+        const back = Math.max(0, -Math.cos(theta));
+        return 1 + side * (0.04 + musc * 0.06) + back * musc * 0.05;
       },
       influences: chainSkinWeights(0.86, torsoChain, torsoStops, 0.1),
     },
     // Trapezius slope into neck base
     {
       center: [0, torsoTopY + 0.005 * scaleH, leanZ],
-      rx: surface.neckBaseRx,
-      rz: surface.neckBaseRz,
+      rx: surface.neckBaseRx * (1 + musc * 0.08),
+      rz: surface.neckBaseRz * (1 + musc * 0.06),
       exponent: 0.94,
       twist: Math.PI,
       vCoord: 0.9,
@@ -282,7 +350,7 @@ export function buildBodyGeometry(
   builder.addLoft({
     rings: torsoRings,
     radialSegments: seg.torsoRadial,
-    uvRect: ATLAS_REGIONS.skin.uv,
+    uvRect: ORGANIC_SKIN_SUBREGIONS.torso.uv,
     capStart: true,
     capEnd: true,
     hintNormal: [0, 0, 1],
@@ -290,16 +358,30 @@ export function buildBodyGeometry(
   });
   builder.endPart();
 
+  // --- 1b. NON-BIPED LOWER CHASSIS (R13: Centaur / Arachnid / Serpentine) ---
+  const bodyPlan = morph.capabilities.bodyPlan;
+  if (bodyPlan === 'centaur') {
+    buildCentaurChassis(builder, def, morph, skel, seg, surface, scaleH);
+  } else if (bodyPlan === 'arachnid') {
+    buildArachnidChassis(builder, def, morph, skel, seg, surface, scaleH);
+  } else if (bodyPlan === 'serpentine') {
+    buildSerpentineBody(builder, def, morph, skel, seg, surface, scaleH);
+  }
+
   // --- 2. ARMS (every arm node dynamically — deltoid blend + bicep/forearm + sculpted palm & thumb) ---
   const armNodes = morph.nodes.filter((n) => n.family === 'arm');
   for (const armNode of armNodes) {
     buildArmLimb(builder, armNode, def, morph, skel, seg.limbRadial, scaleH);
   }
 
-  // --- 3. LEGS (sculpted quad, patella, calf, ankle, arched contoured foot or cloven hoof) ---
-  const legNodes = morph.nodes.filter((n) => n.family === 'leg');
+  // --- 3. LEGS (sculpted quad, patella, calf, ankle, arched contoured foot, cloven hoof, or chitin spider leg) ---
+  const legNodes = bodyPlan === 'serpentine' ? [] : morph.nodes.filter((n) => n.family === 'leg');
   for (const legNode of legNodes) {
-    buildLegLimb(builder, legNode, def, morph, skel, seg.limbRadial, scaleH);
+    if (bodyPlan === 'arachnid' || legNode.parentConnection?.socketId.includes('arachnid_hip')) {
+      buildArachnidLegLimb(builder, legNode, def, skel, seg.limbRadial, scaleH);
+    } else {
+      buildLegLimb(builder, legNode, def, morph, skel, seg.limbRadial, scaleH);
+    }
   }
 
   // --- 4. HORNS ---
@@ -459,7 +541,7 @@ function buildArmLimb(
   builder.addLoft({
     rings,
     radialSegments,
-    uvRect: ATLAS_REGIONS.skin.uv,
+    uvRect: ORGANIC_SKIN_SUBREGIONS.limbs.uv,
     capStart: true,
     capEnd: true,
     hintNormal: [0, 0, 1],
@@ -508,7 +590,7 @@ function buildArmLimb(
       },
     ],
     radialSegments: Math.max(4, Math.floor(radialSegments * 0.65)),
-    uvRect: ATLAS_REGIONS.skin.uv,
+    uvRect: ORGANIC_SKIN_SUBREGIONS.limbs.uv,
     capStart: false,
     capEnd: true,
     hintNormal: [0, 0, 1],
@@ -537,7 +619,9 @@ function buildLegLimb(
   const footScale = clamp(def.proportions.footScale ?? 1.0, 0.75, 1.4);
   const musc = def.proportions.musculature;
   const baseR = clamp(0.068 * scaleH * thick, 0.036, 0.165);
-  const isHoof = def.style.footwear === 'hooves';
+  const isCentaur = morph.capabilities.bodyPlan === 'centaur';
+  const effectiveFootType: FootType = isCentaur ? 'horse_hoof' : resolveEffectiveFootType(def);
+  const isHoof = effectiveFootType === 'cloven_hoof' || effectiveFootType === 'horse_hoof';
 
   const chain = [thighBone.index, shinBone.index, footBone.index];
   const stops = [0.46, 0.86];
@@ -632,80 +716,636 @@ function buildLegLimb(
   builder.addLoft({
     rings,
     radialSegments,
-    uvRect: ATLAS_REGIONS.skin.uv,
+    uvRect: ORGANIC_SKIN_SUBREGIONS.limbs.uv,
     capStart: true,
     capEnd: true,
     hintNormal: [0, 0, 1],
     fallbackBoneIndex: thighBone.index,
   });
 
-  // Sculpted foot / shoe / hoof resting strictly on y = 0
+  // Sculpted foot / hoof / avian talon / webbed duck foot / beast paw resting strictly on y = 0
   const footH = Math.max(pAnkle[1] * 0.94, 0.056 * scaleH);
-  const footW = baseR * (isHoof ? 0.74 : 0.68) * footScale;
+  const footW = baseR * (isHoof ? 0.76 : 0.68) * footScale;
   const footwear = def.style.footwear;
-  const footUv =
-    footwear === 'none'
-      ? ATLAS_REGIONS.skin.uv
-      : footwear === 'hooves'
-        ? ATLAS_REGIONS.accent.uv
-        : ATLAS_REGIONS.footwear.uv;
+  const clawLength = clamp(def.proportions.clawLength ?? 0.75, 0, 2.0);
+  const toeSpread = clamp(def.proportions.toeSpread ?? 1.0, 0.6, 1.5);
+  const hoofHeight = clamp(def.proportions.hoofHeight ?? 1.0, 0.7, 1.5);
+  const webbingAmount = clamp(def.proportions.webbingAmount ?? 0.9, 0.3, 1.2);
+  const footInf = [{ boneIndex: footBone.index, weight: 1 }];
+  const toeSeg = Math.max(5, Math.min(7, radialSegments));
 
-  if (isHoof) {
-    // Cloven bovine hoof with subtle front cleft
-    const hoofRings: LoftRing[] = [
-      {
-        center: [pAnkle[0], pAnkle[1], pAnkle[2]],
-        rx: footW * 0.84,
-        rz: footW * 0.9,
-        exponent: 0.84,
-        twist: Math.PI,
-        vCoord: 0.0,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
-      },
-      {
-        center: [pAnkle[0], pAnkle[1] * 0.45, pAnkle[2] + 0.02 * scaleH],
-        rx: footW * 1.0,
-        rz: footW * 1.14,
-        exponent: 0.74,
-        twist: Math.PI,
-        vCoord: 0.55,
-        profileMod: (theta) => 1 - Math.pow(Math.max(0, Math.cos(theta)), 8) * 0.14,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
-      },
-      {
-        center: [pAnkle[0], 0.002, pAnkle[2] + 0.034 * scaleH],
-        rx: footW * 1.08,
-        rz: footW * 1.26,
-        exponent: 0.66,
-        twist: Math.PI,
-        vCoord: 1.0,
-        profileMod: (theta) => 1 - Math.pow(Math.max(0, Math.cos(theta)), 8) * 0.22,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
-      },
-    ];
+  if (effectiveFootType === 'cloven_hoof') {
+    // --- COW / BULL CLOVEN SPLIT HOOF (flat-grounded on y=0, sloped front wall, twin split toes + V-cleft + rear dewclaws!) ---
+    const hoofTopY = clamp(pAnkle[1] * 0.72 * hoofHeight, 0.044 * scaleH, pAnkle[1] * 1.02);
+    const pasternR = footW * 0.84;
+
+    // Twin symmetrical split keratin hooves (bottom-to-top with strictly horizontal rings so sole sits 100% flat on y=0!)
+    const cleftHalf = footW * (0.48 + (toeSpread - 1) * 0.14);
+    const halfRx = footW * 0.48;
+    const halfRz = footW * 0.94;
+    for (const sideSign of [-1, 1] as const) {
+      const botX = pAnkle[0] + sideSign * cleftHalf * 1.06;
+      const midX = pAnkle[0] + sideSign * cleftHalf * 0.94;
+      const topX = pAnkle[0] + sideSign * cleftHalf * 0.76;
+
+      // Flatten inner medial cleft face and round outer lateral wall, just like real cow hooves!
+      const clawProfile = (theta: number) => {
+        const inner = Math.max(0, -sideSign * Math.sin(theta));
+        const front = Math.max(0, Math.cos(theta));
+        const back = Math.max(0, -Math.cos(theta));
+        return 1 - inner * 0.24 + front * 0.1 - back * 0.12;
+      };
+
+      builder.addLoft({
+        rings: [
+          // Bottom sole resting DEAD FLAT on y = 0.002, widest & projecting forward in +Z
+          {
+            center: [botX, 0.002, pAnkle[2] + footW * 0.56],
+            rx: halfRx * 1.08,
+            rz: halfRz * 1.14,
+            exponent: 0.68,
+            vCoord: 0.76,
+            color: [0.22, 0.22, 0.24],
+            profileMod: clawProfile,
+            influences: footInf,
+          },
+          // Mid keratin wall sloping backward toward the pastern
+          {
+            center: [midX, hoofTopY * 0.5, pAnkle[2] + footW * 0.36],
+            rx: halfRx * 0.98,
+            rz: halfRz * 0.98,
+            exponent: 0.72,
+            vCoord: 0.54,
+            color: [0.29, 0.29, 0.31],
+            profileMod: clawProfile,
+            influences: footInf,
+          },
+          // Top coronet edge tucking cleanly into the pastern hair band
+          {
+            center: [topX, hoofTopY, pAnkle[2] + footW * 0.16],
+            rx: halfRx * 0.86,
+            rz: halfRz * 0.84,
+            exponent: 0.78,
+            vCoord: 0.32,
+            color: [0.38, 0.37, 0.38],
+            profileMod: clawProfile,
+            influences: footInf,
+          },
+        ],
+        radialSegments: Math.max(6, toeSeg),
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        horizontalRings: true,
+        fallbackBoneIndex: footBone.index,
+      });
+
+      // Small rear bovine dewclaw behind fetlock (pointing down-and-back)
+      builder.addLoft({
+        rings: [
+          {
+            center: [pAnkle[0] + sideSign * footW * 0.34, hoofTopY * 1.12, pAnkle[2] - footW * 0.42],
+            rx: footW * 0.17,
+            rz: footW * 0.19,
+            exponent: 0.84,
+            vCoord: 0.35,
+            color: [0.28, 0.28, 0.3],
+            influences: footInf,
+          },
+          {
+            center: [pAnkle[0] + sideSign * footW * 0.38, hoofTopY * 0.76, pAnkle[2] - footW * 0.68],
+            rx: footW * 0.08,
+            rz: footW * 0.09,
+            exponent: 0.9,
+            vCoord: 0.65,
+            color: [0.2, 0.2, 0.22],
+            influences: footInf,
+          },
+        ],
+        radialSegments: 4,
+        uvRect: ATLAS_REGIONS.hair.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: footBone.index,
+      });
+    }
+
+    // Smooth horizontal coronet & pastern cuff sitting squarely above both split hoof halves
     builder.addLoft({
-      rings: hoofRings,
+      rings: [
+        {
+          center: [pAnkle[0], hoofTopY - 0.004 * scaleH, pAnkle[2] + footW * 0.16],
+          rx: pasternR * 1.06,
+          rz: pasternR * 1.08,
+          exponent: 0.84,
+          vCoord: 0.28,
+          color: [0.56, 0.54, 0.52],
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], lerp(hoofTopY, pAnkle[1], 0.52), pAnkle[2] + footW * 0.08],
+          rx: pasternR * 0.98,
+          rz: pasternR * 1.0,
+          exponent: 0.88,
+          vCoord: 0.5,
+          color: [0.42, 0.4, 0.4],
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.25 },
+            { boneIndex: footBone.index, weight: 0.75 },
+          ],
+        },
+        {
+          center: [pAnkle[0], pAnkle[1] + 0.022 * scaleH, pAnkle[2]],
+          rx: Math.max(pasternR * 0.92, baseR * 0.56),
+          rz: Math.max(pasternR * 0.96, baseR * 0.58),
+          exponent: 0.9,
+          vCoord: 0.72,
+          color: [0.36, 0.34, 0.34],
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.45 },
+            { boneIndex: footBone.index, weight: 0.55 },
+          ],
+        },
+      ],
       radialSegments,
-      uvRect: footUv,
+      uvRect: ATLAS_REGIONS.hair.uv,
       capStart: true,
       capEnd: true,
-      hintNormal: [0, 0, 1],
+      horizontalRings: true,
       fallbackBoneIndex: footBone.index,
     });
+  } else if (effectiveFootType === 'horse_hoof') {
+    // --- SOLID EQUINE HORSE HOOF (upright flat-grounded sole on y=0, sloped 52° front hoof wall, feathered coronet & pastern!) ---
+    const hoofTopY = clamp(pAnkle[1] * 0.74 * hoofHeight, 0.046 * scaleH, pAnkle[1] * 1.04);
+
+    // Classic horse hoof U-outline: wide rounded front toe (+Z), slightly tucked straighter heel (-Z)
+    const equineProfile = (theta: number) => {
+      const front = Math.max(0, Math.cos(theta));
+      const back = Math.max(0, -Math.cos(theta));
+      return 1 + front * 0.1 - back * 0.14;
+    };
+
+    // Single solid sloped equine keratin hoof wall resting DEAD FLAT on y = 0.002 (bottom -> top!)
+    builder.addLoft({
+      rings: [
+        // Ground sole at y = 0.002: widest base projecting forward in +Z
+        {
+          center: [pAnkle[0], 0.002, pAnkle[2] + footW * 0.56],
+          rx: footW * 1.12,
+          rz: footW * 1.16,
+          exponent: 0.82,
+          vCoord: 0.74,
+          color: [0.34, 0.35, 0.39],
+          profileMod: equineProfile,
+          influences: footInf,
+        },
+        // Mid horn wall with subtle horizontal growth contour, sloping back toward ankle
+        {
+          center: [pAnkle[0], hoofTopY * 0.52, pAnkle[2] + footW * 0.36],
+          rx: footW * 1.02,
+          rz: footW * 1.04,
+          exponent: 0.85,
+          vCoord: 0.52,
+          color: [0.46, 0.43, 0.42],
+          profileMod: equineProfile,
+          influences: footInf,
+        },
+        // Upper coronet rim meeting the hair-covered pastern
+        {
+          center: [pAnkle[0], hoofTopY, pAnkle[2] + footW * 0.18],
+          rx: footW * 0.9,
+          rz: footW * 0.92,
+          exponent: 0.88,
+          vCoord: 0.3,
+          color: [0.6, 0.52, 0.45],
+          profileMod: equineProfile,
+          influences: footInf,
+        },
+      ],
+      radialSegments,
+      uvRect: ATLAS_REGIONS.hair.uv,
+      capStart: true,
+      capEnd: true,
+      horizontalRings: true,
+      fallbackBoneIndex: footBone.index,
+    });
+
+    // Smooth horizontal coronet lip & sloping pastern/fetlock connecting seamlessly to the shin
+    builder.addLoft({
+      rings: [
+        {
+          center: [pAnkle[0], hoofTopY - 0.003 * scaleH, pAnkle[2] + footW * 0.17],
+          rx: footW * 0.96,
+          rz: footW * 0.98,
+          exponent: 0.88,
+          vCoord: 0.3,
+          color: [0.96, 0.92, 0.86],
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], lerp(hoofTopY, pAnkle[1], 0.55), pAnkle[2] + footW * 0.08],
+          rx: footW * 0.88,
+          rz: footW * 0.92,
+          exponent: 0.9,
+          vCoord: 0.52,
+          color: [0.92, 0.88, 0.82],
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.25 },
+            { boneIndex: footBone.index, weight: 0.75 },
+          ],
+        },
+        {
+          center: [pAnkle[0], pAnkle[1] + 0.022 * scaleH, pAnkle[2]],
+          rx: Math.max(footW * 0.84, baseR * 0.56),
+          rz: Math.max(footW * 0.88, baseR * 0.58),
+          exponent: 0.92,
+          vCoord: 0.74,
+          color: [0.88, 0.84, 0.78],
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.45 },
+            { boneIndex: footBone.index, weight: 0.55 },
+          ],
+        },
+      ],
+      radialSegments,
+      uvRect: ORGANIC_SKIN_SUBREGIONS.limbs.uv,
+      capStart: true,
+      capEnd: true,
+      horizontalRings: true,
+      fallbackBoneIndex: footBone.index,
+    });
+  } else if (effectiveFootType === 'avian') {
+    // --- CHICKEN / BIRD AVIAN FOOT (scaly tarsus + 3 splayed forward toes + 1 rear hallux + adjustable curved talons!) ---
+    const tarsusR = footW * 0.46;
+    const baseY = Math.max(0.018 * scaleH, footH * 0.22);
+    const birdCol: [number, number, number] = [1.05, 0.8, 0.3];
+    const birdShadow: [number, number, number] = [0.84, 0.6, 0.22];
+    const clawCol: [number, number, number] = [0.88, 0.82, 0.72];
+
+    // Slender scaly avian tarsometatarsus ankle column welded solidly into the lower shin
+    builder.addLoft({
+      rings: [
+        {
+          center: [pAnkle[0], pAnkle[1] + 0.024 * scaleH, pAnkle[2]],
+          rx: Math.max(tarsusR * 1.18, baseR * 0.52),
+          rz: Math.max(tarsusR * 1.2, baseR * 0.54),
+          exponent: 0.9,
+          vCoord: 0.25,
+          color: birdCol,
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.45 },
+            { boneIndex: footBone.index, weight: 0.55 },
+          ],
+        },
+        {
+          center: [pAnkle[0], lerp(pAnkle[1], baseY, 0.55), pAnkle[2] + 0.004 * scaleH],
+          rx: tarsusR * 0.98,
+          rz: tarsusR * 1.0,
+          exponent: 0.9,
+          vCoord: 0.5,
+          color: birdCol,
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], baseY * 0.72, pAnkle[2] + 0.012 * scaleH],
+          rx: tarsusR * 1.32,
+          rz: tarsusR * 1.28,
+          exponent: 0.86,
+          vCoord: 0.74,
+          color: birdShadow,
+          influences: footInf,
+        },
+      ],
+      radialSegments: toeSeg,
+      uvRect: ATLAS_REGIONS.accent.uv,
+      capStart: true,
+      capEnd: true,
+      horizontalRings: true,
+      fallbackBoneIndex: footBone.index,
+    });
+
+    // 3 forward splayed toes + 1 rear hallux toe, each with adjustable curved talon/claw
+    const toeSpecs: Array<{ yaw: number; len: number; r: number; isRear?: boolean }> = [
+      { yaw: -0.54 * toeSpread, len: footW * 2.15, r: tarsusR * 0.52 },
+      { yaw: 0.0, len: footW * 2.65, r: tarsusR * 0.58 },
+      { yaw: 0.54 * toeSpread, len: footW * 2.15, r: tarsusR * 0.52 },
+      { yaw: Math.PI, len: footW * 1.32, r: tarsusR * 0.46, isRear: true },
+    ];
+    for (const toe of toeSpecs) {
+      const dx = Math.sin(toe.yaw);
+      const dz = Math.cos(toe.yaw);
+      const t0: Vec3 = [pAnkle[0] + dx * tarsusR * 0.45, baseY * 0.85, pAnkle[2] + 0.01 * scaleH + dz * tarsusR * 0.45];
+      const t1: Vec3 = [t0[0] + dx * toe.len * 0.48, Math.max(0.014 * scaleH, toe.r * 1.05), t0[2] + dz * toe.len * 0.48];
+      const t2: Vec3 = [t0[0] + dx * toe.len, Math.max(0.011 * scaleH, toe.r * 0.85), t0[2] + dz * toe.len];
+
+      builder.addLoft({
+        rings: [
+          { center: t0, rx: toe.r * 1.08, rz: toe.r * 1.14, exponent: 0.88, vCoord: 0.26, color: birdCol, influences: footInf },
+          { center: t1, rx: toe.r * 0.94, rz: toe.r * 0.98, exponent: 0.88, vCoord: 0.52, color: birdCol, influences: footInf },
+          { center: t2, rx: toe.r * 0.72, rz: toe.r * 0.76, exponent: 0.9, vCoord: 0.76, color: birdShadow, influences: footInf },
+        ],
+        radialSegments: 5,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: footBone.index,
+      });
+
+      // Curved sharp avian claw/talon scaling directly with clawLength (0..2.0)
+      if (clawLength > 0.04) {
+        const cLen = footW * (0.48 + clawLength * 0.78) * (toe.isRear ? 0.82 : 1.0);
+        const cMid: Vec3 = [
+          t2[0] + dx * cLen * 0.55,
+          Math.max(0.008 * scaleH, t2[1] * 0.86),
+          t2[2] + dz * cLen * 0.55,
+        ];
+        const cTip: Vec3 = [
+          t2[0] + dx * cLen,
+          0.002,
+          t2[2] + dz * cLen,
+        ];
+        builder.addLoft({
+          rings: [
+            { center: t2, rx: toe.r * 0.62, rz: toe.r * 0.66, exponent: 0.9, vCoord: 0.3, color: clawCol, influences: footInf },
+            { center: cMid, rx: toe.r * 0.38, rz: toe.r * 0.42, exponent: 0.92, vCoord: 0.55, color: clawCol, influences: footInf },
+            { center: cTip, rx: toe.r * 0.06, rz: toe.r * 0.06, exponent: 1.0, vCoord: 0.78, color: [0.42, 0.38, 0.34], influences: footInf },
+          ],
+          radialSegments: 4,
+          uvRect: ATLAS_REGIONS.accent.uv,
+          capStart: false,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: footBone.index,
+        });
+      }
+    }
+  } else if (effectiveFootType === 'webbed') {
+    // --- DUCK / WATERFOWL WEBBED FOOT (3 splayed toes + 2 sculpted triangular webbing membranes!) ---
+    const tarsusR = footW * 0.48;
+    const baseY = Math.max(0.016 * scaleH, footH * 0.2);
+    const duckCol: [number, number, number] = [1.06, 0.62, 0.2];
+    const webCol: [number, number, number] = [0.94, 0.5, 0.16];
+
+    // Slender waterfowl ankle column welded cleanly into the lower shin
+    builder.addLoft({
+      rings: [
+        {
+          center: [pAnkle[0], pAnkle[1] + 0.024 * scaleH, pAnkle[2]],
+          rx: Math.max(tarsusR * 1.18, baseR * 0.52),
+          rz: Math.max(tarsusR * 1.2, baseR * 0.54),
+          exponent: 0.9,
+          vCoord: 0.25,
+          color: duckCol,
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.45 },
+            { boneIndex: footBone.index, weight: 0.55 },
+          ],
+        },
+        {
+          center: [pAnkle[0], lerp(pAnkle[1], baseY, 0.52), pAnkle[2] + 0.006 * scaleH],
+          rx: tarsusR * 1.02,
+          rz: tarsusR * 1.02,
+          exponent: 0.9,
+          vCoord: 0.5,
+          color: duckCol,
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], baseY * 0.68, pAnkle[2] + 0.012 * scaleH],
+          rx: tarsusR * 1.28,
+          rz: tarsusR * 1.22,
+          exponent: 0.86,
+          vCoord: 0.74,
+          color: duckCol,
+          influences: footInf,
+        },
+      ],
+      radialSegments: toeSeg,
+      uvRect: ATLAS_REGIONS.accent.uv,
+      capStart: true,
+      capEnd: true,
+      horizontalRings: true,
+      fallbackBoneIndex: footBone.index,
+    });
+
+    const yaws = [-0.58 * toeSpread, 0.0, 0.58 * toeSpread];
+    const lens = [footW * 2.35, footW * 2.75, footW * 2.35];
+    const heelPt: Vec3 = [pAnkle[0], baseY * 0.75, pAnkle[2] + 0.01 * scaleH];
+    const toeTips: Vec3[] = [];
+
+    for (let ti = 0; ti < 3; ti++) {
+      const yaw = yaws[ti];
+      const tLen = lens[ti];
+      const dx = Math.sin(yaw);
+      const dz = Math.cos(yaw);
+      const tMid: Vec3 = [heelPt[0] + dx * tLen * 0.52, Math.max(0.011 * scaleH, tarsusR * 0.44), heelPt[2] + dz * tLen * 0.52];
+      const tEnd: Vec3 = [heelPt[0] + dx * tLen, 0.008 * scaleH, heelPt[2] + dz * tLen];
+      toeTips.push(tEnd);
+
+      builder.addLoft({
+        rings: [
+          { center: heelPt, rx: tarsusR * 0.54, rz: tarsusR * 0.46, exponent: 0.88, vCoord: 0.26, color: duckCol, influences: footInf },
+          { center: tMid, rx: tarsusR * 0.46, rz: tarsusR * 0.38, exponent: 0.88, vCoord: 0.52, color: duckCol, influences: footInf },
+          { center: tEnd, rx: tarsusR * 0.34, rz: tarsusR * 0.26, exponent: 0.9, vCoord: 0.76, color: duckCol, influences: footInf },
+        ],
+        radialSegments: 5,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: footBone.index,
+      });
+    }
+
+    // Two sculpted interdigital webbing fans between Left-Center and Center-Right toes
+    const webReach = clamp(0.45 + webbingAmount * 0.48, 0.45, 0.98);
+    for (let wi = 0; wi < 2; wi++) {
+      const a = toeTips[wi];
+      const b = toeTips[wi + 1];
+      const midAngle = (yaws[wi] + yaws[wi + 1]) * 0.5;
+      const midLen = ((lens[wi] + lens[wi + 1]) * 0.5) * webReach;
+      const webEdgeA: Vec3 = lerp3(heelPt, a, webReach);
+      const webEdgeB: Vec3 = lerp3(heelPt, b, webReach);
+      const halfSpan = Math.hypot(webEdgeB[0] - webEdgeA[0], webEdgeB[2] - webEdgeA[2]) * 0.52;
+      const webMid: Vec3 = [
+        heelPt[0] + Math.sin(midAngle) * midLen * 0.52,
+        0.009 * scaleH,
+        heelPt[2] + Math.cos(midAngle) * midLen * 0.52,
+      ];
+      const webOuter: Vec3 = [
+        heelPt[0] + Math.sin(midAngle) * midLen * 0.94,
+        0.006 * scaleH,
+        heelPt[2] + Math.cos(midAngle) * midLen * 0.94,
+      ];
+      builder.addLoft({
+        rings: [
+          { center: [heelPt[0], 0.011 * scaleH, heelPt[2]], rx: tarsusR * 0.42, rz: 0.006 * scaleH, exponent: 0.85, vCoord: 0.28, color: webCol, influences: footInf },
+          { center: webMid, rx: halfSpan * 0.62, rz: 0.006 * scaleH, exponent: 0.75, vCoord: 0.52, color: webCol, influences: footInf },
+          { center: webOuter, rx: halfSpan * 0.94, rz: 0.004 * scaleH, exponent: 0.7, vCoord: 0.76, color: webCol, influences: footInf },
+        ],
+        radialSegments: 4,
+        uvRect: ATLAS_REGIONS.accent.uv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: footBone.index,
+      });
+    }
+  } else if (effectiveFootType === 'beast_paw') {
+    // --- BEAST / WOLF / FELINE PAW (continuous ankle-metatarsus bridge + flat-grounded paw cushion + 4 embedded toes + curved claws!) ---
+    const heelZ = pAnkle[2] - footW * 0.56;
+    const padFrontZ = pAnkle[2] + footW * 1.06;
+    const pawUv = ORGANIC_SKIN_SUBREGIONS.limbs.uv;
+    const ankleR = Math.max(footW * 0.74, baseR * 0.54);
+
+    // 1. Continuous vertical ankle / metatarsus bridge welding the shin cleanly into the paw (ZERO floating gap!)
+    builder.addLoft({
+      rings: [
+        {
+          center: [pAnkle[0], footH * 0.34, pAnkle[2] + footW * 0.14],
+          rx: footW * 0.92,
+          rz: footW * 0.88,
+          exponent: 0.86,
+          vCoord: 0.25,
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], lerp(footH * 0.34, pAnkle[1], 0.56), pAnkle[2] + footW * 0.05],
+          rx: ankleR * 1.04,
+          rz: ankleR * 1.06,
+          exponent: 0.9,
+          vCoord: 0.55,
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.28 },
+            { boneIndex: footBone.index, weight: 0.72 },
+          ],
+        },
+        {
+          center: [pAnkle[0], pAnkle[1] + 0.024 * scaleH, pAnkle[2]],
+          rx: ankleR,
+          rz: ankleR * 1.04,
+          exponent: 0.92,
+          vCoord: 0.82,
+          influences: [
+            { boneIndex: shinBone.index, weight: 0.45 },
+            { boneIndex: footBone.index, weight: 0.55 },
+          ],
+        },
+      ],
+      radialSegments,
+      uvRect: pawUv,
+      capStart: true,
+      capEnd: true,
+      horizontalRings: true,
+      fallbackBoneIndex: footBone.index,
+    });
+
+    // 2. Sculpted flat-grounded paw metatarsal cushion (seamless from heel to front toe knuckles)
+    const pawFlatBottom = (theta: number) => {
+      const down = Math.max(0, -Math.cos(theta));
+      return 1 - down * 0.1;
+    };
+    builder.addLoft({
+      rings: [
+        {
+          center: [pAnkle[0], footH * 0.44, heelZ],
+          rx: footW * 0.86,
+          rz: footH * 0.44,
+          exponent: 0.86,
+          vCoord: 0.1,
+          profileMod: pawFlatBottom,
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], footH * 0.48, pAnkle[2] + footW * 0.26],
+          rx: footW * 1.08,
+          rz: footH * 0.46,
+          exponent: 0.82,
+          vCoord: 0.5,
+          profileMod: pawFlatBottom,
+          influences: footInf,
+        },
+        {
+          center: [pAnkle[0], footH * 0.36, padFrontZ],
+          rx: footW * 1.14,
+          rz: footH * 0.36,
+          exponent: 0.78,
+          vCoord: 0.9,
+          profileMod: pawFlatBottom,
+          influences: footInf,
+        },
+      ],
+      radialSegments,
+      uvRect: pawUv,
+      capStart: true,
+      capEnd: true,
+      hintNormal: [0, 1, 0],
+      fallbackBoneIndex: footBone.index,
+    });
+
+    // 3. 4 plump beast toes deeply rooted inside the paw cushion + embedded curved claws (zero detachment!)
+    const pawToeSpecs = [
+      { yaw: -0.4 * toeSpread, xOff: -footW * 0.68, len: footW * 0.94, r: footW * 0.32 },
+      { yaw: -0.13 * toeSpread, xOff: -footW * 0.23, len: footW * 1.16, r: footW * 0.35 },
+      { yaw: 0.13 * toeSpread, xOff: footW * 0.23, len: footW * 1.16, r: footW * 0.35 },
+      { yaw: 0.4 * toeSpread, xOff: footW * 0.68, len: footW * 0.94, r: footW * 0.32 },
+    ];
+    for (const pt of pawToeSpecs) {
+      const dx = Math.sin(pt.yaw);
+      const dz = Math.cos(pt.yaw);
+      // Anchor t0 well inside the metatarsal cushion so toes NEVER detach at any toeSpread
+      const t0: Vec3 = [pAnkle[0] + pt.xOff * 0.88, footH * 0.3, padFrontZ - footW * 0.36];
+      const t1: Vec3 = [t0[0] + dx * pt.len * 0.56, footH * 0.28, t0[2] + dz * pt.len * 0.56];
+      const t2: Vec3 = [t0[0] + dx * pt.len, Math.max(0.013 * scaleH, pt.r * 0.76), t0[2] + dz * pt.len];
+      builder.addLoft({
+        rings: [
+          { center: t0, rx: pt.r * 1.0, rz: pt.r * 0.96, exponent: 0.86, vCoord: 0.2, influences: footInf },
+          { center: t1, rx: pt.r * 1.08, rz: pt.r * 0.98, exponent: 0.84, vCoord: 0.58, influences: footInf },
+          { center: t2, rx: pt.r * 0.84, rz: pt.r * 0.74, exponent: 0.88, vCoord: 0.92, color: [0.86, 0.82, 0.8], influences: footInf },
+        ],
+        radialSegments: 5,
+        uvRect: pawUv,
+        capStart: true,
+        capEnd: true,
+        hintNormal: [0, 1, 0],
+        fallbackBoneIndex: footBone.index,
+      });
+
+      if (clawLength > 0.06) {
+        const cLen = footW * (0.28 + clawLength * 0.56);
+        const cBase: Vec3 = [t2[0] - dx * pt.r * 0.3, t2[1] * 0.94, t2[2] - dz * pt.r * 0.3];
+        const cMid: Vec3 = [t2[0] + dx * cLen * 0.5, Math.max(0.008 * scaleH, t2[1] * 0.78), t2[2] + dz * cLen * 0.5];
+        const cTip: Vec3 = [t2[0] + dx * cLen, 0.002, t2[2] + dz * cLen];
+        builder.addLoft({
+          rings: [
+            { center: cBase, rx: pt.r * 0.46, rz: pt.r * 0.48, exponent: 0.9, vCoord: 0.28, color: [0.28, 0.26, 0.28], influences: footInf },
+            { center: cMid, rx: pt.r * 0.3, rz: pt.r * 0.32, exponent: 0.92, vCoord: 0.54, color: [0.22, 0.2, 0.22], influences: footInf },
+            { center: cTip, rx: pt.r * 0.06, rz: pt.r * 0.06, exponent: 1.0, vCoord: 0.78, color: [0.14, 0.14, 0.16], influences: footInf },
+          ],
+          radialSegments: 4,
+          uvRect: ATLAS_REGIONS.hair.uv,
+          capStart: true,
+          capEnd: true,
+          hintNormal: [0, 1, 0],
+          fallbackBoneIndex: footBone.index,
+        });
+      }
+    }
   } else {
-    // Sculpted 5-station arched foot/boot/sneaker resting flat on y = 0
+    // --- HUMAN FOOT / SHOE / BOOT / SNEAKER resting flat on y = 0 ---
+    const footUv = footwear === 'none' ? ORGANIC_SKIN_SUBREGIONS.limbs.uv : ATLAS_REGIONS.footwear.uv;
     const heelZ = pAnkle[2] - footW * 0.64;
     const toeZ = Math.max(pToe[2], pAnkle[2] + footW * 1.92);
     const chunky = footwear === 'boots' || footwear === 'tall_boots' || footwear === 'armored_boots' || footwear === 'sneakers';
     const soleBoost = chunky ? 1.08 : 0.94;
     const flatBottomMod = (theta: number) => {
-      // Flatten underside slightly so sole sits solidly on the floor
       const down = Math.max(0, -Math.cos(theta));
       return 1 - down * 0.08;
     };
 
     const footRings: LoftRing[] = [
-      // Rounded heel back
       {
         center: [pAnkle[0], footH * 0.44, heelZ],
         rx: footW * 0.76 * soleBoost,
@@ -713,9 +1353,8 @@ function buildLegLimb(
         exponent: 0.84,
         vCoord: 0.0,
         profileMod: flatBottomMod,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
+        influences: footInf,
       },
-      // Ankle instep crest
       {
         center: [pAnkle[0], footH * 0.56, pAnkle[2] + (toeZ - pAnkle[2]) * 0.14],
         rx: footW * 0.86 * soleBoost,
@@ -723,9 +1362,8 @@ function buildLegLimb(
         exponent: 0.8,
         vCoord: 0.26,
         profileMod: flatBottomMod,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
+        influences: footInf,
       },
-      // Midfoot arch taper
       {
         center: [pAnkle[0], footH * 0.46, pAnkle[2] + (toeZ - pAnkle[2]) * 0.48],
         rx: footW * 0.94 * soleBoost,
@@ -733,9 +1371,8 @@ function buildLegLimb(
         exponent: 0.78,
         vCoord: 0.58,
         profileMod: flatBottomMod,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
+        influences: footInf,
       },
-      // Forefoot ball widening
       {
         center: [pAnkle[0], footH * 0.36, pAnkle[2] + (toeZ - pAnkle[2]) * 0.8],
         rx: footW * 0.96 * soleBoost,
@@ -743,16 +1380,15 @@ function buildLegLimb(
         exponent: 0.76,
         vCoord: 0.84,
         profileMod: flatBottomMod,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
+        influences: footInf,
       },
-      // Contoured rounded toe box
       {
         center: [pAnkle[0], footH * 0.26, toeZ],
         rx: footW * 0.66 * soleBoost,
         rz: footH * 0.24,
         exponent: 0.82,
         vCoord: 1.0,
-        influences: [{ boneIndex: footBone.index, weight: 1 }],
+        influences: footInf,
       },
     ];
     builder.addLoft({
@@ -781,8 +1417,9 @@ function buildHornNode(
   const tipBone = skel.bones[boneIdx(skel, `${node.id}/horn_tip`)];
   if (!baseBone || !tipBone) return;
 
+  const isBovineHorn = def.facial.headFamily === 'bovine';
   const thick = node.parameters.thicknessScale ?? 1.0;
-  const r0 = morph.metrics.headRadiusX * 0.26 * thick;
+  const r0 = morph.metrics.headRadiusX * (isBovineHorn ? 0.39 : 0.26) * thick;
   const helmetPush =
     def.style.helmet === 'knight_helm' ||
     def.style.helmet === 'open_helm' ||
@@ -796,59 +1433,151 @@ function buildHornNode(
   const p1 = baseBone.tail;
   const p2 = tipBone.tail;
 
-  const rings: LoftRing[] = [
-    {
-      center: p0,
-      rx: r0,
-      rz: r0 * 1.08,
-      exponent: 0.9,
-      vCoord: 0.0,
-      influences: [{ boneIndex: baseBone.index, weight: 1 }],
-    },
-    {
-      center: lerp3(p0, p1, 0.5),
-      rx: r0 * 0.82,
-      rz: r0 * 0.86,
-      exponent: 0.92,
-      vCoord: 0.28,
-      influences: [
-        { boneIndex: baseBone.index, weight: 0.78 },
-        { boneIndex: tipBone.index, weight: 0.22 },
-      ],
-    },
-    {
-      center: p1,
-      rx: r0 * 0.6,
-      rz: r0 * 0.62,
-      exponent: 0.95,
-      vCoord: 0.56,
-      influences: [
-        { boneIndex: baseBone.index, weight: 0.35 },
-        { boneIndex: tipBone.index, weight: 0.65 },
-      ],
-    },
-    {
-      center: lerp3(p1, p2, 0.58),
-      rx: r0 * 0.34,
-      rz: r0 * 0.34,
-      exponent: 0.98,
-      vCoord: 0.84,
-      influences: [{ boneIndex: tipBone.index, weight: 1 }],
-    },
-    {
-      center: p2,
-      rx: r0 * 0.07,
-      rz: r0 * 0.07,
-      exponent: 1.0,
-      vCoord: 1.0,
-      influences: [{ boneIndex: tipBone.index, weight: 1 }],
-    },
-  ];
+  let rings: LoftRing[];
+  if (isBovineHorn) {
+    // 7-station iconic Minoan Knossos lyre horn: thick golden root -> tight outward base -> heroic faceted elbow -> tall inward-arching shaft -> crisp outward S-flick tip
+    // vCoord stays strictly inside [0.22, 0.80] so accent region's 0.12/0.88 stitch bands NEVER touch the horns!
+    const spanX = Math.abs(p1[0] - p0[0]);
+    const spanY = Math.max(0.18, p2[1] - p0[1]);
+    const spanZ = p2[2] - p0[2];
+
+    const h0: Vec3 = [p0[0] - sign * r0 * 0.42, p0[1] - r0 * 0.04, p0[2]];
+    const h1: Vec3 = [p0[0] + sign * spanX * 0.56, p0[1] - spanY * 0.02, p0[2] + spanZ * 0.12];
+    const h2: Vec3 = [p0[0] + sign * spanX * 1.02, p0[1] + spanY * 0.14, p0[2] + spanZ * 0.3];
+    const h3: Vec3 = [p0[0] + sign * spanX * 1.04, p0[1] + spanY * 0.44, p0[2] + spanZ * 0.56];
+    const h4: Vec3 = [p0[0] + sign * spanX * 0.86, p0[1] + spanY * 0.74, p0[2] + spanZ * 0.78];
+    const h5: Vec3 = [p0[0] + sign * spanX * 0.78, p0[1] + spanY * 0.9, p0[2] + spanZ * 0.92];
+    const h6: Vec3 = [p0[0] + sign * spanX * 0.9, p0[1] + spanY * 1.05, p0[2] + spanZ * 1.0];
+
+    rings = [
+      {
+        center: h0,
+        rx: r0 * 1.12,
+        rz: r0 * 1.16,
+        exponent: 0.9,
+        vCoord: 0.22,
+        color: [0.9, 0.76, 0.42],
+        influences: [{ boneIndex: baseBone.index, weight: 1 }],
+      },
+      {
+        center: h1,
+        rx: r0 * 0.98,
+        rz: r0 * 1.02,
+        exponent: 0.9,
+        vCoord: 0.32,
+        color: [0.96, 0.84, 0.5],
+        influences: [
+          { boneIndex: baseBone.index, weight: 0.88 },
+          { boneIndex: tipBone.index, weight: 0.12 },
+        ],
+      },
+      {
+        center: h2,
+        rx: r0 * 0.86,
+        rz: r0 * 0.88,
+        exponent: 0.9,
+        vCoord: 0.42,
+        color: [1.02, 0.92, 0.58],
+        influences: [
+          { boneIndex: baseBone.index, weight: 0.52 },
+          { boneIndex: tipBone.index, weight: 0.48 },
+        ],
+      },
+      {
+        center: h3,
+        rx: r0 * 0.68,
+        rz: r0 * 0.7,
+        exponent: 0.92,
+        vCoord: 0.55,
+        color: [1.05, 0.96, 0.68],
+        influences: [
+          { boneIndex: baseBone.index, weight: 0.18 },
+          { boneIndex: tipBone.index, weight: 0.82 },
+        ],
+      },
+      {
+        center: h4,
+        rx: r0 * 0.46,
+        rz: r0 * 0.48,
+        exponent: 0.95,
+        vCoord: 0.66,
+        color: [1.08, 1.02, 0.78],
+        influences: [{ boneIndex: tipBone.index, weight: 1 }],
+      },
+      {
+        center: h5,
+        rx: r0 * 0.24,
+        rz: r0 * 0.24,
+        exponent: 0.98,
+        vCoord: 0.74,
+        color: [1.1, 1.06, 0.88],
+        influences: [{ boneIndex: tipBone.index, weight: 1 }],
+      },
+      {
+        center: h6,
+        rx: r0 * 0.048,
+        rz: r0 * 0.048,
+        exponent: 1.0,
+        vCoord: 0.8,
+        color: [1.12, 1.1, 0.94],
+        influences: [{ boneIndex: tipBone.index, weight: 1 }],
+      },
+    ];
+  } else {
+    rings = [
+      {
+        center: p0,
+        rx: r0,
+        rz: r0 * 1.08,
+        exponent: 0.9,
+        vCoord: 0.0,
+        influences: [{ boneIndex: baseBone.index, weight: 1 }],
+      },
+      {
+        center: lerp3(p0, p1, 0.5),
+        rx: r0 * 0.82,
+        rz: r0 * 0.86,
+        exponent: 0.92,
+        vCoord: 0.28,
+        influences: [
+          { boneIndex: baseBone.index, weight: 0.78 },
+          { boneIndex: tipBone.index, weight: 0.22 },
+        ],
+      },
+      {
+        center: p1,
+        rx: r0 * 0.6,
+        rz: r0 * 0.62,
+        exponent: 0.95,
+        vCoord: 0.56,
+        influences: [
+          { boneIndex: baseBone.index, weight: 0.35 },
+          { boneIndex: tipBone.index, weight: 0.65 },
+        ],
+      },
+      {
+        center: lerp3(p1, p2, 0.58),
+        rx: r0 * 0.34,
+        rz: r0 * 0.34,
+        exponent: 0.98,
+        vCoord: 0.84,
+        influences: [{ boneIndex: tipBone.index, weight: 1 }],
+      },
+      {
+        center: p2,
+        rx: r0 * 0.07,
+        rz: r0 * 0.07,
+        exponent: 1.0,
+        vCoord: 1.0,
+        influences: [{ boneIndex: tipBone.index, weight: 1 }],
+      },
+    ];
+  }
 
   builder.beginPart(`horn_${node.id}`, node.label, node.id, 'head');
   builder.addLoft({
     rings,
-    radialSegments,
+    radialSegments: isBovineHorn ? Math.max(6, Math.min(8, radialSegments)) : radialSegments,
     uvRect: ATLAS_REGIONS.accent.uv,
     capStart: true,
     capEnd: true,
@@ -870,65 +1599,634 @@ function buildTailNode(
   const tipBone = skel.bones[boneIdx(skel, `${node.id}/tail_tip`)];
   if (!baseBone || !tipBone) return;
 
+  const isCentaurTail = morph.capabilities.bodyPlan === 'centaur';
   const thick = node.parameters.thicknessScale ?? 1.0;
-  const r0 = 0.036 * scaleH * thick;
+  const r0 = (isCentaurTail ? 0.048 : 0.036) * scaleH * thick;
   const p0 = baseBone.head;
   const p1 = baseBone.tail;
   const p2 = tipBone.tail;
 
-  const rings: LoftRing[] = [
-    {
-      center: p0,
-      rx: r0 * 1.1,
-      rz: r0 * 1.1,
-      vCoord: 0.0,
-      influences: [{ boneIndex: baseBone.index, weight: 1 }],
-    },
-    {
-      center: lerp3(p0, p1, 0.55),
-      rx: r0 * 0.8,
-      rz: r0 * 0.8,
-      vCoord: 0.32,
-      influences: [
-        { boneIndex: baseBone.index, weight: 0.72 },
-        { boneIndex: tipBone.index, weight: 0.28 },
-      ],
-    },
-    {
-      center: p1,
-      rx: r0 * 0.6,
-      rz: r0 * 0.6,
-      vCoord: 0.62,
-      influences: [
-        { boneIndex: baseBone.index, weight: 0.28 },
-        { boneIndex: tipBone.index, weight: 0.72 },
-      ],
-    },
-    {
-      center: lerp3(p1, p2, 0.7),
-      rx: r0 * 0.42,
-      rz: r0 * 0.42,
-      vCoord: 0.85,
-      influences: [{ boneIndex: tipBone.index, weight: 1 }],
-    },
-    {
-      center: p2,
-      rx: r0 * 0.2,
-      rz: r0 * 0.2,
-      vCoord: 1.0,
-      influences: [{ boneIndex: tipBone.index, weight: 1 }],
-    },
-  ];
+  const rings: LoftRing[] = isCentaurTail
+    ? [
+        {
+          center: p0,
+          rx: r0 * 0.78,
+          rz: r0 * 0.82,
+          vCoord: 0.0,
+          influences: [{ boneIndex: baseBone.index, weight: 1 }],
+        },
+        {
+          center: lerp3(p0, p1, 0.56),
+          rx: r0 * 1.18,
+          rz: r0 * 1.08,
+          vCoord: 0.34,
+          influences: [
+            { boneIndex: baseBone.index, weight: 0.68 },
+            { boneIndex: tipBone.index, weight: 0.32 },
+          ],
+        },
+        {
+          center: p1,
+          rx: r0 * 1.3,
+          rz: r0 * 1.12,
+          vCoord: 0.64,
+          influences: [
+            { boneIndex: baseBone.index, weight: 0.25 },
+            { boneIndex: tipBone.index, weight: 0.75 },
+          ],
+        },
+        {
+          center: lerp3(p1, p2, 0.68),
+          rx: r0 * 0.86,
+          rz: r0 * 0.76,
+          vCoord: 0.86,
+          influences: [{ boneIndex: tipBone.index, weight: 1 }],
+        },
+        {
+          center: p2,
+          rx: r0 * 0.24,
+          rz: r0 * 0.24,
+          vCoord: 1.0,
+          influences: [{ boneIndex: tipBone.index, weight: 1 }],
+        },
+      ]
+    : [
+        {
+          center: p0,
+          rx: r0 * 1.1,
+          rz: r0 * 1.1,
+          vCoord: 0.0,
+          influences: [{ boneIndex: baseBone.index, weight: 1 }],
+        },
+        {
+          center: lerp3(p0, p1, 0.55),
+          rx: r0 * 0.8,
+          rz: r0 * 0.8,
+          vCoord: 0.32,
+          influences: [
+            { boneIndex: baseBone.index, weight: 0.72 },
+            { boneIndex: tipBone.index, weight: 0.28 },
+          ],
+        },
+        {
+          center: p1,
+          rx: r0 * 0.6,
+          rz: r0 * 0.6,
+          vCoord: 0.62,
+          influences: [
+            { boneIndex: baseBone.index, weight: 0.28 },
+            { boneIndex: tipBone.index, weight: 0.72 },
+          ],
+        },
+        {
+          center: lerp3(p1, p2, 0.7),
+          rx: r0 * 0.42,
+          rz: r0 * 0.42,
+          vCoord: 0.85,
+          influences: [{ boneIndex: tipBone.index, weight: 1 }],
+        },
+        {
+          center: p2,
+          rx: r0 * 0.2,
+          rz: r0 * 0.2,
+          vCoord: 1.0,
+          influences: [{ boneIndex: tipBone.index, weight: 1 }],
+        },
+      ];
 
   builder.beginPart(`tail_${node.id}`, node.label, node.id, 'limb');
   builder.addLoft({
     rings,
     radialSegments,
-    uvRect: ATLAS_REGIONS.skin.uv,
+    uvRect: isCentaurTail ? ATLAS_REGIONS.hair.uv : ORGANIC_SKIN_SUBREGIONS.limbs.uv,
     capStart: true,
     capEnd: true,
     hintNormal: [0, 1, 0],
     fallbackBoneIndex: baseBone.index,
+  });
+  builder.endPart();
+}
+
+/**
+ * R13: Sculpted equine barrel, chest prow, withers bridge, and hindquarters for Centaur body plan.
+ */
+function buildCentaurChassis(
+  builder: ProceduralMeshBuilder,
+  def: CharacterDefinition,
+  _morph: ResolvedMorphology,
+  skel: CompiledSkeleton,
+  seg: DetailSegments,
+  surface: ReturnType<typeof resolveAnatomicalSurfaceFromMorphology>,
+  scaleH: number,
+): void {
+  const pelvisBone = boneIdx(skel, 'torso_main/pelvis');
+  const hindBone = boneIdx(skel, 'torso_main/hind_pelvis', pelvisBone);
+  const pelvisY = surface.pelvisY;
+  const hipW = surface.hipW;
+  const musc = surface.musculature;
+
+  const barrelRx = clamp(Math.max(hipW * 1.18, 0.168 * scaleH) * (1 + musc * 0.12), 0.12, 0.34);
+  const barrelRy = clamp(Math.max(0.162 * scaleH, hipW * 1.06) * (1 + musc * 0.08), 0.11, 0.32);
+
+  // Subtle equine coat tone contrast from human upper skin (warm shaded flank & darker underbelly)
+  const coatLight: [number, number, number] = [0.95, 0.9, 0.86];
+  const coatMid: [number, number, number] = [0.84, 0.77, 0.72];
+  const coatRear: [number, number, number] = [0.76, 0.69, 0.65];
+
+  const equineProfile = (dorsalArch: number, bellyTuck: number) => (theta: number) => {
+    const top = Math.max(0, Math.cos(theta));
+    const bot = Math.max(0, -Math.cos(theta));
+    const side = Math.abs(Math.sin(theta));
+    return 1 + top * dorsalArch - bot * bellyTuck + side * 0.04;
+  };
+
+  const barrelY = pelvisY - 0.105 * scaleH;
+  const rings: LoftRing[] = [
+    // Sleek equine pectoral chest prow aligned cleanly under human waist (no bulbous dome)
+    {
+      center: [0, barrelY - 0.012 * scaleH, 0.135 * scaleH],
+      rx: barrelRx * 0.62,
+      rz: barrelRy * 0.54,
+      exponent: 0.84,
+      vCoord: 0.0,
+      color: coatLight,
+      influences: [{ boneIndex: pelvisBone, weight: 1 }],
+    },
+    // Anterior chest & withers transition sitting snugly beneath human belt line
+    {
+      center: [0, barrelY + 0.018 * scaleH, 0.045 * scaleH],
+      rx: barrelRx * 0.92,
+      rz: barrelRy * 0.86,
+      exponent: 0.86,
+      vCoord: 0.16,
+      color: coatLight,
+      profileMod: equineProfile(0.06, 0.05),
+      influences: [{ boneIndex: pelvisBone, weight: 1 }],
+    },
+    // Front leg shoulder / hip-socket plane
+    {
+      center: [0, barrelY + 0.008 * scaleH, -0.055 * scaleH],
+      rx: barrelRx * 0.98,
+      rz: barrelRy * 0.96,
+      exponent: 0.9,
+      vCoord: 0.32,
+      color: coatMid,
+      profileMod: equineProfile(0.03, 0.03),
+      influences: [
+        { boneIndex: pelvisBone, weight: 0.82 },
+        { boneIndex: hindBone, weight: 0.18 },
+      ],
+    },
+    // Mid equine rib barrel (deep athletic girth)
+    {
+      center: [0, barrelY - 0.008 * scaleH, -0.25 * scaleH],
+      rx: barrelRx * 1.02,
+      rz: barrelRy * 1.0,
+      exponent: 0.92,
+      vCoord: 0.5,
+      color: coatMid,
+      profileMod: equineProfile(-0.04, 0.03),
+      influences: [
+        { boneIndex: pelvisBone, weight: 0.38 },
+        { boneIndex: hindBone, weight: 0.62 },
+      ],
+    },
+    // Tucked equine flank / loin
+    {
+      center: [0, barrelY + 0.01 * scaleH, -0.44 * scaleH],
+      rx: barrelRx * 0.92,
+      rz: barrelRy * 0.86,
+      exponent: 0.92,
+      vCoord: 0.68,
+      color: coatMid,
+      profileMod: equineProfile(0.03, 0.14),
+      influences: [
+        { boneIndex: pelvisBone, weight: 0.12 },
+        { boneIndex: hindBone, weight: 0.88 },
+      ],
+    },
+    // Muscular equine croup / hindquarters (hind hip sockets)
+    {
+      center: [0, barrelY + 0.022 * scaleH, -0.6 * scaleH],
+      rx: barrelRx * 1.06,
+      rz: barrelRy * 0.98,
+      exponent: 0.88,
+      vCoord: 0.84,
+      color: coatRear,
+      profileMod: equineProfile(0.08, 0.06),
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+    // Rounded rear rump
+    {
+      center: [0, barrelY - 0.006 * scaleH, -0.74 * scaleH],
+      rx: barrelRx * 0.78,
+      rz: barrelRy * 0.76,
+      exponent: 0.88,
+      vCoord: 0.94,
+      color: coatRear,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+    // Tail-root rear cap
+    {
+      center: [0, barrelY - 0.016 * scaleH, -0.81 * scaleH],
+      rx: barrelRx * 0.34,
+      rz: barrelRy * 0.36,
+      exponent: 0.92,
+      vCoord: 1.0,
+      color: coatRear,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+  ];
+
+  builder.beginPart('body_centaur_chassis', 'Corpo Equino (Centauro)', 'torso_main', 'body');
+  builder.addLoft({
+    rings: def.visual.topologyDetail === 'low'
+      ? [rings[0], rings[1], rings[3], rings[5], rings[6], rings[7]]
+      : rings,
+    radialSegments: seg.torsoRadial,
+    uvRect: ORGANIC_SKIN_SUBREGIONS.limbs.uv,
+    capStart: true,
+    capEnd: true,
+    hintNormal: [0, 1, 0],
+    fallbackBoneIndex: hindBone,
+  });
+  builder.endPart();
+}
+
+/**
+ * R13: Chitinous prosoma carapace + bulbous segmented spider abdomen (opisthosoma) for Arachnid body plan.
+ */
+function buildArachnidChassis(
+  builder: ProceduralMeshBuilder,
+  def: CharacterDefinition,
+  _morph: ResolvedMorphology,
+  skel: CompiledSkeleton,
+  seg: DetailSegments,
+  surface: ReturnType<typeof resolveAnatomicalSurfaceFromMorphology>,
+  scaleH: number,
+): void {
+  const pelvisBone = boneIdx(skel, 'torso_main/pelvis');
+  const hindBone = boneIdx(skel, 'torso_main/hind_pelvis', pelvisBone);
+  const pelvisY = surface.pelvisY;
+  const hipW = surface.hipW;
+
+  const prosomaRx = clamp(Math.max(hipW * 1.28, 0.165 * scaleH), 0.12, 0.32);
+  const prosomaRy = clamp(0.118 * scaleH, 0.08, 0.24);
+  const abdRx = clamp(Math.max(hipW * 1.72, 0.255 * scaleH), 0.18, 0.48);
+  const abdRy = clamp(0.215 * scaleH, 0.14, 0.4);
+
+  const chitinFront: [number, number, number] = [0.68, 0.65, 0.72];
+  const chitinMid: [number, number, number] = [0.54, 0.51, 0.59];
+  const chitinBulb: [number, number, number] = [0.46, 0.43, 0.52];
+  const chitinTip: [number, number, number] = [0.36, 0.34, 0.42];
+
+  const carapaceMod = (theta: number) => {
+    const top = Math.max(0, Math.cos(theta));
+    const bot = Math.max(0, -Math.cos(theta));
+    return 1 + top * 0.1 - bot * 0.16;
+  };
+
+  builder.beginPart('body_arachnid_chassis', 'Carapaça e Abdômen Aracnídeo', 'torso_main', 'body');
+
+  // 1. Armored Prosoma / Cephalothorax bridging human waist over all 8 leg sockets
+  const prosomaRings: LoftRing[] = [
+    {
+      center: [0, pelvisY - 0.072 * scaleH, 0.11 * scaleH],
+      rx: prosomaRx * 0.64,
+      rz: prosomaRy * 0.64,
+      exponent: 0.8,
+      vCoord: 0.0,
+      color: chitinFront,
+      profileMod: carapaceMod,
+      influences: [{ boneIndex: pelvisBone, weight: 1 }],
+    },
+    {
+      center: [0, pelvisY - 0.045 * scaleH, 0.02 * scaleH],
+      rx: prosomaRx * 1.04,
+      rz: prosomaRy * 1.02,
+      exponent: 0.82,
+      vCoord: 0.35,
+      color: chitinFront,
+      profileMod: carapaceMod,
+      influences: [{ boneIndex: pelvisBone, weight: 1 }],
+    },
+    {
+      center: [0, pelvisY - 0.045 * scaleH, -0.14 * scaleH],
+      rx: prosomaRx * 1.08,
+      rz: prosomaRy * 1.02,
+      exponent: 0.82,
+      vCoord: 0.72,
+      color: chitinMid,
+      profileMod: carapaceMod,
+      influences: [
+        { boneIndex: pelvisBone, weight: 0.5 },
+        { boneIndex: hindBone, weight: 0.5 },
+      ],
+    },
+    // Narrow pedicel waist connecting prosoma to spider abdomen
+    {
+      center: [0, pelvisY - 0.04 * scaleH, -0.32 * scaleH],
+      rx: prosomaRx * 0.64,
+      rz: prosomaRy * 0.68,
+      exponent: 0.9,
+      vCoord: 1.0,
+      color: chitinMid,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+  ];
+  builder.addLoft({
+    rings: prosomaRings,
+    radialSegments: seg.torsoRadial,
+    uvRect: ATLAS_REGIONS.accent.uv,
+    capStart: true,
+    capEnd: true,
+    hintNormal: [0, 1, 0],
+    fallbackBoneIndex: pelvisBone,
+  });
+
+  // 2. Bulbous Spider Abdomen (Opisthosoma) rising behind the waist with spinneret apex
+  const abdomenRings: LoftRing[] = [
+    {
+      center: [0, pelvisY - 0.035 * scaleH, -0.29 * scaleH],
+      rx: abdRx * 0.36,
+      rz: abdRy * 0.38,
+      exponent: 0.92,
+      vCoord: 0.0,
+      color: chitinMid,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+    {
+      center: [0, pelvisY + 0.015 * scaleH, -0.43 * scaleH],
+      rx: abdRx * 0.88,
+      rz: abdRy * 0.86,
+      exponent: 0.9,
+      vCoord: 0.25,
+      color: chitinBulb,
+      profileMod: carapaceMod,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+    {
+      center: [0, pelvisY + 0.055 * scaleH, -0.6 * scaleH],
+      rx: abdRx * 1.04,
+      rz: abdRy * 1.04,
+      exponent: 0.92,
+      vCoord: 0.56,
+      color: chitinBulb,
+      profileMod: carapaceMod,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+    {
+      center: [0, pelvisY + 0.045 * scaleH, -0.76 * scaleH],
+      rx: abdRx * 0.72,
+      rz: abdRy * 0.72,
+      exponent: 0.92,
+      vCoord: 0.82,
+      color: chitinTip,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+    {
+      center: [0, pelvisY + 0.015 * scaleH, -0.88 * scaleH],
+      rx: abdRx * 0.22,
+      rz: abdRy * 0.22,
+      exponent: 0.94,
+      vCoord: 1.0,
+      color: chitinTip,
+      influences: [{ boneIndex: hindBone, weight: 1 }],
+    },
+  ];
+  builder.addLoft({
+    rings: def.visual.topologyDetail === 'low'
+      ? [abdomenRings[0], abdomenRings[1], abdomenRings[2], abdomenRings[4]]
+      : abdomenRings,
+    radialSegments: seg.torsoRadial,
+    uvRect: ATLAS_REGIONS.accent.uv,
+    capStart: true,
+    capEnd: true,
+    hintNormal: [0, 1, 0],
+    fallbackBoneIndex: hindBone,
+  });
+
+  builder.endPart();
+}
+
+/**
+ * R13: Articulated chitinous spider leg (coxa/femur arch -> armored knee -> tapered tibia -> pointed tarsus claw at y=0).
+ */
+function buildArachnidLegLimb(
+  builder: ProceduralMeshBuilder,
+  node: AnatomyNode,
+  def: CharacterDefinition,
+  skel: CompiledSkeleton,
+  radialSegments: number,
+  scaleH: number,
+): void {
+  const thighBone = skel.bones[boneIdx(skel, `${node.id}/thigh`)];
+  const shinBone = skel.bones[boneIdx(skel, `${node.id}/shin`)];
+  const footBone = skel.bones[boneIdx(skel, `${node.id}/foot`)];
+  if (!thighBone || !shinBone || !footBone) return;
+
+  const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.legThickness;
+  const baseR = clamp(0.036 * scaleH * thick, 0.02, 0.072);
+
+  const pHip = thighBone.head;
+  const pKnee = thighBone.tail;
+  const pAnkle = shinBone.tail;
+  const pTip: Vec3 = [footBone.tail[0], Math.max(0.004, footBone.tail[1]), footBone.tail[2]];
+
+  const segDark: [number, number, number] = [0.5, 0.47, 0.56];
+  const segJoint: [number, number, number] = [0.76, 0.72, 0.8];
+  const segClaw: [number, number, number] = [0.34, 0.32, 0.38];
+
+  const legRadial = Math.max(4, Math.min(8, radialSegments));
+  const rings: LoftRing[] = [
+    // Coxa anchored inside prosoma
+    {
+      center: pHip,
+      rx: baseR * 1.15,
+      rz: baseR * 1.1,
+      exponent: 0.82,
+      vCoord: 0.0,
+      color: segJoint,
+      influences: [{ boneIndex: thighBone.index, weight: 1 }],
+    },
+    // Mid-femur carapace swell
+    {
+      center: lerp3(pHip, pKnee, 0.52),
+      rx: baseR * 0.96,
+      rz: baseR * 0.92,
+      exponent: 0.84,
+      vCoord: 0.25,
+      color: segDark,
+      influences: [{ boneIndex: thighBone.index, weight: 1 }],
+    },
+    // Spiked patella / high arched spider knee
+    {
+      center: pKnee,
+      rx: baseR * 1.12,
+      rz: baseR * 1.06,
+      exponent: 0.76,
+      vCoord: 0.46,
+      color: segJoint,
+      influences: [
+        { boneIndex: thighBone.index, weight: 0.5 },
+        { boneIndex: shinBone.index, weight: 0.5 },
+      ],
+    },
+    // Mid-tibia slender taper
+    {
+      center: lerp3(pKnee, pAnkle, 0.54),
+      rx: baseR * 0.72,
+      rz: baseR * 0.7,
+      exponent: 0.86,
+      vCoord: 0.7,
+      color: segDark,
+      influences: [{ boneIndex: shinBone.index, weight: 1 }],
+    },
+    // Metatarsus ankle knuckle
+    {
+      center: pAnkle,
+      rx: baseR * 0.62,
+      rz: baseR * 0.6,
+      exponent: 0.82,
+      vCoord: 0.84,
+      color: segJoint,
+      influences: [
+        { boneIndex: shinBone.index, weight: 0.45 },
+        { boneIndex: footBone.index, weight: 0.55 },
+      ],
+    },
+    // Tapered tarsus tip touching ground plane y = 0
+    {
+      center: pTip,
+      rx: baseR * 0.16,
+      rz: baseR * 0.16,
+      exponent: 0.94,
+      vCoord: 1.0,
+      color: segClaw,
+      influences: [{ boneIndex: footBone.index, weight: 1 }],
+    },
+  ];
+
+  builder.beginPart(`limb_${node.id}`, node.label, node.id, 'limb');
+  builder.addLoft({
+    rings,
+    radialSegments: legRadial,
+    uvRect: ATLAS_REGIONS.accent.uv,
+    capStart: true,
+    capEnd: true,
+    hintNormal: [0, 1, 0],
+    fallbackBoneIndex: thighBone.index,
+  });
+  builder.endPart();
+}
+
+/**
+ * R13: Continuous 6-segment sinuous serpentine lower body (Naga / Lamia) transitioning smoothly
+ * from human waist down to a grounded floor coil resting flush on y = 0.
+ */
+function buildSerpentineBody(
+  builder: ProceduralMeshBuilder,
+  def: CharacterDefinition,
+  morph: ResolvedMorphology,
+  skel: CompiledSkeleton,
+  seg: DetailSegments,
+  surface: ReturnType<typeof resolveAnatomicalSurfaceFromMorphology>,
+  scaleH: number,
+): void {
+  const pelvisBone = boneIdx(skel, 'torso_main/pelvis');
+  const segBoneIds = morph.capabilities.serpentBoneIds;
+  if (segBoneIds.length === 0) return;
+
+  const segBones = segBoneIds.map((id) => skel.bones[boneIdx(skel, id, pelvisBone)]).filter(Boolean);
+  if (segBones.length === 0) return;
+
+  const chain = [pelvisBone, ...segBones.map((b) => b.index)];
+  const stopCount = segBones.length;
+  const stops: number[] = [];
+  for (let i = 0; i < stopCount; i++) {
+    stops.push((i + 1) / (stopCount + 1));
+  }
+
+  const hipW = surface.hipW;
+  const hipD = surface.hipD;
+  const baseR = clamp(Math.max(hipW * 0.96, 0.125 * scaleH), 0.085, 0.25);
+
+  const serpentProfile = (dorsalRidge: number, ventralFlat: number) => (theta: number) => {
+    const dorsal = Math.pow(Math.max(0, Math.cos(theta)), 3);
+    const ventral = Math.max(0, -Math.cos(theta));
+    return 1 + dorsal * dorsalRidge - ventral * ventralFlat;
+  };
+
+  // Sample continuous points: waist root -> each bone head & mid -> final tail tip
+  const rings: LoftRing[] = [];
+  const pPelvis: Vec3 = [0, surface.pelvisY + 0.03 * scaleH, surface.sampleTorsoSection(0.03).centerZ];
+  rings.push({
+    center: pPelvis,
+    rx: hipW * 0.98,
+    rz: hipD * 0.98,
+    exponent: 0.92,
+    vCoord: 0.0,
+    color: [0.98, 0.98, 0.98],
+    influences: [{ boneIndex: pelvisBone, weight: 1 }],
+  });
+
+  const isLow = def.visual.topologyDetail === 'low';
+  const totalSegs = segBones.length;
+  for (let i = 0; i < totalSegs; i++) {
+    const bone = segBones[i];
+    const t0 = (i + 0.45) / (totalSegs + 0.6);
+    const t1 = (i + 1.0) / (totalSegs + 0.6);
+
+    if (!isLow) {
+      const midPos = lerp3(bone.head, bone.tail, 0.5);
+      const taperMid = Math.pow(1 - t0 * 0.86, 0.9);
+      const desiredMidR = Math.max(0.014 * scaleH, baseR * taperMid);
+      const groundedRy = i >= 2 ? Math.min(desiredMidR * 0.88, Math.max(0.012, midPos[1] - 0.002)) : desiredMidR * 0.94;
+      const shade = lerp(0.95, 0.72, t0);
+      rings.push({
+        center: midPos,
+        rx: desiredMidR * (i >= 2 ? 1.08 : 1.0),
+        rz: groundedRy,
+        exponent: i >= 2 ? 0.88 : 0.92,
+        vCoord: clamp(t0, 0.05, 0.96),
+        color: [shade * 0.94, shade, shade * 0.92],
+        profileMod: serpentProfile(i >= 1 ? 0.1 : 0.04, i >= 2 ? 0.14 : 0.02),
+        influences: chainSkinWeights(t0, chain, stops, 0.1),
+      });
+    }
+
+    const endPos = bone.tail;
+    const isFinal = i === totalSegs - 1;
+    const taperEnd = isFinal ? 0.09 : Math.pow(1 - t1 * 0.86, 0.9);
+    const desiredEndR = Math.max(0.01 * scaleH, baseR * taperEnd);
+    const groundedEndRy =
+      i >= 1
+        ? Math.min(desiredEndR * 0.86, Math.max(0.008, endPos[1] - 0.002))
+        : desiredEndR * 0.94;
+    const shadeEnd = lerp(0.92, 0.66, t1);
+    rings.push({
+      center: endPos,
+      rx: desiredEndR * (i >= 1 && !isFinal ? 1.08 : 1.0),
+      rz: groundedEndRy,
+      exponent: i >= 1 ? 0.88 : 0.92,
+      vCoord: isFinal ? 1.0 : clamp(t1, 0.08, 0.98),
+      color: [shadeEnd * 0.92, shadeEnd, shadeEnd * 0.9],
+      profileMod: isFinal ? undefined : serpentProfile(0.11, i >= 1 ? 0.14 : 0.04),
+      influences: isFinal
+        ? [{ boneIndex: bone.index, weight: 1 }]
+        : chainSkinWeights(t1, chain, stops, 0.1),
+    });
+  }
+
+  builder.beginPart('body_serpentine_tail', 'Corpo Serpentino (Naga)', 'torso_main', 'body');
+  builder.addLoft({
+    rings,
+    radialSegments: Math.max(6, seg.torsoRadial - 2),
+    uvRect: ORGANIC_SKIN_SUBREGIONS.limbs.uv,
+    capStart: true,
+    capEnd: true,
+    hintNormal: [0, 1, 0],
+    fallbackBoneIndex: segBones[0].index,
   });
   builder.endPart();
 }

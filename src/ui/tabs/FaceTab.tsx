@@ -1,6 +1,6 @@
 import React from 'react';
 import { Camera, Eye, Maximize2, ShieldAlert } from 'lucide-react';
-import { getHeadSlotLocks } from '../../domain/headgearRules';
+import { enforceHeadgearConstraints, getHeadSlotLocks } from '../../domain/headgearRules';
 import type {
   BangsStyle,
   BlinkRate,
@@ -240,7 +240,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
 }) => {
   const f = asset.definition.facial;
   const pal = asset.definition.visual.palette;
-  const headLocks = getHeadSlotLocks(asset.definition.style);
+  const headLocks = getHeadSlotLocks(asset.definition.style, f.headFamily);
   const hairCfg: HairColorConfig = f.hairColor ?? {
     mode: 'solid',
     secondary: pal.clothTrim,
@@ -330,6 +330,19 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           </div>
         )}
 
+        {headLocks.hairLocked && !headLocks.fullHeadActive && headLocks.hairReason && (
+          <div
+            role="status"
+            className="mb-2 p-2 rounded-md border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 text-[11px] leading-snug text-amber-900 dark:text-amber-200 flex items-start gap-2"
+          >
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">Cabelo indisponível para cabeça bovina / minotauro</div>
+              <div className="opacity-85 mt-0.5">{headLocks.hairReason}</div>
+            </div>
+          </div>
+        )}
+
         <SelectControl
           label="Modelo de cabelo"
           value={f.hairStyle}
@@ -337,7 +350,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           lockKey="facial.hairStyle"
           locked={lockedKeys.has('facial.hairStyle')}
           disabled={headLocks.hairLocked}
-          disabledReason={headLocks.reason ?? undefined}
+          disabledReason={headLocks.hairReason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('hairStyle', v, 'Alterar modelo de cabelo')}
         />
@@ -348,7 +361,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           lockKey="facial.bangsStyle"
           locked={lockedKeys.has('facial.bangsStyle')}
           disabled={headLocks.hairLocked}
-          disabledReason={headLocks.reason ?? undefined}
+          disabledReason={headLocks.hairReason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('bangsStyle', v, 'Alterar franja')}
         />
@@ -889,6 +902,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
                 draft.facial.earStyle = 'human';
                 if (draft.facial.noseStyle === 'snout') draft.facial.noseStyle = 'straight';
               }
+              enforceHeadgearConstraints(draft);
             }, 'Trocar família de cabeça')
           }
         />

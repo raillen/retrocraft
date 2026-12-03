@@ -202,8 +202,22 @@ export function validateCharacterRecipe(raw: unknown): CharacterDefinition {
   const cloned = JSON.parse(JSON.stringify(raw)) as CharacterDefinition;
   if (cloned.proportions.adiposeVolume === undefined) cloned.proportions.adiposeVolume = 0.2;
   if (cloned.proportions.abdomenProjection === undefined) cloned.proportions.abdomenProjection = 0.15;
+  if (cloned.proportions.chestDefinition === undefined) cloned.proportions.chestDefinition = 0.25;
+  if (cloned.proportions.abDefinition === undefined) cloned.proportions.abDefinition = 0.2;
+  if (cloned.proportions.footType === undefined) {
+    cloned.proportions.footType = cloned.style.footwear === 'hooves' ? 'cloven_hoof' : 'human';
+  }
+  if (cloned.proportions.clawLength === undefined) cloned.proportions.clawLength = 0.75;
+  if (cloned.proportions.toeSpread === undefined) cloned.proportions.toeSpread = 1.0;
+  if (cloned.proportions.hoofHeight === undefined) cloned.proportions.hoofHeight = 1.0;
+  if (cloned.proportions.webbingAmount === undefined) cloned.proportions.webbingAmount = 0.9;
   if (cloned.style.faceMask === undefined) cloned.style.faceMask = 'none';
   if (cloned.style.earrings === undefined) cloned.style.earrings = 'none';
+  if (cloned.facial.headFamily === 'bovine') {
+    cloned.style.faceMask = 'none';
+    cloned.facial.hairStyle = 'none';
+    cloned.facial.bangsStyle = 'none';
+  }
   return cloned;
 }
 

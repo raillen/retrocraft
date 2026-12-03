@@ -1,8 +1,20 @@
 import React, { useState } from 'react';
-import { GitBranch, Minus, Plus } from 'lucide-react';
-import type { BuiltCharacterAsset, CharacterDefinition, LegStyle } from '../../domain/types';
+import { Footprints, GitBranch, Info, Minus, Plus } from 'lucide-react';
+import {
+  enforceHeadgearConstraints,
+  getFootwearRestrictionNote,
+  resolveEffectiveFootType,
+} from '../../domain/headgearRules';
+import type {
+  BodyPlanId,
+  BuiltCharacterAsset,
+  CharacterDefinition,
+  FootType,
+  LegStyle,
+} from '../../domain/types';
 import { BODY_COMPOSITION_PRESETS } from '../../morphology/anatomicalSurface';
 import {
+  applyBodyPlan,
   hasExtraArmPair,
   hasHornPair,
   hasTailNode,
@@ -11,6 +23,27 @@ import {
   toggleTailNode,
 } from '../../morphology/graph';
 import { SectionGroup, SelectControl, SliderControl } from '../components/StudioControls';
+
+type NumericProportionKey = Exclude<
+  keyof CharacterDefinition['proportions'],
+  'bodyPlan' | 'footType'
+>;
+
+const FOOT_TYPE_OPTIONS: Array<{ id: FootType; label: string; desc: string }> = [
+  { id: 'human', label: 'Humano', desc: 'Pé anatômico' },
+  { id: 'cloven_hoof', label: 'Pata de Vaca', desc: 'Casco fendido' },
+  { id: 'horse_hoof', label: 'Casco de Cavalo', desc: 'Casco sólido' },
+  { id: 'avian', label: 'Pata de Ave', desc: '3 dedos + garras' },
+  { id: 'webbed', label: 'Pata de Pato', desc: 'Membrana palmada' },
+  { id: 'beast_paw', label: 'Pata de Fera', desc: '4 dedos + garras' },
+];
+
+const BODY_PLAN_OPTIONS: Array<{ id: BodyPlanId; label: string; desc: string }> = [
+  { id: 'biped', label: 'Bípede', desc: '2 pernas' },
+  { id: 'centaur', label: 'Centauro', desc: '4 patas equinas' },
+  { id: 'arachnid', label: 'Aracnídeo', desc: '8 patas quitinosas' },
+  { id: 'serpentine', label: 'Serpentino', desc: 'Cauda longa (Naga)' },
+];
 
 interface AnatomyTabProps {
   asset: BuiltCharacterAsset;
@@ -38,9 +71,13 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
   const hornsActive = hasHornPair(def.nodes);
   const tailActive = hasTailNode(def.nodes);
 
+  const bodyPlan: BodyPlanId = p.bodyPlan ?? 'biped';
+  const effectiveFootType = resolveEffectiveFootType(def);
+  const footRestrictionNote = getFootwearRestrictionNote(effectiveFootType);
+  const footLockedByPlan = bodyPlan !== 'biped';
   const selectedNode = def.nodes.find((n) => n.id === selectedNodeId) ?? def.nodes[0];
 
-  const updateProp = (key: keyof CharacterDefinition['proportions'], val: number) => {
+  const updateProp = (key: NumericProportionKey, val: number) => {
     onUpdateDefinition((draft) => {
       draft.proportions[key] = val;
     }, `Ajuste de ${key}`);
@@ -68,8 +105,40 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
         subtitle={`${def.nodes.length} nós · ${asset.morphology.sockets.length} sockets · ${asset.skeleton.bones.length} ossos`}
         defaultOpen={true}
       >
+        {/* Body Plan Selector (R13: Biped / Centaur / Arachnid / Serpentine) */}
+        <div className="mb-2.5 mt-1">
+          <div className="text-[11px] font-medium text-[#4f6275] dark:text-[#9aa9bc] mb-1.5">
+            Plano corporal (chassis e locomoção)
+          </div>
+          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Plano corporal">
+            {BODY_PLAN_OPTIONS.map((opt) => {
+              const active = bodyPlan === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    onUpdateDefinition((draft) => {
+                      applyBodyPlan(draft, opt.id);
+                    }, `Plano corporal: ${opt.label}`)
+                  }
+                  className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                    active
+                      ? 'border-[#0f6858] dark:border-[#14967f] bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf]'
+                      : 'border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1e2636] text-[#2c3b4a] dark:text-[#cbd5e1] hover:border-[#94a3b8]'
+                  }`}
+                >
+                  <span className="block text-[11px] font-semibold leading-tight">{opt.label}</span>
+                  <span className="block text-[10px] opacity-75 leading-tight mt-0.5">{opt.desc}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Modular Limb / Appendage Toggles */}
-        <div className="grid grid-cols-1 gap-1.5 mb-2.5 mt-1">
+        <div className="grid grid-cols-1 gap-1.5 mb-2.5">
           <button
             type="button"
             onClick={() =>
@@ -272,6 +341,30 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           onChange={(v) => updateProp('musculature', v)}
         />
         <SliderControl
+          label="Definição do peitoral"
+          value={p.chestDefinition ?? 0.25}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0.25}
+          lockKey="proportions.chestDefinition"
+          locked={lockedKeys.has('proportions.chestDefinition')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => updateProp('chestDefinition', v)}
+        />
+        <SliderControl
+          label="Definição abdominal (gomos)"
+          value={p.abDefinition ?? 0.2}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0.2}
+          lockKey="proportions.abDefinition"
+          locked={lockedKeys.has('proportions.abDefinition')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => updateProp('abDefinition', v)}
+        />
+        <SliderControl
           label="Volume adiposo"
           value={p.adiposeVolume ?? 0.2}
           min={0}
@@ -451,26 +544,177 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           onToggleLock={onToggleLock}
           onChange={(v) => updateProp('legThickness', v)}
         />
-        <SliderControl
-          label="Tamanho dos pés"
-          value={p.footScale}
-          min={0.75}
-          max={1.4}
-          step={0.03}
-          unit="×"
-          defaultValue={1.0}
-          onChange={(v) => updateProp('footScale', v)}
-        />
         <SelectControl
           label="Postura das pernas"
           value={def.style.legStyle}
           options={LEG_STYLE_OPTIONS}
+          disabled={bodyPlan === 'arachnid' || bodyPlan === 'serpentine'}
+          disabledReason={
+            bodyPlan === 'serpentine'
+              ? 'Plano serpentino não possui pernas.'
+              : bodyPlan === 'arachnid'
+                ? 'Plano aracnídeo usa patas quitinosas articuladas.'
+                : undefined
+          }
           onChange={(val) =>
             onUpdateDefinition((draft) => {
               draft.style.legStyle = val;
             }, 'Alterar postura das pernas')
           }
         />
+      </SectionGroup>
+
+      {/* Modular Animal Feet & Hooves (6 anatomies + per-foot edit controls) */}
+      <SectionGroup
+        title="Pés e Patas"
+        subtitle="6 anatomias · limita calçados automaticamente"
+        defaultOpen={true}
+      >
+        {footLockedByPlan ? (
+          <div
+            role="status"
+            className="my-1.5 p-2 rounded-md border border-[#d4dde6] dark:border-[#2a3548] bg-[#f8fafc] dark:bg-[#141b26] text-[11px] text-[#4f6275] dark:text-[#9aa9bc] flex items-start gap-2"
+          >
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>
+              {bodyPlan === 'centaur'
+                ? 'O plano Centauro usa cascos equinos nas 4 patas.'
+                : bodyPlan === 'arachnid'
+                  ? 'O plano Aracnídeo usa pontas quitinosas articuladas.'
+                  : 'O plano Serpentino não possui pés.'}
+            </span>
+          </div>
+        ) : (
+          <>
+            <div className="mb-2 mt-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#4f6275] dark:text-[#9aa9bc] mb-1.5">
+                <Footprints className="w-3.5 h-3.5" />
+                <span>Tipo de pé / pata</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Tipo de pé ou pata">
+                {FOOT_TYPE_OPTIONS.map((opt) => {
+                  const active = effectiveFootType === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        onUpdateDefinition((draft) => {
+                          draft.proportions.footType = opt.id;
+                          if (draft.style.footwear === 'hooves') {
+                            draft.style.footwear = 'none';
+                          }
+                          enforceHeadgearConstraints(draft);
+                        }, `Tipo de pé: ${opt.label}`)
+                      }
+                      className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                        active
+                          ? 'border-[#0f6858] dark:border-[#14967f] bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf]'
+                          : 'border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1e2636] text-[#2c3b4a] dark:text-[#cbd5e1] hover:border-[#94a3b8]'
+                      }`}
+                    >
+                      <span className="block text-[11px] font-semibold leading-tight">
+                        {opt.label}
+                      </span>
+                      <span className="block text-[10px] opacity-75 leading-tight mt-0.5">
+                        {opt.desc}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <SliderControl
+              label="Tamanho dos pés / patas"
+              value={p.footScale}
+              min={0.75}
+              max={1.45}
+              step={0.03}
+              unit="×"
+              defaultValue={1.0}
+              onChange={(v) => updateProp('footScale', v)}
+            />
+
+            {(effectiveFootType === 'cloven_hoof' || effectiveFootType === 'horse_hoof') && (
+              <SliderControl
+                label="Altura do casco"
+                value={p.hoofHeight ?? 1.0}
+                min={0.65}
+                max={1.5}
+                step={0.05}
+                unit="×"
+                defaultValue={1.0}
+                onChange={(v) => updateProp('hoofHeight', v)}
+              />
+            )}
+
+            {effectiveFootType === 'cloven_hoof' && (
+              <SliderControl
+                label="Abertura da fenda do casco"
+                value={p.toeSpread ?? 1.0}
+                min={0.6}
+                max={1.5}
+                step={0.05}
+                unit="×"
+                defaultValue={1.0}
+                onChange={(v) => updateProp('toeSpread', v)}
+              />
+            )}
+
+            {(effectiveFootType === 'avian' ||
+              effectiveFootType === 'webbed' ||
+              effectiveFootType === 'beast_paw') && (
+              <SliderControl
+                label="Abertura dos dedos"
+                value={p.toeSpread ?? 1.0}
+                min={0.6}
+                max={1.5}
+                step={0.05}
+                unit="×"
+                defaultValue={1.0}
+                onChange={(v) => updateProp('toeSpread', v)}
+              />
+            )}
+
+            {(effectiveFootType === 'avian' || effectiveFootType === 'beast_paw') && (
+              <SliderControl
+                label={effectiveFootType === 'avian' ? 'Tamanho das unhas / garras' : 'Tamanho das garras'}
+                value={p.clawLength ?? 0.75}
+                min={0.2}
+                max={2.0}
+                step={0.05}
+                unit="×"
+                defaultValue={0.75}
+                onChange={(v) => updateProp('clawLength', v)}
+              />
+            )}
+
+            {effectiveFootType === 'webbed' && (
+              <SliderControl
+                label="Membrana interdigital"
+                value={p.webbingAmount ?? 0.9}
+                min={0.2}
+                max={1.2}
+                step={0.05}
+                unit="×"
+                defaultValue={0.9}
+                onChange={(v) => updateProp('webbingAmount', v)}
+              />
+            )}
+
+            {footRestrictionNote && (
+              <div
+                role="status"
+                className="mt-2 p-2 rounded-md border border-teal-300/70 dark:border-teal-800/70 bg-teal-50/70 dark:bg-teal-950/30 text-[11px] leading-snug text-teal-900 dark:text-teal-200 flex items-start gap-2"
+              >
+                <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>{footRestrictionNote}</span>
+              </div>
+            )}
+          </>
+        )}
       </SectionGroup>
     </div>
   );

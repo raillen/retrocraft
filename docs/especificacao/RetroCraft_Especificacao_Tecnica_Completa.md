@@ -28,9 +28,10 @@ Este documento consolida os contratos arquiteturais, invariantes de geometria/fi
 | **R10** | Overlays diagnósticos animados no viewport: wireframe com skinning em tempo real + inspetor de cápsulas de colisão parenteadas aos ossos | P1 | Implementado | `V` — `src/adapters/three/characterSceneBuilder.ts`, `src/ui/StudioApp.tsx` |
 | **R11** | Exportação GLB portável com preservação de vertex colors (AO), modo `PBR Padrão` ou `Unlit Retrô` (`KHR_materials_unlit`), metadados `extras.retrocraft` e verificação binária automatizada | P1 | Implementado | `V` — `src/export/exporters.ts`, `src/ui/dialogs/ExportDialog.tsx` |
 | **R12** | Validação profunda de receitas JSON importadas (teto de 2 MiB, bloqueio de prototype pollution, rejeição de `NaN`/`Infinity`, limite de 128 nós, detecção de órfãos e ciclos no grafo) | P0 | Implementado | `V` — `src/domain/recipeValidation.ts` |
+| **R13** | Planos corporais não-bípedes (`centaur`, `arachnid`, `serpentine`), chassi/membros procedurais, vestuário adaptado sem clipping, 3 arquétipos dedicados e locomoção adaptada (trote/galope quadrúpede, marcha tetrápode aracnídea e onda lateral serpentina) | P1 | Implementado | `V` — `src/morphology/graph.ts`, `src/geometry/body.ts`, `src/geometry/garments.ts`, `src/animation/locomotion.ts`, `src/core.test.ts` |
 
 ## 3. Contratos Abertos (Próximas Ondas — `P`)
 
-- **R13 (`P`):** Suporte completo a planos corporais não-bípedes com locomoção adaptada (quadrúpede, aracnídeo/drider, serpentino/naga) e IK de contato com o solo (FABRIK/2-bone IK).
+- **R13b (`P`):** Solver analítico de IK de contato com o solo (`FABRIK` / 2-bone IK) para travamento exato de pés/cascos/tarsos em terreno irregular.
 - **R14 (`P`):** Validação externa automatizada de `.glb` com Khronos `glTF-Validator` e teste de importação round-trip em Godot 4 / Unity.
 - **R15 (`P`):** Geração de LODs geométricos exportáveis e automação de rebuild de `docs/index.html`.

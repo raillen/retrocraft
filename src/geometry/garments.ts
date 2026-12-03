@@ -1,4 +1,10 @@
-import { estimateHairBrowScale, isFullHeadCovering } from '../domain/headgearRules';
+import {
+  estimateHairBrowScale,
+  isFaceMaskBlockedByHeadFamily,
+  isFootwearAllowedForFootType,
+  isFullHeadCovering,
+  resolveEffectiveFootType,
+} from '../domain/headgearRules';
 import type {
   CharacterDefinition,
   CompiledSkeleton,
@@ -124,7 +130,9 @@ export function buildGarmentsAndAccessories(
 
   const torsoCapsules = morph.capsules.filter((c) => c.nodeId === 'torso_main');
   const armNodes = morph.nodes.filter((n) => n.family === 'arm');
-  const legNodes = morph.nodes.filter((n) => n.family === 'leg');
+  const bodyPlan = morph.capabilities.bodyPlan;
+  const isBiped = bodyPlan === 'biped';
+  const legNodes = isBiped ? morph.nodes.filter((n) => n.family === 'leg') : [];
 
   // Unified torso skinning matching body.ts (torsoStops = [0.26, 0.6, 0.9]) so body, top,
   // bottom waistband, and belt deform in lockstep during idle/walk/run/jump with zero shear.
@@ -253,7 +261,7 @@ export function buildGarmentsAndAccessories(
     const ease = topEase;
     const exp = topExp;
 
-    const hemY = isDressLong
+    const rawHemY = isDressLong
       ? pelvisY - morph.capabilities.legLength * 0.78
       : isDressCasual
         ? pelvisY - morph.capabilities.legLength * 0.42
@@ -271,7 +279,10 @@ export function buildGarmentsAndAccessories(
                     ? pelvisY - torsoH * 0.04
                     : pelvisY + torsoH * 0.08;
 
-    const hemFlare = isDressLong
+    // On centaur / arachnid / serpentine body plans, tailor upper garment hem above the horizontal chassis/coil junction
+    const hemY = isBiped ? rawHemY : Math.max(rawHemY, pelvisY - torsoH * 0.06);
+
+    const rawHemFlare = isDressLong
       ? 1.66
       : isDressCasual
         ? 1.54
@@ -284,6 +295,7 @@ export function buildGarmentsAndAccessories(
               : isJacket
                 ? 1.14
                 : 1.04;
+    const hemFlare = isBiped ? rawHemFlare : Math.min(rawHemFlare, 1.24);
     const isOpenFront = isJacket || isCoat || isVest;
 
     // Measure outer upper-thigh trouser envelope so tunic/coat/jacket lower hems never clip thighs
@@ -918,19 +930,21 @@ export function buildGarmentsAndAccessories(
   // =========================================================================
   // 2. BOTTOM GARMENT (10 styles with continuous pelvis/waistband bridge!)
   // =========================================================================
-  if (s.bottom !== 'none') {
+  const isLeggedBottom =
+    s.bottom === 'pants' ||
+    s.bottom === 'cargo_pants' ||
+    s.bottom === 'baggy_pants' ||
+    s.bottom === 'shorts' ||
+    s.bottom === 'armor_greaves';
+
+  if (s.bottom !== 'none' && (isBiped || !isLeggedBottom)) {
     builder.beginPart(`garment_bottom_${s.bottom}`, 'Vestimenta Inferior', 'torso_main', 'garment');
     const isGreaves = s.bottom === 'armor_greaves';
     // Dedicated per-slot bottom UV tile so inline bottom color & pattern update all bottoms
     const uvBottom = ATLAS_REGIONS.secondaryCloth.uv;
     const ease = bottomEase;
 
-    const isLegged =
-      s.bottom === 'pants' ||
-      s.bottom === 'cargo_pants' ||
-      s.bottom === 'baggy_pants' ||
-      s.bottom === 'shorts' ||
-      s.bottom === 'armor_greaves';
+    const isLegged = isLeggedBottom;
 
     if (isLegged) {
       // Continuous pelvis & waistband bridge aligned with beltY & unified torsoSkinAt so
@@ -1163,20 +1177,32 @@ export function buildGarmentsAndAccessories(
       const isLong = s.bottom === 'skirt_long';
       const isKilt = s.bottom === 'kilt';
       const isLoin = s.bottom === 'loincloth';
-      const drop = morph.capabilities.legLength * (isLong ? 0.78 : isKilt ? 0.46 : isLoin ? 0.4 : 0.36);
-      const flare = isLong ? 1.66 : isKilt ? 1.46 : isLoin ? 1.08 : 1.54;
+      const rawDrop = morph.capabilities.legLength * (isLong ? 0.78 : isKilt ? 0.46 : isLoin ? 0.4 : 0.36);
+      // On non-biped plans, keep skirts/kilts/loincloths as a clean waist drape clearing the lower body
+      const drop = isBiped ? rawDrop : Math.min(rawDrop, torsoH * 0.32);
+      const flare = isBiped
+        ? isLong
+          ? 1.66
+          : isKilt
+            ? 1.46
+            : isLoin
+              ? 1.44
+              : 1.54
+        : isLoin
+          ? 1.24
+          : 1.42;
       const pleatFn = isKilt
         ? (theta: number) => 1 + 0.075 * Math.cos(theta * 12)
         : isLoin
-          ? (theta: number) => 0.42 + 0.66 * Math.abs(Math.cos(theta))
+          ? (theta: number) => 1.03 + 0.12 * Math.abs(Math.cos(theta)) + 0.03 * Math.cos(theta * 6)
           : (theta: number) => 1 + 0.03 * Math.cos(theta * 8);
 
-      const skirtEase = ease + 0.014 * scaleH;
+      const skirtEase = ease + (isLoin ? 0.018 : 0.014) * scaleH;
       const bBeltMid = bodyTorsoRadiusAt(beltFrac);
       const bBeltBot = bodyTorsoRadiusAt(beltBotFrac);
       // Generous hip envelope so high-hip proportions NEVER poke skin through the upper skirt!
-      const hipRingRx = Math.max(hipW * 1.16 + skirtEase, bBeltBot.rx * 1.12 + skirtEase);
-      const hipRingRz = Math.max(hipD * 1.18 + skirtEase, bBeltBot.rz * 1.12 + skirtEase);
+      const hipRingRx = Math.max(hipW * (isLoin ? 1.2 : 1.16) + skirtEase, bBeltBot.rx * 1.14 + skirtEase);
+      const hipRingRz = Math.max(hipD * (isLoin ? 1.2 : 1.18) + skirtEase, bBeltBot.rz * 1.14 + skirtEase);
       const skirtRings: LoftRing[] = [
         {
           center: [0, beltY, bodyCenterZAt(beltFrac)],
@@ -1256,15 +1282,22 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 3. FOOTWEAR CUFFS / GREAVES / SNEAKER COLLARS (8 styles)
+  // 3. FOOTWEAR CUFFS / GREAVES / SNEAKER COLLARS (8 styles — biped only)
   // =========================================================================
-  if (s.footwear !== 'none' && s.footwear !== 'hooves') {
+  const effectiveFootType = resolveEffectiveFootType(def);
+  if (
+    isBiped &&
+    s.footwear !== 'none' &&
+    s.footwear !== 'hooves' &&
+    isFootwearAllowedForFootType(effectiveFootType, s.footwear)
+  ) {
     builder.beginPart(`garment_footwear_${s.footwear}`, 'Calçado', 'torso_main', 'garment');
     const isArmored = s.footwear === 'armored_boots';
     const isTall = s.footwear === 'tall_boots' || isArmored;
     const isSneaker = s.footwear === 'sneakers';
     const isBoot = s.footwear === 'boots' || isTall;
     const isSandal = s.footwear === 'sandals';
+    const isAnimalFoot = effectiveFootType !== 'human';
     const uvFoot = ATLAS_REGIONS.footwear.uv;
 
     for (const legNode of legNodes) {
@@ -1276,36 +1309,55 @@ export function buildGarmentsAndAccessories(
       const legR = clamp(0.068 * scaleH * thick * surface.legAdiposeMult, 0.036, 0.165);
 
       if (isBoot) {
-        const startT = isTall ? 0.18 : 0.48;
+        // On non-human hooves/talons, armored_boots renders sculpted knee-to-ankle shin greaves
+        // leaving the sculpted hooves/claws cleanly exposed underneath!
+        const startT = isArmored && isAnimalFoot ? 0.06 : isTall ? 0.18 : 0.48;
+        const endT = isArmored && isAnimalFoot ? 0.94 : 1.0;
         const cuffTop = lerp3(shinBone.head, shinBone.tail, startT);
-        const cuffMid = lerp3(shinBone.head, shinBone.tail, lerp(startT, 0.96, 0.52));
+        const cuffUpper = lerp3(shinBone.head, shinBone.tail, lerp(startT, endT, 0.34));
+        const cuffMid = lerp3(shinBone.head, shinBone.tail, lerp(startT, endT, 0.68));
+        const cuffBot = lerp3(shinBone.head, shinBone.tail, endT);
         const cuffRings: LoftRing[] = [
           {
             center: cuffTop,
-            rx: legR * (isTall ? 0.96 : 0.88),
-            rz: legR * (isTall ? 1.0 : 0.9),
-            exponent: isArmored ? 0.74 : 0.88,
+            rx: legR * (isArmored && isAnimalFoot ? 1.04 : isTall ? 0.96 : 0.88),
+            rz: legR * (isArmored && isAnimalFoot ? 1.12 : isTall ? 1.0 : 0.9),
+            exponent: isArmored ? 0.72 : 0.88,
             vCoord: 0.0,
             influences: [{ boneIndex: shinBone.index, weight: 1 }],
           },
+          ...(isArmored && isAnimalFoot
+            ? [
+                {
+                  center: cuffUpper,
+                  rx: legR * 0.98,
+                  rz: legR * 1.04,
+                  exponent: 0.74,
+                  vCoord: 0.34,
+                  influences: [{ boneIndex: shinBone.index, weight: 1 }],
+                },
+              ]
+            : []),
           {
             center: cuffMid,
-            rx: legR * 0.82,
-            rz: legR * 0.86,
+            rx: legR * (isArmored && isAnimalFoot ? 0.86 : 0.82),
+            rz: legR * (isArmored && isAnimalFoot ? 0.9 : 0.86),
             exponent: isArmored ? 0.74 : 0.88,
-            vCoord: 0.55,
+            vCoord: 0.68,
             influences: [{ boneIndex: shinBone.index, weight: 1 }],
           },
           {
-            center: shinBone.tail,
-            rx: legR * 0.72,
-            rz: legR * 0.76,
-            exponent: 0.88,
+            center: cuffBot,
+            rx: legR * (isArmored && isAnimalFoot ? 0.76 : 0.72),
+            rz: legR * (isArmored && isAnimalFoot ? 0.8 : 0.76),
+            exponent: isArmored ? 0.78 : 0.88,
             vCoord: 1.0,
-            influences: [
-              { boneIndex: shinBone.index, weight: 0.45 },
-              { boneIndex: footBone.index, weight: 0.55 },
-            ],
+            influences: isArmored && isAnimalFoot
+              ? [{ boneIndex: shinBone.index, weight: 0.78 }, { boneIndex: footBone.index, weight: 0.22 }]
+              : [
+                  { boneIndex: shinBone.index, weight: 0.45 },
+                  { boneIndex: footBone.index, weight: 0.55 },
+                ],
           },
         ];
         builder.addLoft({
@@ -1318,21 +1370,21 @@ export function buildGarmentsAndAccessories(
           fallbackBoneIndex: shinBone.index,
         });
 
-        // Folded top cuff rim on boots
+        // Folded top cuff rim (knee-guard crest on armored greaves)
         const rimRings: LoftRing[] = [
           {
             center: lerp3(shinBone.head, shinBone.tail, startT + 0.06),
-            rx: legR * (isTall ? 1.04 : 0.96),
-            rz: legR * (isTall ? 1.06 : 0.98),
-            exponent: isArmored ? 0.72 : 0.88,
+            rx: legR * (isArmored && isAnimalFoot ? 1.09 : isTall ? 1.04 : 0.96),
+            rz: legR * (isArmored && isAnimalFoot ? 1.18 : isTall ? 1.06 : 0.98),
+            exponent: isArmored ? 0.7 : 0.88,
             vCoord: 0.0,
             influences: [{ boneIndex: shinBone.index, weight: 1 }],
           },
           {
-            center: lerp3(shinBone.head, shinBone.tail, startT - 0.02),
-            rx: legR * (isTall ? 1.02 : 0.94),
-            rz: legR * (isTall ? 1.04 : 0.96),
-            exponent: isArmored ? 0.72 : 0.88,
+            center: lerp3(shinBone.head, shinBone.tail, Math.max(0.0, startT - 0.03)),
+            rx: legR * (isArmored && isAnimalFoot ? 1.05 : isTall ? 1.02 : 0.94),
+            rz: legR * (isArmored && isAnimalFoot ? 1.15 : isTall ? 1.04 : 0.96),
+            exponent: isArmored ? 0.7 : 0.88,
             vCoord: 1.0,
             influences: [{ boneIndex: shinBone.index, weight: 1 }],
           },
@@ -1346,6 +1398,37 @@ export function buildGarmentsAndAccessories(
           hintNormal: [0, 0, 1],
           fallbackBoneIndex: shinBone.index,
         });
+
+        // Lower ankle trim band on armored shin greaves above animal hooves/talons
+        if (isArmored && isAnimalFoot) {
+          const ankleRimRings: LoftRing[] = [
+            {
+              center: lerp3(shinBone.head, shinBone.tail, endT - 0.06),
+              rx: legR * 0.8,
+              rz: legR * 0.84,
+              exponent: 0.78,
+              vCoord: 0.0,
+              influences: [{ boneIndex: shinBone.index, weight: 0.8 }, { boneIndex: footBone.index, weight: 0.2 }],
+            },
+            {
+              center: lerp3(shinBone.head, shinBone.tail, endT + 0.01),
+              rx: legR * 0.82,
+              rz: legR * 0.86,
+              exponent: 0.78,
+              vCoord: 1.0,
+              influences: [{ boneIndex: shinBone.index, weight: 0.7 }, { boneIndex: footBone.index, weight: 0.3 }],
+            },
+          ];
+          builder.addLoft({
+            rings: ankleRimRings,
+            radialSegments: seg.limbRadial,
+            uvRect: ATLAS_REGIONS.accent.uv,
+            capStart: false,
+            capEnd: false,
+            hintNormal: [0, 0, 1],
+            fallbackBoneIndex: shinBone.index,
+          });
+        }
       } else if (isSneaker || s.footwear === 'shoes') {
         const ankleRings: LoftRing[] = [
           {
@@ -2803,9 +2886,14 @@ export function buildGarmentsAndAccessories(
   }
 
   // =========================================================================
-  // 10B. FACE MASK (urban_mask, bandana_mask, tech_mask — blocked on full-head helmets)
+  // 10B. FACE MASK (urban_mask, bandana_mask, tech_mask — blocked on full-head helmets & bovine heads)
   // =========================================================================
-  if (s.faceMask && s.faceMask !== 'none' && !fullHeadLocked) {
+  if (
+    s.faceMask &&
+    s.faceMask !== 'none' &&
+    !fullHeadLocked &&
+    !isFaceMaskBlockedByHeadFamily(def.facial.headFamily)
+  ) {
     builder.beginPart(`accessory_mask_${s.faceMask}`, 'Máscara Facial', 'head_primary', 'accessory');
     const uvMask = ATLAS_REGIONS.faceMask.uv;
     if (s.faceMask === 'urban_mask' || s.faceMask === 'bandana_mask') {

@@ -726,8 +726,38 @@ function buildSkeletalLegLimb(
     fallbackBoneIndex: shinBone.index,
   });
 
-  // 4. SKELETAL FOOT (bare bony tarsals + metatarsals/toes resting flush on y = 0, OR regular footwear)
+  // 4. SKELETAL FOOT (tapered claw for arachnid, bare bony foot, or regular footwear)
   const footwear = def.style.footwear;
+  if (def.proportions.bodyPlan === 'arachnid' || node.parentConnection?.socketId.includes('arachnid_hip')) {
+    builder.addLoft({
+      rings: [
+        {
+          center: pAnkle,
+          rx: boneR * 0.85,
+          rz: boneR * 0.8,
+          exponent: 0.84,
+          vCoord: 0.0,
+          influences: [{ boneIndex: footBone.index, weight: 1 }],
+        },
+        {
+          center: [pToe[0], Math.max(0.004, pToe[1]), pToe[2]],
+          rx: boneR * 0.18,
+          rz: boneR * 0.18,
+          exponent: 0.94,
+          vCoord: 1.0,
+          influences: [{ boneIndex: footBone.index, weight: 1 }],
+        },
+      ],
+      radialSegments: boneRadial,
+      uvRect: SKELETAL_SKIN_SUBREGIONS.solidBone.uv,
+      capStart: true,
+      capEnd: true,
+      hintNormal: [0, 1, 0],
+      fallbackBoneIndex: footBone.index,
+    });
+    builder.endPart();
+    return;
+  }
   const footH = Math.max(pAnkle[1] * 0.88, 0.05 * scaleH);
   const footW = boneR * 1.85 * footScale;
   const heelZ = pAnkle[2] - footW * 0.56;

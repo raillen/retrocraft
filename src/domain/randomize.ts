@@ -282,6 +282,16 @@ export function randomizeCharacter(
   if (unlocked('proportions.legLength')) next.proportions.legLength = Number(rng.range(0.76, 1.18).toFixed(2));
   if (unlocked('proportions.legThickness')) next.proportions.legThickness = Number(rng.range(0.84, 1.28).toFixed(2));
   if (unlocked('proportions.musculature')) next.proportions.musculature = Number(rng.range(0.1, 0.85).toFixed(2));
+  if (unlocked('proportions.chestDefinition')) {
+    next.proportions.chestDefinition = Number(
+      Math.min(1, Math.max(0, next.proportions.musculature * rng.range(0.55, 1.05))).toFixed(2),
+    );
+  }
+  if (unlocked('proportions.abDefinition')) {
+    next.proportions.abDefinition = Number(
+      Math.min(1, Math.max(0, next.proportions.musculature * rng.range(0.45, 1.0))).toFixed(2),
+    );
+  }
 
   if (unlocked('facial.headFamily')) next.facial.headFamily = rng.pick(HEAD_FAMILIES);
   if (unlocked('facial.eyeCount')) next.facial.eyeCount = rng.pick([2, 2, 2, 2, 1, 3, 4]);

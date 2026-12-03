@@ -117,3 +117,16 @@ export const SKELETAL_SKIN_SUBREGIONS = {
   handFoot: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.76, 0.0, 1.0, 0.22, 0.012),
 } as const;
 
+/**
+ * Dedicated organic skin sub-tiles inside ATLAS_REGIONS.skin.rect so sculpted
+ * anatomical torso definition (pectorals, 6-pack abs, spine, clavicles) never
+ * bleeds onto arms, legs, hands, or feet.
+ */
+export const ORGANIC_SKIN_SUBREGIONS = {
+  /** 360° anatomical torso skin (u=0.5 front chest/abs, u=0/1 back lats/spine) */
+  torso: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.0, 0.0, 0.62, 1.0, 0.012),
+  /** Arms, legs, hands, feet, ears, tails (clean limb musculature shading) */
+  limbs: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.64, 0.0, 1.0, 1.0, 0.012),
+} as const;
+
+

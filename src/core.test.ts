@@ -6,9 +6,14 @@ import { evaluatePoseCollisions, resolveCapsuleBoneIndex } from './collision/pos
 import { buildGlbArrayBuffer } from './export/exporters';
 import {
   enforceHeadgearConstraints,
+  getAllowedFootwearForFootType,
   getHeadgearRimFraction,
   getHeadSlotLocks,
+  isFaceMaskBlockedByHeadFamily,
+  isFootwearAllowedForFootType,
   isFullHeadCovering,
+  isHairBlockedByHeadFamily,
+  resolveEffectiveFootType,
 } from './domain/headgearRules';
 import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './domain/presets';
 import { createSeededStream } from './domain/prng';
@@ -24,6 +29,7 @@ import type {
   EyeShape,
   EyewearStyle,
   FaceMaskStyle,
+  FootType,
   HairStyle,
   HeadFamily,
   HelmetStyle,
@@ -32,7 +38,13 @@ import type {
   TopGarment,
 } from './domain/types';
 import { BODY_COMPOSITION_PRESETS } from './morphology/anatomicalSurface';
-import { hasExtraArmPair, toggleExtraArmPair, toggleHornPair, toggleTailNode } from './morphology/graph';
+import {
+  applyBodyPlan,
+  hasExtraArmPair,
+  toggleExtraArmPair,
+  toggleHornPair,
+  toggleTailNode,
+} from './morphology/graph';
 import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
 import { SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
 
@@ -1459,183 +1471,397 @@ test('R11: Portable binary GLB export preserves vertex AO, skinning, animations,
   }
 });
 
-test('R6: Dorsal wings emit dedicated chest-parented wing bones, receive mesh skin weights, and flap during animation', () => {
-  const valkyrie = getPresetById('valkyrie-jrpg')!;
-  for (const wingStyle of ['wings_angel', 'wings_bat'] as const) {
-    const def = cloneCharacterDefinition(valkyrie.create());
-    def.style.backpack = wingStyle;
+test('R13: Non-biped body plans (centaur, arachnid, serpentine) build valid anatomy, adapted garments, and distinct gaits', () => {
+  // 1. Round-trip switching via applyBodyPlan on a dressed humanoid
+  const baseDef = cloneCharacterDefinition(getPresetById('adventurer-ps1')!.create());
+  baseDef.style.top = 'tunic';
+  baseDef.style.bottom = 'pants';
+  baseDef.style.footwear = 'boots';
+  baseDef.style.cape = 'long_cape';
+
+  for (const plan of ['centaur', 'arachnid', 'serpentine', 'biped'] as const) {
+    const def = cloneCharacterDefinition(baseDef);
+    applyBodyPlan(def, plan);
     const asset = buildCharacter(def);
-    const presetId = wingStyle;
 
-    assert.equal(asset.morphology.capabilities.hasWings, true, `${presetId}: capabilities.hasWings must be true`);
-    const chestIdx = asset.skeleton.idToIndex['torso_main/chest'];
-    const wingLIdx = asset.skeleton.idToIndex['garment_wings/wing_l'];
-    const wingRIdx = asset.skeleton.idToIndex['garment_wings/wing_r'];
-    assert.notEqual(chestIdx, undefined, `${presetId}: chest bone missing`);
-    assert.notEqual(wingLIdx, undefined, `${presetId}: garment_wings/wing_l bone missing`);
-    assert.notEqual(wingRIdx, undefined, `${presetId}: garment_wings/wing_r bone missing`);
-    assert.equal(asset.skeleton.bones[wingLIdx].parentIndex, chestIdx, `${presetId}: wing_l must be parented to chest`);
-    assert.equal(asset.skeleton.bones[wingRIdx].parentIndex, chestIdx, `${presetId}: wing_r must be parented to chest`);
+    assert.equal(asset.morphology.capabilities.bodyPlan, plan, `${plan}: bodyPlan capability mismatch`);
+    assert.equal(asset.validation.passed, true, `${plan}: validation failed: ${JSON.stringify(asset.validation.issues)}`);
+    assert.equal(asset.validation.errorCount, 0, `${plan}: validation errorCount non-zero`);
+    assert.equal(asset.validation.nonFiniteValues, 0, `${plan}: non-finite values found`);
+    assert.equal(asset.validation.degenerateTriangles, 0, `${plan}: degenerate triangles found`);
+    assert.ok(asset.validation.maxSkinWeightError < 1e-4, `${plan}: excessive skin weight error (${asset.validation.maxSkinWeightError})`);
+    assert.ok(asset.validation.maxBoneInfluences <= 4, `${plan}: exceeded 4 bone influences`);
 
-    // Verify wing vertices are actually weighted to wing_l and wing_r
-    let wingLVerts = 0;
-    let wingRVerts = 0;
-    for (let v = 0; v < asset.mesh.vertexCount; v++) {
-      for (let k = 0; k < 4; k++) {
-        const bIdx = asset.mesh.skinIndices[v * 4 + k];
-        const w = asset.mesh.skinWeights[v * 4 + k];
-        if (w > 0.05 && bIdx === wingLIdx) wingLVerts++;
-        if (w > 0.05 && bIdx === wingRIdx) wingRVerts++;
+    if (plan === 'biped') {
+      assert.equal(asset.morphology.capabilities.legChainCount, 2);
+      assert.equal(asset.morphology.capabilities.bipedal, true);
+    } else if (plan === 'centaur') {
+      assert.equal(asset.morphology.capabilities.legChainCount, 4);
+      assert.notEqual(asset.skeleton.idToIndex['torso_main/hind_pelvis'], undefined);
+      assert.ok(asset.mesh.parts.some((p) => p.id === 'body_centaur_chassis'));
+      assert.ok(
+        asset.morphology.occupancyDiagnostics.some((d) => d.code === 'GARMENT_BODYPLAN_ADAPTED'),
+        'centaur with pants/boots should report GARMENT_BODYPLAN_ADAPTED diagnostic',
+      );
+      assert.ok(!asset.mesh.parts.some((p) => p.id.startsWith('garment_bottom_pants')));
+      assert.ok(!asset.mesh.parts.some((p) => p.id.startsWith('garment_footwear_')));
+    } else if (plan === 'arachnid') {
+      assert.equal(asset.morphology.capabilities.legChainCount, 8);
+      assert.notEqual(asset.skeleton.idToIndex['torso_main/hind_pelvis'], undefined);
+      assert.ok(asset.mesh.parts.some((p) => p.id === 'body_arachnid_chassis'));
+      assert.ok(!asset.mesh.parts.some((p) => p.id.startsWith('garment_footwear_')));
+    } else if (plan === 'serpentine') {
+      assert.equal(asset.morphology.capabilities.legChainCount, 0);
+      assert.equal(asset.morphology.capabilities.hasSerpentTail, true);
+      assert.equal(asset.morphology.capabilities.serpentBoneIds.length, 6);
+      assert.ok(asset.mesh.parts.some((p) => p.id === 'body_serpentine_tail'));
+      assert.ok(!asset.mesh.parts.some((p) => p.id.startsWith('garment_bottom_pants')));
+    }
+
+    // Verify all capsules resolve to valid bones
+    for (const cap of asset.morphology.capsules) {
+      const idx = resolveCapsuleBoneIndex(cap, asset.skeleton);
+      assert.ok(idx >= 0 && idx < asset.skeleton.bones.length, `${plan}: invalid capsule bone index for ${cap.id}`);
+    }
+  }
+
+  // 2. Curated R13 presets: Centaur quadruped diagonal trot, Arachnid tetrapod scuttle, Naga slither wave
+  const centaur = buildCharacter(getPresetById('centaur-ranger')!.create());
+  assert.equal(centaur.validation.passed, true, 'centaur-ranger must pass validation');
+  const cWalk = evaluateProceduralPose('walk', 0.25, centaur.skeleton, centaur.morphology.capabilities);
+  const flQ = cWalk.boneRotations['leg_l/thigh'];
+  const frQ = cWalk.boneRotations['leg_r/thigh'];
+  const hlQ = cWalk.boneRotations['leg_hind_l/thigh'];
+  const hrQ = cWalk.boneRotations['leg_hind_r/thigh'];
+  assert.ok(flQ && frQ && hlQ && hrQ, 'centaur must animate all 4 thigh bones');
+  // In diagonal trot (phase=0.25, sin=1): FL & HR swing forward (-X), FR & HL swing backward (+X)
+  assert.ok(flQ[0] < -0.05 && hrQ[0] < -0.05, `centaur FL/HR should swing in diagonal phase (got ${flQ[0]}, ${hrQ[0]})`);
+  assert.ok(frQ[0] > 0.05 && hlQ[0] > 0.05, `centaur FR/HL should counter-swing (got ${frQ[0]}, ${hlQ[0]})`);
+
+  const drider = buildCharacter(getPresetById('drider-weaver')!.create());
+  assert.equal(drider.validation.passed, true, 'drider-weaver must pass validation');
+  assert.equal(drider.morphology.capabilities.legChainCount, 8);
+  const dWalk = evaluateProceduralPose('walk', 0.25, drider.skeleton, drider.morphology.capabilities);
+  const s0L = dWalk.boneRotations['leg_s0_l/thigh'];
+  const s1L = dWalk.boneRotations['leg_s1_l/thigh'];
+  assert.ok(s0L && s1L, 'drider spider thighs must be animated');
+  assert.ok(
+    Math.abs(s0L[1] - s1L[1]) > 0.05 || Math.abs(s0L[2] - s1L[2]) > 0.05,
+    'adjacent spider leg pairs must alternate phase in tetrapod gait',
+  );
+
+  const naga = buildCharacter(getPresetById('naga-oracle')!.create());
+  assert.equal(naga.validation.passed, true, 'naga-oracle must pass validation');
+  const nWalk = evaluateProceduralPose('walk', 0.25, naga.skeleton, naga.morphology.capabilities);
+  assert.equal(nWalk.pelvisOffset[1], 0, 'serpentine walk must stay ground-hugging (pelvisOffset.y === 0)');
+  const segYaws = naga.morphology.capabilities.serpentBoneIds.map((id) => nWalk.boneRotations[id][1]);
+  assert.ok(
+    segYaws.some((y) => y > 0.05) && segYaws.some((y) => y < -0.05),
+    `serpentine walk must produce a travelling S-wave across segments (got ${segYaws.map((v) => v.toFixed(3)).join(', ')})`,
+  );
+  // Verify serpentine tail rests above/on the ground plane (no severe below-floor sinking)
+  let minY = Infinity;
+  for (let i = 1; i < naga.mesh.positions.length; i += 3) {
+    if (naga.mesh.positions[i] < minY) minY = naga.mesh.positions[i];
+  }
+  assert.ok(minY >= -0.03, `naga mesh should rest cleanly near y=0, got minY=${minY}`);
+});
+
+test('Chest and abdominal muscle definition sculpt torso mesh and atlas cleanly, and Minotaur builds with zero warnings', () => {
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 128;
+  base.style.top = 'none';
+  base.proportions.musculature = 0.8;
+  base.proportions.chestDefinition = 0.0;
+  base.proportions.abDefinition = 0.0;
+  const softAsset = buildCharacter(base);
+
+  const defined = cloneCharacterDefinition(base);
+  defined.proportions.chestDefinition = 0.95;
+  defined.proportions.abDefinition = 0.95;
+  const definedAsset = buildCharacter(defined);
+
+  assert.equal(softAsset.validation.errorCount, 0);
+  assert.equal(definedAsset.validation.errorCount, 0);
+  assert.notEqual(
+    softAsset.geometryHash,
+    definedAsset.geometryHash,
+    'chestDefinition/abDefinition must sculpt 3D torso mesh geometry',
+  );
+  assert.notEqual(
+    softAsset.atlas.hash,
+    definedAsset.atlas.hash,
+    'chestDefinition/abDefinition must paint pectoral & 6-pack abdominal definition into torso atlas',
+  );
+
+  const minotaurDef = getPresetById('minotaur-guardian').create();
+  const minotaur = buildCharacter(minotaurDef);
+  assert.equal(minotaur.validation.passed, true, 'minotaur-guardian must pass validation');
+  assert.equal(minotaur.validation.errorCount, 0, 'minotaur-guardian must have 0 errors');
+  assert.equal(
+    resolveEffectiveFootType(minotaurDef),
+    'cloven_hoof',
+    'minotaur-guardian should use cloven_hoof feet',
+  );
+  assert.equal(
+    minotaur.validation.warningCount,
+    0,
+    `minotaur-guardian should have 0 validation/collision warnings, got: ${minotaur.validation.issues.map((i) => i.message).join('; ')}`,
+  );
+});
+
+test('All 6 foot types and per-foot customization sliders build valid grounded meshes and restrict incompatible footwear', () => {
+  const footTypes: FootType[] = [
+    'human',
+    'cloven_hoof',
+    'horse_hoof',
+    'avian',
+    'webbed',
+    'beast_paw',
+  ];
+  const hashes = new Set<string>();
+
+  for (const ft of footTypes) {
+    const def = getPresetById('humanoid-ps1').create();
+    def.visual.atlasResolution = 64;
+    def.proportions.footType = ft;
+    def.style.footwear = 'sneakers';
+    enforceHeadgearConstraints(def);
+
+    if (ft === 'human') {
+      assert.equal(def.style.footwear, 'sneakers', 'human feet allow sneakers');
+      assert.equal(isFootwearAllowedForFootType(ft, 'boots'), true);
+    } else {
+      assert.equal(def.style.footwear, 'none', `${ft} must clear incompatible sneakers`);
+      assert.equal(isFootwearAllowedForFootType(ft, 'sneakers'), false);
+      assert.equal(isFootwearAllowedForFootType(ft, 'armored_boots'), true);
+      assert.ok(getAllowedFootwearForFootType(ft).includes('armored_boots'));
+    }
+
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `footType=${ft} must build with 0 errors`);
+    hashes.add(asset.geometryHash);
+
+    let minY = Infinity;
+    for (let i = 1; i < asset.mesh.positions.length; i += 3) {
+      const y = asset.mesh.positions[i];
+      assert.ok(Number.isFinite(y), `footType=${ft} must not emit NaN vertices`);
+      if (y < minY) minY = y;
+    }
+    assert.ok(minY >= -0.04 && minY <= 0.06, `footType=${ft} should rest near ground plane, got minY=${minY}`);
+
+    // Verify hooves sit FLAT on the ground with their most-forward toe edge on y <= 0.01 (never tilted up/inverted!)
+    if (ft === 'cloven_hoof' || ft === 'horse_hoof') {
+      const legPart = asset.mesh.parts.find((p) => p.id === 'limb_leg_l');
+      assert.ok(legPart, `Expected limb_leg_l for ${ft}`);
+      if (legPart) {
+        let maxFrontZ = -Infinity;
+        let yAtMaxFrontZ = Infinity;
+        for (let v = legPart.vertexStart; v < legPart.vertexStart + legPart.vertexCount; v++) {
+          const y = asset.mesh.positions[v * 3 + 1];
+          const z = asset.mesh.positions[v * 3 + 2];
+          if (y < 0.12 && z > maxFrontZ) {
+            maxFrontZ = z;
+            yAtMaxFrontZ = y;
+          }
+        }
+        assert.ok(
+          yAtMaxFrontZ <= 0.012,
+          `${ft} most-forward toe edge must rest flat on the ground (got y=${yAtMaxFrontZ.toFixed(4)} at z=${maxFrontZ.toFixed(4)})`,
+        );
       }
     }
-    assert.ok(wingLVerts >= 20, `${presetId}: expected >=20 vertices weighted to wing_l, got ${wingLVerts}`);
-    assert.ok(wingRVerts >= 20, `${presetId}: expected >=20 vertices weighted to wing_r, got ${wingRVerts}`);
+  }
 
-    // Verify procedural animation drives mirrored non-identity rotations in jump and differs from idle
-    const jumpPose = evaluateProceduralPose(
-      'jump',
-      0.35,
-      asset.skeleton,
-      asset.morphology.capabilities,
-    );
-    const idlePose = evaluateProceduralPose(
-      'idle',
-      0.35,
-      asset.skeleton,
-      asset.morphology.capabilities,
-    );
-    const jL = jumpPose.boneRotations['garment_wings/wing_l'];
-    const jR = jumpPose.boneRotations['garment_wings/wing_r'];
-    const iL = idlePose.boneRotations['garment_wings/wing_l'];
-    assert.ok(jL && jR && iL, `${presetId}: wing bone rotations must be present in pose samples`);
-    assert.ok(
-      Math.abs(jL[1]) > 0.05 || Math.abs(jL[2]) > 0.05,
-      `${presetId}: wing_l should rotate noticeably during jump`,
-    );
-    assert.ok(
-      Math.abs(jL[1] + jR[1]) < 1e-4 && Math.abs(jL[2] + jR[2]) < 1e-4,
-      `${presetId}: wing_l and wing_r Y/Z flap rotations must mirror symmetrically`,
-    );
-    assert.ok(
-      Math.abs(jL[2] - iL[2]) > 0.08 || Math.abs(jL[1] - iL[1]) > 0.08,
-      `${presetId}: jump wing flap must differ distinctly from idle pose`,
+  assert.equal(hashes.size, footTypes.length, 'Each of the 6 foot types must produce distinct 3D geometry');
+
+  // Verify per-foot editable sliders visibly mutate geometry (avian claws, webbed membrane, hoof height)
+  const avianShort = getPresetById('humanoid-ps1').create();
+  avianShort.visual.atlasResolution = 64;
+  avianShort.proportions.footType = 'avian';
+  avianShort.proportions.clawLength = 0.3;
+  avianShort.style.footwear = 'none';
+  const avianLong = cloneCharacterDefinition(avianShort);
+  avianLong.proportions.clawLength = 1.9;
+  const bShort = buildCharacter(avianShort);
+  const bLong = buildCharacter(avianLong);
+  assert.notEqual(bShort.geometryHash, bLong.geometryHash, 'clawLength must mutate avian talon geometry');
+
+  const duckLow = getPresetById('humanoid-ps1').create();
+  duckLow.visual.atlasResolution = 64;
+  duckLow.proportions.footType = 'webbed';
+  duckLow.proportions.webbingAmount = 0.25;
+  duckLow.style.footwear = 'none';
+  const duckFull = cloneCharacterDefinition(duckLow);
+  duckFull.proportions.webbingAmount = 1.2;
+  assert.notEqual(
+    buildCharacter(duckLow).geometryHash,
+    buildCharacter(duckFull).geometryHash,
+    'webbingAmount must mutate duck foot webbing geometry',
+  );
+});
+
+test('Bovine/minotaur head blocks face masks and completely suppresses all hair geometry to prevent clipping', () => {
+  assert.equal(isFaceMaskBlockedByHeadFamily('bovine'), true);
+  assert.equal(isFaceMaskBlockedByHeadFamily('human'), false);
+  assert.equal(isHairBlockedByHeadFamily('bovine'), true);
+  assert.equal(isHairBlockedByHeadFamily('human'), false);
+
+  const def = getPresetById('minotaur-guardian').create();
+  def.visual.atlasResolution = 64;
+  def.style.faceMask = 'urban_mask';
+  def.facial.hairStyle = 'long_wavy';
+  def.facial.bangsStyle = 'full';
+
+  const locks = getHeadSlotLocks(def.style, def.facial.headFamily);
+  assert.equal(locks.faceMaskLocked, true, 'bovine head must lock faceMask slot');
+  assert.ok(locks.faceMaskReason, 'bovine faceMask lock must expose a user-facing reason');
+  assert.equal(locks.hairLocked, true, 'bovine head must lock hair slot');
+  assert.ok(locks.hairReason, 'bovine hair lock must expose a user-facing reason');
+
+  // Even raw un-sanitized definition must suppress both mask AND hair geometry on bovine head
+  const rawAsset = buildCharacter(def);
+  assert.equal(
+    rawAsset.mesh.parts.some((p) => p.id.startsWith('accessory_mask_')),
+    false,
+    'bovine head must never emit faceMask geometry',
+  );
+  assert.equal(
+    rawAsset.mesh.parts.some((p) => p.id.startsWith('hair_')),
+    false,
+    'bovine head must never emit hair geometry',
+  );
+
+  // Verify ALL tested hairstyles + bangs produce ZERO hair geometry on bovine head
+  const testStyles: HairStyle[] = ['short_crop', 'spiky_jrpg', 'long_wavy', 'mohawk', 'ponytail_high', 'long_mane'];
+  for (const hs of testStyles) {
+    const hDef = cloneCharacterDefinition(def);
+    hDef.facial.hairStyle = hs;
+    hDef.facial.bangsStyle = 'full';
+    const asset = buildCharacter(hDef);
+    assert.equal(asset.validation.errorCount, 0, `bovine hairStyle=${hs} must build with 0 errors`);
+    assert.equal(
+      asset.mesh.parts.some((p) => p.id.startsWith('hair_')),
+      false,
+      `bovine hairStyle=${hs} must emit zero hair geometry`,
     );
   }
 
-  // Wingless preset must not emit wing bones
-  const scout = getPresetById('tactical-scout')!;
-  const scoutAsset = buildCharacter(scout.create());
-  assert.equal(scoutAsset.morphology.capabilities.hasWings, false);
-  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_l'], undefined);
-  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_r'], undefined);
+  enforceHeadgearConstraints(def);
+  assert.equal(def.style.faceMask, 'none', 'enforceHeadgearConstraints must clear faceMask on bovine');
+  assert.equal(def.facial.hairStyle, 'none', 'enforceHeadgearConstraints must clear hairStyle on bovine');
+  assert.equal(def.facial.bangsStyle, 'none', 'enforceHeadgearConstraints must clear bangsStyle on bovine');
 });
 
-test('R10: Every morphological collision capsule resolves to a valid skeleton bone across all presets', () => {
-  for (const preset of CHARACTER_PRESETS) {
-    const asset = buildCharacter(preset.create());
-    assert.ok(asset.morphology.capsules.length > 0, `${preset.id}: expected at least 1 collision capsule`);
-    for (const cap of asset.morphology.capsules) {
-      const idx = resolveCapsuleBoneIndex(cap, asset.skeleton);
+test('All 6 foot types connect continuously to the ankle with zero floating vertical gaps', () => {
+  const footTypes: FootType[] = ['human', 'cloven_hoof', 'horse_hoof', 'avian', 'webbed', 'beast_paw'];
+  for (const ft of footTypes) {
+    const def = getPresetById('humanoid-ps1').create();
+    def.visual.atlasResolution = 64;
+    def.proportions.footType = ft;
+    def.style.footwear = 'none';
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `${ft} must build cleanly`);
+
+    const legPart = asset.mesh.parts.find((p) => p.id === 'limb_leg_l');
+    const footBone = asset.skeleton.bones.find((b) => b.id === 'leg_l/foot');
+    assert.ok(legPart && footBone, `Expected leg_l mesh and foot bone for ${ft}`);
+    if (!legPart || !footBone) continue;
+
+    const ankleY = footBone.head[1];
+    // Partition [0, ankleY] into 4 vertical bands and ensure every band has leg/foot vertices (no floating break!)
+    const bandCounts = [0, 0, 0, 0];
+    let minY = Infinity;
+    for (let v = legPart.vertexStart; v < legPart.vertexStart + legPart.vertexCount; v++) {
+      const y = asset.mesh.positions[v * 3 + 1];
+      if (y < minY) minY = y;
+      if (y >= 0 && y <= ankleY + 0.015) {
+        const bi = Math.min(3, Math.max(0, Math.floor((y / Math.max(ankleY, 0.02)) * 4)));
+        bandCounts[bi]++;
+      }
+    }
+    assert.ok(minY <= 0.015, `${ft} must rest on floor (minY=${minY.toFixed(4)})`);
+    for (let b = 0; b < 4; b++) {
       assert.ok(
-        Number.isInteger(idx) && idx >= 0 && idx < asset.skeleton.bones.length,
-        `${preset.id}: capsule ${cap.id} resolved to invalid bone index ${idx}`,
+        bandCounts[b] > 0,
+        `${ft} has a floating vertical gap in ankle band ${b}/4 (counts=${JSON.stringify(bandCounts)}, ankleY=${ankleY.toFixed(4)})`,
       );
     }
   }
 });
 
-test('R11: Portable binary GLB export preserves vertex AO, skinning, animations, sockets, extras, and supports Standard & Unlit modes', async () => {
-  const prevFileReader = (globalThis as unknown as { FileReader?: unknown }).FileReader;
-  if (typeof prevFileReader === 'undefined') {
-    class NodeFileReader {
-      result: ArrayBuffer | null = null;
-      onloadend: (() => void) | null = null;
-      readAsArrayBuffer(blob: Blob): void {
-        blob.arrayBuffer().then((buf) => {
-          this.result = buf;
-          this.onloadend?.();
-        });
-      }
+test('Walk and run animations advance lifted legs forward (+Z) and push planted legs backward (-Z) on biped, animal feet, centaur, and arachnid rigs', () => {
+  const rotateVecByQuat = (v: [number, number, number], q: [number, number, number, number]): [number, number, number] => {
+    const [vx, vy, vz] = v;
+    const [qx, qy, qz, qw] = q;
+    const tx = 2 * (qy * vz - qz * vy);
+    const ty = 2 * (qz * vx - qx * vz);
+    const tz = 2 * (qx * vy - qy * vx);
+    return [
+      vx + qw * tx + (qy * tz - qz * ty),
+      vy + qw * ty + (qz * tx - qx * tz),
+      vz + qw * tz + (qx * ty - qy * tx),
+    ];
+  };
+
+  // 1. Biped (Minotaur with cloven hooves) + Humanoid with beast paws + Centaur
+  for (const presetId of ['minotaur-guardian', 'centaur-warden'] as const) {
+    const def = getPresetById(presetId).create();
+    def.visual.atlasResolution = 64;
+    const asset = buildCharacter(def);
+    const thighBone = asset.skeleton.bones.find((b) => b.role === 'thigh' && b.side === 'left');
+    const shinBone = asset.skeleton.bones.find((b) => b.role === 'shin' && b.side === 'left' && b.nodeId === thighBone?.nodeId);
+    assert.ok(thighBone && shinBone, `Expected left thigh/shin on ${presetId}`);
+    if (!thighBone || !shinBone) continue;
+
+    for (const clip of ['walk', 'run'] as const) {
+      // Phase 0 -> mid-swing for left leg (cos(0) = +1): knee MUST be flexed AND thigh sweeping FORWARD (+Z)!
+      const pBefore = evaluateProceduralPose(clip, 0.96, asset.skeleton, asset.morphology.capabilities);
+      const pMidSwing = evaluateProceduralPose(clip, 0.0, asset.skeleton, asset.morphology.capabilities);
+      const pAfter = evaluateProceduralPose(clip, 0.04, asset.skeleton, asset.morphology.capabilities);
+      const pMidStance = evaluateProceduralPose(clip, 0.5, asset.skeleton, asset.morphology.capabilities);
+      const pStanceAfter = evaluateProceduralPose(clip, 0.54, asset.skeleton, asset.morphology.capabilities);
+
+      const swingShinX = pMidSwing.boneRotations[shinBone.id][0];
+      const stanceShinX = pMidStance.boneRotations[shinBone.id][0];
+      assert.ok(
+        swingShinX > stanceShinX + 0.12,
+        `${presetId} ${clip}: knee must flex higher during swing (${swingShinX.toFixed(3)}) than stance (${stanceShinX.toFixed(3)})`,
+      );
+
+      const zBefore = rotateVecByQuat([0, -1, 0], pBefore.boneRotations[thighBone.id])[2];
+      const zAfter = rotateVecByQuat([0, -1, 0], pAfter.boneRotations[thighBone.id])[2];
+      assert.ok(
+        zAfter > zBefore + 0.05,
+        `${presetId} ${clip}: lifted swing leg must move FORWARD (+Z), got ${zBefore.toFixed(3)} -> ${zAfter.toFixed(3)}`,
+      );
+
+      const zStanceMid = rotateVecByQuat([0, -1, 0], pMidStance.boneRotations[thighBone.id])[2];
+      const zStanceNext = rotateVecByQuat([0, -1, 0], pStanceAfter.boneRotations[thighBone.id])[2];
+      assert.ok(
+        zStanceNext < zStanceMid - 0.05,
+        `${presetId} ${clip}: planted stance leg must push BACKWARD (-Z), got ${zStanceMid.toFixed(3)} -> ${zStanceNext.toFixed(3)}`,
+      );
     }
-    (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReader;
   }
 
-  try {
-    const preset = getPresetById('valkyrie-jrpg')!;
-    const asset = buildCharacter(preset.create());
-
-    const parseGlbJson = (buffer: ArrayBuffer): Record<string, unknown> => {
-      const view = new DataView(buffer);
-      assert.ok(buffer.byteLength > 28, 'GLB buffer must be larger than header');
-      assert.equal(view.getUint32(0, true), 0x46546c67, 'GLB magic must be glTF');
-      assert.equal(view.getUint32(4, true), 2, 'GLB version must be 2');
-      assert.equal(view.getUint32(8, true), buffer.byteLength, 'GLB declared total length must match buffer');
-      const jsonChunkLength = view.getUint32(12, true);
-      const jsonChunkType = view.getUint32(16, true);
-      assert.equal(jsonChunkType, 0x4e4f534a, 'First GLB chunk must be JSON');
-      const jsonBytes = new Uint8Array(buffer, 20, jsonChunkLength);
-      return JSON.parse(new TextDecoder().decode(jsonBytes)) as Record<string, unknown>;
-    };
-
-    const stdBuffer = await buildGlbArrayBuffer(asset, { materialMode: 'standard', embedTexture: false });
-    const stdGltf = parseGlbJson(stdBuffer) as {
-      extensionsUsed?: string[];
-      meshes?: Array<{ primitives: Array<{ attributes: Record<string, number> }> }>;
-      skins?: unknown[];
-      animations?: Array<{ name?: string }>;
-      nodes?: Array<{ name?: string; extras?: { retrocraft?: Record<string, unknown> } }>;
-    };
-
-    assert.equal(stdGltf.skins?.length, 1, 'Standard GLB must contain 1 skin');
-    assert.equal(stdGltf.animations?.length, 4, 'Standard GLB must contain 4 baked animations');
-    const stdAttrs = stdGltf.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
-    assert.notEqual(stdAttrs.POSITION, undefined, 'Mesh must have POSITION');
-    assert.notEqual(stdAttrs.NORMAL, undefined, 'Mesh must have NORMAL');
-    assert.notEqual(stdAttrs.TEXCOORD_0, undefined, 'Mesh must have TEXCOORD_0');
-    assert.notEqual(stdAttrs.COLOR_0, undefined, 'Mesh must preserve baked COLOR_0 vertex AO');
-    assert.notEqual(stdAttrs.JOINTS_0, undefined, 'Mesh must have JOINTS_0');
-    assert.notEqual(stdAttrs.WEIGHTS_0, undefined, 'Mesh must have WEIGHTS_0');
+  // 2. Arachnid 8-leg forward scuttle: lifted left leg (+X) must sweep FORWARD (+Z) when lifted!
+  const spiderDef = getPresetById('drider-weaver').create();
+  spiderDef.visual.atlasResolution = 64;
+  const spider = buildCharacter(spiderDef);
+  const spThigh = spider.skeleton.bones.find((b) => b.id === 'leg_s0_l/thigh');
+  assert.ok(spThigh, 'Expected arachnid leg_s0_l/thigh');
+  if (spThigh) {
+    const pA = evaluateProceduralPose('walk', 0.96, spider.skeleton, spider.morphology.capabilities);
+    const pB = evaluateProceduralPose('walk', 0.04, spider.skeleton, spider.morphology.capabilities);
+    const tipA = rotateVecByQuat([1, 0, 0], pA.boneRotations[spThigh.id]);
+    const tipB = rotateVecByQuat([1, 0, 0], pB.boneRotations[spThigh.id]);
+    assert.ok(tipA[1] > 0.05 && tipB[1] > 0.05, `Arachnid leg should be lifted at phase 0 (yA=${tipA[1].toFixed(3)}, yB=${tipB[1].toFixed(3)})`);
     assert.ok(
-      !(stdGltf.extensionsUsed ?? []).includes('KHR_materials_unlit'),
-      'Standard PBR GLB must not declare KHR_materials_unlit',
+      tipB[2] > tipA[2] + 0.02,
+      `Arachnid lifted leg must advance FORWARD (+Z), got zA=${tipA[2].toFixed(3)} -> zB=${tipB[2].toFixed(3)}`,
     );
-
-    const nodes = stdGltf.nodes ?? [];
-    const socketNodes = nodes.filter((n) => (n.name ?? '').startsWith('socket_'));
-    assert.ok(socketNodes.length >= 4, `Expected >=4 socket_* nodes in GLB, got ${socketNodes.length}`);
-    const diagNodes = nodes.filter(
-      (n) =>
-        n.name === 'WireframeOverlay' ||
-        n.name === 'SkeletonOverlay' ||
-        (n.name ?? '').startsWith('collider_gizmo_'),
-    );
-    assert.equal(diagNodes.length, 0, 'Diagnostic overlays must be stripped from exported GLB');
-
-    const rootWithExtras = nodes.find((n) => n.extras?.retrocraft !== undefined);
-    assert.ok(rootWithExtras, 'Root node must embed extras.retrocraft metadata');
-    assert.equal(rootWithExtras!.extras!.retrocraft!.seed, asset.definition.seed);
-    assert.equal(rootWithExtras!.extras!.retrocraft!.materialMode, 'standard');
-    assert.equal(rootWithExtras!.extras!.retrocraft!.geometryHash, asset.geometryHash);
-
-    const unlitBuffer = await buildGlbArrayBuffer(asset, { materialMode: 'unlit', embedTexture: false });
-    const unlitGltf = parseGlbJson(unlitBuffer) as {
-      extensionsUsed?: string[];
-      nodes?: Array<{ extras?: { retrocraft?: Record<string, unknown> } }>;
-    };
-    assert.ok(
-      (unlitGltf.extensionsUsed ?? []).includes('KHR_materials_unlit'),
-      'Unlit GLB must declare KHR_materials_unlit in extensionsUsed',
-    );
-    const unlitRoot = (unlitGltf.nodes ?? []).find((n) => n.extras?.retrocraft !== undefined);
-    assert.equal(unlitRoot?.extras?.retrocraft?.materialMode, 'unlit');
-  } finally {
-    if (typeof prevFileReader === 'undefined') {
-      delete (globalThis as unknown as { FileReader?: unknown }).FileReader;
-    }
   }
 });
-
-
-
 
 

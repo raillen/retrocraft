@@ -11,7 +11,12 @@ import type {
   PupilStyle,
 } from '../domain/types';
 import { clamp, hexToRgb255, lerp, mixRgb255, shadeRgb255 } from '../geometry/math';
-import { ATLAS_REGION_LIST, ATLAS_REGIONS, SKELETAL_SKIN_SUBREGIONS } from './atlasLayout';
+import {
+  ATLAS_REGION_LIST,
+  ATLAS_REGIONS,
+  ORGANIC_SKIN_SUBREGIONS,
+  SKELETAL_SKIN_SUBREGIONS,
+} from './atlasLayout';
 
 type Rgb = [number, number, number];
 type RgbaPixel = Rgb | [number, number, number, number];
@@ -672,34 +677,167 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
       return boneAt(lu, lv, (0.58 + wristShadow * 0.32) * (1 - groove * 0.52), 113);
     });
   } else {
-    paintRegion(ATLAS_REGIONS.skin.rect, (lu, lv) => {
-      const grad = lerp(0.82, 1.07, lv);
-      const sideAo = 1 - Math.abs(lu - 0.5) * 0.2;
+    const chestDef = clamp(def.proportions.chestDefinition ?? 0.25, 0, 1);
+    const abDef = clamp(def.proportions.abDefinition ?? 0.2, 0, 1);
+    const muscAmt = clamp(def.proportions.musculature ?? 0.35, 0, 1);
+
+    const paintBaseSkin = (lu: number, lv: number): Rgb => {
+      const grad = lerp(0.84, 1.06, lv);
+      const sideAo = 1 - Math.abs(lu - 0.5) * 0.18;
       const fbm = fbm2D(lu * 14, lv * 14, seedNum + 5);
       const fine = valueNoise2D(lu * 44, lv * 44, seedNum + 19);
+      let col = mixRgb255(skinShadow, skin, clamp(0.4 + lv * 0.6, 0, 1));
 
-      // Subtle anatomical muscle highlight + elbow/knee crease AO
-      const muscleHi = Math.exp(-Math.pow((lv - 0.72) / 0.16, 2)) * (1 - Math.abs(lu - 0.5) * 1.4) * 0.1 * (0.5 + def.proportions.musculature * 0.7);
-      const jointCrease = Math.exp(-Math.pow((lv - 0.48) / 0.055, 2)) * 0.13;
-      let col = mixRgb255(skinShadow, skin, clamp(0.38 + lv * 0.62, 0, 1));
-
-      // Species skin finish
       if (f.headFamily === 'reptilian') {
         const row = Math.floor(lv * 22);
         const cu = ((lu * 18 + (row & 1) * 0.5) % 1) - 0.5;
         const cv = (lv * 22) % 1;
         const d = Math.hypot(cu * 1.1, cv - 0.25);
         col = shadeRgb255(col, 1.06 - smoothstep(0.32, 0.52, d) * 0.24);
-      } else if (f.headFamily === 'bovine' || f.headFamily === 'feline') {
+      } else if (f.headFamily === 'feline') {
         const fur = (Math.sin(lu * 54 + fbm * 4) * 0.07 + (fine - 0.5) * 0.08) * (0.5 + skinDetail * 0.5);
         col = shadeRgb255(col, 1 + fur);
       } else if (f.headFamily === 'mechanical') {
         const panel = Math.abs(lv - 0.5) < 0.015 || Math.abs(lu - 0.25) < 0.014 || Math.abs(lu - 0.75) < 0.014;
-        col = panel ? shadeRgb255(metal, 0.45) : shadeRgb255(mixRgb255(skin, metal, 0.4), 0.94 + Math.exp(-Math.pow((lv - 0.68) / 0.16, 2)) * 0.22);
+        col = panel
+          ? shadeRgb255(metal, 0.45)
+          : shadeRgb255(mixRgb255(skin, metal, 0.4), 0.94 + Math.exp(-Math.pow((lv - 0.68) / 0.16, 2)) * 0.22);
       }
 
       const grain = (fbm - 0.5) * 0.07 * skinDetail + (fine - 0.5) * 0.04 * skinDetail;
-      return shadeRgb255(col, grad * sideAo * (1 - jointCrease) + muscleHi + grain);
+      return shadeRgb255(col, grad * sideAo + grain);
+    };
+
+    // Base fill across entire skin tile (clean fallback for any legacy UV sample)
+    paintRegion(ATLAS_REGIONS.skin.rect, (lu, lv) => paintBaseSkin(lu, lv));
+
+    // 1A. DEDICATED ANATOMICAL TORSO SKIN (u = 0.5 front chest/6-pack abs, u = 0/1 back spine/lats)
+    paintRegion(ORGANIC_SKIN_SUBREGIONS.torso.rect, (lu, lv) => {
+      let col = paintBaseSkin(lu, lv);
+      const dx = lu - 0.5;
+      const dxAbs = Math.abs(dx);
+      const isOrganic = f.headFamily !== 'mechanical';
+
+      if (isOrganic) {
+        let shadowAmt = 0;
+        let hiAmt = 0;
+
+        // --- PECTORAL DEFINITION (chestDefinition, lv ~ 0.57..0.82, dxAbs < 0.22) ---
+        if (chestDef > 0.02 && dxAbs < 0.25 && lv > 0.52 && lv < 0.87) {
+          // Curved under-pectoral shadow arc separating lower pec shelf from upper abs
+          const pecBottomV = 0.595 + Math.pow(dxAbs / 0.18, 2) * 0.048 - 0.012 * Math.exp(-Math.pow(dxAbs / 0.04, 2));
+          const underPec =
+            Math.exp(-Math.pow((lv - pecBottomV) / 0.022, 2)) *
+            smoothstep(0.22, 0.14, dxAbs) *
+            smoothstep(0.008, 0.032, dxAbs);
+          // Central sternal cleavage furrow between left & right pectorals
+          const sternum =
+            Math.exp(-Math.pow(dxAbs / 0.022, 2)) *
+            smoothstep(0.56, 0.62, lv) *
+            smoothstep(0.8, 0.72, lv);
+          // Upper-pectoral sculpted highlight dome (sunlit top of pec block)
+          const pecDome =
+            Math.exp(-Math.pow((dxAbs - 0.092) / 0.064, 2)) *
+            Math.exp(-Math.pow((lv - 0.705) / 0.056, 2));
+          // Subtle clavicle shadow line at top of chest
+          const clavV = 0.815 + dxAbs * 0.14;
+          const clavicle =
+            Math.exp(-Math.pow((lv - clavV) / 0.014, 2)) *
+            smoothstep(0.2, 0.08, dxAbs) *
+            smoothstep(0.015, 0.045, dxAbs);
+
+          shadowAmt += (underPec * 0.42 + sternum * 0.34 + clavicle * 0.2) * chestDef;
+          hiAmt += pecDome * 0.2 * chestDef;
+        }
+
+        // --- 6-PACK ABDOMINAL BLOCKS ("gomos") & OBLIQUES (abDefinition, lv ~ 0.16..0.58) ---
+        if (abDef > 0.02 && dxAbs < 0.26 && lv > 0.14 && lv < 0.6) {
+          // Vertical central linea alba groove
+          const lineaAlba =
+            Math.exp(-Math.pow(dxAbs / 0.015, 2)) *
+            smoothstep(0.18, 0.24, lv) *
+            smoothstep(0.58, 0.51, lv);
+          // Outer linea semilunaris grooves framing the 6-pack rectus column
+          const semilunaris =
+            Math.exp(-Math.pow((dxAbs - 0.092) / 0.018, 2)) *
+            smoothstep(0.18, 0.25, lv) *
+            smoothstep(0.57, 0.5, lv);
+
+          // 3 horizontal tendinous intersections carving 3 pairs of sculpted 6-pack "gomos"
+          const abRows = [0.515, 0.415, 0.315];
+          let rowGroove = 0;
+          let gomoHi = 0;
+          const colMask = smoothstep(0.1, 0.068, dxAbs) * smoothstep(0.008, 0.024, dxAbs);
+          for (const rv of abRows) {
+            // Slight natural upward outer curve on each tendinous intersection
+            const curvedV = rv + dxAbs * 0.12;
+            rowGroove = Math.max(rowGroove, Math.exp(-Math.pow((lv - curvedV) / 0.015, 2)) * colMask);
+            // Warm highlight pillow on the upper-center of each abdominal block
+            const blockCenterV = rv + 0.046 + dxAbs * 0.06;
+            const blockHi =
+              Math.exp(-Math.pow((dxAbs - 0.048) / 0.032, 2)) *
+              Math.exp(-Math.pow((lv - blockCenterV) / 0.028, 2));
+            gomoHi = Math.max(gomoHi, blockHi);
+          }
+          // Lowermost tapered abs highlight (below third groove)
+          const lowAbHi =
+            Math.exp(-Math.pow((dxAbs - 0.042) / 0.032, 2)) *
+            Math.exp(-Math.pow((lv - 0.245) / 0.032, 2));
+          gomoHi = Math.max(gomoHi, lowAbHi * 0.8);
+
+          // Subtle umbilicus / navel dip at center (dx = 0, lv = 0.285)
+          const navel = Math.exp(-Math.pow(Math.hypot(dxAbs / 0.014, (lv - 0.285) / 0.014), 2)) * 0.45;
+
+          // External oblique / Apollo's belt V-line sloping from waist to pelvis
+          const obliqueV = 0.17 + (dxAbs - 0.06) * 1.15;
+          const obliqueLine =
+            dxAbs > 0.075 && dxAbs < 0.18
+              ? Math.exp(-Math.pow((lv - obliqueV) / 0.017, 2)) * 0.26
+              : 0;
+
+          // Subtle serratus rib ridges on lateral ribcage
+          const serratus =
+            dxAbs > 0.115 && dxAbs < 0.21 && lv > 0.44 && lv < 0.58
+              ? Math.pow(Math.max(0, Math.sin((lv - dxAbs * 0.4) * Math.PI * 34)), 4) * 0.16
+              : 0;
+
+          shadowAmt += (lineaAlba * 0.34 + semilunaris * 0.3 + rowGroove * 0.38 + navel + obliqueLine + serratus) * abDef;
+          hiAmt += gomoHi * 0.22 * abDef;
+        }
+
+        // --- MUSCULAR BACK SPINAL FURROW & TRAPS (dxAbs > 0.36) ---
+        if (muscAmt > 0.25 && dxAbs > 0.34 && lv > 0.2 && lv < 0.88) {
+          const backCenter = Math.abs(dxAbs - 0.5); // 0 right at back spine
+          const spineFurrow = Math.exp(-Math.pow(backCenter / 0.025, 2)) * 0.32 * muscAmt;
+          const trapHi =
+            Math.exp(-Math.pow((backCenter - 0.08) / 0.06, 2)) *
+            Math.exp(-Math.pow((lv - 0.74) / 0.12, 2)) *
+            0.16 *
+            muscAmt;
+          shadowAmt += spineFurrow;
+          hiAmt += trapHi;
+        }
+
+        if (shadowAmt > 0.005) {
+          col = mixRgb255(col, shadeRgb255(skinShadow, 0.72), clamp(shadowAmt, 0, 0.72));
+        }
+        if (hiAmt > 0.005) {
+          col = shadeRgb255(col, 1 + clamp(hiAmt, 0, 0.24));
+        }
+      }
+      return col;
+    });
+
+    // 1B. DEDICATED LIMB SKIN (arms, legs, hands, feet — muscular tone + joint crease, ZERO torso abs!)
+    paintRegion(ORGANIC_SKIN_SUBREGIONS.limbs.rect, (lu, lv) => {
+      const base = paintBaseSkin(lu, lv);
+      const muscleHi =
+        Math.exp(-Math.pow((lv - 0.28) / 0.16, 2)) *
+        (1 - Math.abs(lu - 0.5) * 1.4) *
+        0.12 *
+        (0.4 + muscAmt * 0.8);
+      const jointCrease = Math.exp(-Math.pow((lv - 0.48) / 0.055, 2)) * 0.13;
+      return shadeRgb255(base, (1 - jointCrease) + muscleHi);
     });
   }
 
@@ -971,8 +1109,8 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   const blinkRgba = new Uint8ClampedArray(faceW * faceH * 4);
 
   const scaleMult = eyeCount > 2 ? 0.78 : 1.0;
-  const rxBase = 0.046 * eyeScale * scaleMult;
-  const ryBase = 0.058 * eyeScale * scaleMult;
+  const rxBase = (f.headFamily === 'bovine' ? 0.042 : 0.046) * eyeScale * scaleMult;
+  const ryBase = (f.headFamily === 'bovine' ? 0.088 : 0.058) * eyeScale * scaleMult;
 
   const evaluateOpenEyeSample = (
     slu: number,
@@ -1233,14 +1371,120 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
 
     // --- B. Species-specific facial surface painting ---
     if (f.headFamily === 'bovine') {
-      const fur = Math.sin(lu * 54 + lv * 16 + fbm * 3) * 0.08;
-      col = shadeRgb255(col, 1 + fur);
-      if (frontMask > 0.32 && lv > 0.13 && lv < 0.44) {
-        col = mixRgb255(col, shadeRgb255(skinShadow, 0.74), 0.52);
-        // Sculpted bovine nostrils
-        for (const sign of [-1, 1] as const) {
-          const nd = Math.hypot((dx - sign * 0.048) / 0.022, (lv - 0.34) / 0.018);
-          if (nd < 1) col = mixRgb255(col, [24, 18, 16], smoothstep(1, 0.35, nd) * 0.85);
+      // Minoan Knossos Bull's Head hide: dark furred coat (pal.hair) with directional chamfron streaks,
+      // curly bull forehead poll texture, and iconic ivory-rimmed W-shaped nostrils & dark wet rhinarium!
+      const hideBase = hair;
+      const hideShadow = shadeRgb255(hair, 0.52);
+      const hideHighlight = [
+        clamp(hair[0] * 1.45 + 34, 0, 255),
+        clamp(hair[1] * 1.45 + 34, 0, 255),
+        clamp(hair[2] * 1.48 + 38, 0, 255),
+      ] as Rgb;
+
+      // Directional vertical fur streaks flowing down the chamfron & cheeks
+      const furStreak =
+        Math.sin((lu * 78 + (dx * lv * 14)) + fbm * 4.2) * 0.1 +
+        Math.sin(lu * 145 + fine * 5.0) * 0.055 +
+        (fbm - 0.5) * 0.16;
+      // Organic sculpted curly forehead lock texture on upper poll (lv > 0.72) like Knossos bull rhyton
+      let pollCurls = 0;
+      if (lv > 0.72 && lv < 0.96 && dxAbs < 0.22) {
+        const curlNoise = fbm2D(lu * 38, lv * 34, seedNum + 601);
+        const curlWave = Math.sin(lu * 62 + curlNoise * 5.2) * Math.sin(lv * 54 - curlNoise * 4.4);
+        pollCurls = curlWave * 0.12 * smoothstep(0.72, 0.8, lv);
+      }
+
+      // Sculpted chamfron bridge highlight down front-center (dx ~ 0, lv 0.34..0.74)
+      const bridgeHi =
+        Math.exp(-Math.pow(dxAbs / 0.062, 2)) *
+        smoothstep(0.32, 0.44, lv) *
+        smoothstep(0.82, 0.64, lv) *
+        0.22;
+      // Subtle dark orbital socket depth directly around the forward-facing bull eyes (v ~ 0.60, dx ~ ±0.088)
+      const eyeSocketAo =
+        Math.exp(-Math.pow((dxAbs - 0.088) / 0.042, 2)) *
+        Math.exp(-Math.pow((lv - 0.6) / 0.038, 2)) *
+        0.28;
+      // Cheek hollow darkening & jaw AO
+      const cheekShade =
+        Math.exp(-Math.pow((dxAbs - 0.135) / 0.065, 2)) *
+        smoothstep(0.18, 0.36, lv) *
+        smoothstep(0.56, 0.4, lv) *
+        0.2;
+      const underJawAo = smoothstep(0.18, 0.04, lv) * 0.36;
+      const backPollShade = smoothstep(0.24, 0.44, dxAbs) * 0.16;
+
+      col = mixRgb255(hideShadow, hideBase, clamp(0.48 + smoothstep(0.06, 0.34, lv) * 0.52, 0, 1));
+      const litFactor = clamp(
+        0.92 + furStreak + pollCurls + bridgeHi - eyeSocketAo - cheekShade - underJawAo - backPollShade,
+        0.34,
+        1.38,
+      );
+      col = shadeRgb255(col, litFactor);
+      if (bridgeHi + Math.max(0, pollCurls) > 0.09) {
+        col = mixRgb255(col, hideHighlight, clamp((bridgeHi + Math.max(0, pollCurls)) * 0.48, 0, 0.4));
+      }
+
+      // --- Iconic Minoan Knossos Ivory-Rimmed Bovine Muzzle & Flared Dark Nostrils (smooth SDF!) ---
+      if (dxAbs < 0.14 && lv > 0.13 && lv < 0.36) {
+        const vCenter = 0.246;
+        const halfW = 0.082;
+        const halfH = 0.043;
+        // Gentle shallow Minoan top-center dip (soft "∪" / wide "w" arch — zero tall sharp "M" spikes!)
+        const topDip = -0.011 * Math.exp(-Math.pow(dxAbs / 0.036, 2));
+        const uNorm = dxAbs / halfW;
+        const vRel = lv - (vCenter + (lv > vCenter ? topDip : 0));
+        const vNorm = vRel / halfH;
+        const padDist = Math.pow(Math.pow(Math.abs(uNorm), 3.4) + Math.pow(Math.abs(vNorm), 3.4), 1 / 3.4);
+
+        // Inside dark wet glossy rhinarium leather pad
+        if (padDist < 0.94) {
+          const wetSpec =
+            Math.exp(-Math.pow((lv - (vCenter + 0.012)) / 0.016, 2)) *
+            Math.exp(-Math.pow(dxAbs / 0.055, 2)) *
+            0.3;
+          const padCol: Rgb = [
+            clamp(26 + wetSpec * 74, 0, 255),
+            clamp(25 + wetSpec * 72, 0, 255),
+            clamp(29 + wetSpec * 76, 0, 255),
+          ];
+          col = mixRgb255(col, padCol, smoothstep(0.96, 0.78, padDist) * 0.94);
+
+          // Subtle central dark philtrum groove between nostrils
+          if (dxAbs < 0.01 && lv < vCenter + 0.008 && lv > vCenter - 0.034) {
+            col = mixRgb255(col, [10, 10, 12], smoothstep(0.01, 0.002, dxAbs) * 0.65);
+          }
+
+          // Twin wide flared angled black bull nostrils
+          for (const sign of [-1, 1] as const) {
+            const localX = dx - sign * 0.043;
+            const localY = lv - (vCenter - 0.002);
+            const rotX = localX * 0.92 + sign * localY * 0.39;
+            const rotY = -sign * localX * 0.39 + localY * 0.92;
+            const nd = Math.hypot(rotX / 0.024, rotY / 0.015);
+            if (nd < 1.38) {
+              if (nd < 0.94) {
+                col = mixRgb255(col, [6, 6, 8], smoothstep(0.94, 0.3, nd) * 0.96);
+              } else {
+                col = mixRgb255(col, [96, 94, 98], smoothstep(1.38, 0.94, nd) * 0.42);
+              }
+            }
+          }
+        }
+
+        // Smooth creamy ivory-white Minoan muzzle border wrapping top arch & upper outer nostril cheeks
+        const rimRing = Math.abs(padDist - 0.98);
+        const upperMask = smoothstep(vCenter - 0.036, vCenter - 0.004, lv);
+        const rimAlpha = smoothstep(0.16, 0.03, rimRing) * upperMask;
+        if (rimAlpha > 0.03) {
+          const ivoryRim: Rgb = [234, 226, 208];
+          col = mixRgb255(col, ivoryRim, clamp(rimAlpha * 0.95, 0, 0.96));
+        }
+
+        // Compact dark lower-lip shadow cleft right beneath the rhinarium pad
+        if (dxAbs < 0.064 && Math.abs(lv - 0.184) < 0.012) {
+          const cleft = smoothstep(0.012, 0.002, Math.abs(lv - 0.184)) * smoothstep(0.064, 0.018, dxAbs);
+          col = mixRgb255(col, [8, 8, 10], cleft * 0.88);
         }
       }
     } else if (f.headFamily === 'feline') {
@@ -1406,7 +1650,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     }
 
     // --- D. Hairline / scalp tone near top & back of cranium ---
-    if (f.hairStyle !== 'none' && f.headFamily !== 'skeletal' && f.headFamily !== 'mechanical') {
+    if (f.hairStyle !== 'none' && f.headFamily !== 'skeletal' && f.headFamily !== 'mechanical' && f.headFamily !== 'bovine') {
       const isBuzz = f.hairStyle === 'buzz_cut';
       const backHair = dxAbs > 0.26 && lv > 0.34;
       const topHair = lv > (isBuzz ? 0.76 : 0.81) - dxAbs * 0.28;
@@ -1457,7 +1701,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     }
 
     // --- F. Painted Nose Contour (synchronized with 3D sculpted nose!) ---
-    if (f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal') {
+    if (f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal' && f.headFamily !== 'bovine') {
       const nW = 0.024 * clamp(f.noseWidth, 0.6, 1.5);
       const nTop = 0.54 + f.eyeHeight * 0.6;
       const nBot = 0.385 - (f.noseLength - 1) * 0.04;
@@ -1484,7 +1728,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     }
 
     // --- G. Expressive Mouth & Sculpted Lips (9 styles!) ---
-    if (f.mouthStyle !== 'none' && f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal') {
+    if (f.mouthStyle !== 'none' && f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal' && f.headFamily !== 'bovine') {
       const mY = 0.265 + f.mouthHeight;
       const mW = 0.072 * clamp(f.mouthWidth, 0.65, 1.45);
       const lipT = 0.017 * clamp(f.lipThickness, 0.5, 1.6);
@@ -1976,14 +2220,17 @@ function computeFaceUvEyes(
   eyeSpacing: number,
   eyeHeight: number,
 ): Array<[number, number, -1 | 0 | 1]> {
-  const baseSpread = family === 'bovine' ? 0.14 : family === 'reptilian' ? 0.125 : 0.106;
+  const isBovine = family === 'bovine';
+  const baseSpread = isBovine ? 0.102 : family === 'reptilian' ? 0.125 : 0.106;
   const spread = baseSpread * clamp(eyeSpacing, 0.7, 1.35);
-  const baseV = (family === 'bovine' ? 0.58 : 0.545) + clamp(eyeHeight, -0.08, 0.08);
+  const baseV = (isBovine ? 0.585 : 0.545) + clamp(eyeHeight, -0.08, 0.08);
+  const upperLift = isBovine ? 0.072 : 0.095;
+  const thirdLift = isBovine ? 0.082 : 0.105;
   switch (eyeCount) {
     case 0:
       return [];
     case 1:
-      return [[0.5, baseV + 0.02, 0]];
+      return [[0.5, baseV + 0.015, 0]];
     case 2:
       return [
         [0.5 - spread, baseV, -1],
@@ -1993,31 +2240,31 @@ function computeFaceUvEyes(
       return [
         [0.5 - spread, baseV - 0.02, -1],
         [0.5 + spread, baseV - 0.02, 1],
-        [0.5, baseV + 0.105, 0],
+        [0.5, baseV + thirdLift, 0],
       ];
     case 4:
       return [
         [0.5 - spread, baseV - 0.03, -1],
         [0.5 + spread, baseV - 0.03, 1],
-        [0.5 - spread * 0.72, baseV + 0.095, -1],
-        [0.5 + spread * 0.72, baseV + 0.095, 1],
+        [0.5 - spread * 0.72, baseV + upperLift, -1],
+        [0.5 + spread * 0.72, baseV + upperLift, 1],
       ];
     case 5:
       return [
         [0.5 - spread, baseV - 0.03, -1],
         [0.5 + spread, baseV - 0.03, 1],
-        [0.5 - spread * 0.84, baseV + 0.085, -1],
-        [0.5 + spread * 0.84, baseV + 0.085, 1],
-        [0.5, baseV + 0.125, 0],
+        [0.5 - spread * 0.84, baseV + upperLift * 0.88, -1],
+        [0.5 + spread * 0.84, baseV + upperLift * 0.88, 1],
+        [0.5, baseV + upperLift * 1.24, 0],
       ];
     default:
       return [
         [0.5 - spread, baseV - 0.04, -1],
         [0.5 + spread, baseV - 0.04, 1],
-        [0.5 - spread * 0.88, baseV + 0.055, -1],
-        [0.5 + spread * 0.88, baseV + 0.055, 1],
-        [0.5 - spread * 0.52, baseV + 0.135, -1],
-        [0.5 + spread * 0.52, baseV + 0.135, 1],
+        [0.5 - spread * 0.88, baseV + upperLift * 0.52, -1],
+        [0.5 + spread * 0.88, baseV + upperLift * 0.52, 1],
+        [0.5 - spread * 0.52, baseV + upperLift * 1.28, -1],
+        [0.5 + spread * 0.52, baseV + upperLift * 1.28, 1],
       ];
   }
 }

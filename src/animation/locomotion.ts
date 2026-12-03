@@ -54,30 +54,64 @@ export function evaluateProceduralPose(
     }
   }
 
-  // Pelvis vertical bounce & lateral sway
+  const bodyPlan = caps.bodyPlan ?? 'biped';
+
+  // Pelvis vertical bounce & lateral sway adapted per body plan (R13)
   if (clipId === 'idle') {
     const breath = Math.sin(theta);
-    pelvisOffset = [0, breath * 0.012 * legFactor, 0];
+    const amp = bodyPlan === 'serpentine' ? 0.006 : bodyPlan === 'arachnid' ? 0.008 : 0.012;
+    pelvisOffset = [0, breath * amp * legFactor, 0];
   } else if (clipId === 'walk') {
-    const bounce = Math.abs(Math.sin(theta)) * 0.036 * legFactor * massDamp;
-    const sway = Math.sin(theta) * 0.018 * massDamp;
-    pelvisOffset = [sway, bounce - 0.014 * legFactor, 0];
+    if (bodyPlan === 'serpentine') {
+      // Ground-hugging lateral slither glide (zero bounce off floor)
+      const sway = Math.sin(theta) * 0.055 * massDamp;
+      pelvisOffset = [sway, 0, 0];
+    } else if (bodyPlan === 'arachnid') {
+      // Low, hovering predatory scuttle with gentle vertical pulse
+      const bounce = Math.abs(Math.sin(theta * 2)) * 0.014 * legFactor * massDamp;
+      const sway = Math.sin(theta) * 0.014 * massDamp;
+      pelvisOffset = [sway, bounce - 0.004 * legFactor, 0];
+    } else if (bodyPlan === 'centaur') {
+      // Quadruped trot bounce
+      const bounce = Math.abs(Math.cos(theta)) * 0.026 * legFactor * massDamp;
+      const sway = Math.sin(theta) * 0.01 * massDamp;
+      pelvisOffset = [sway, bounce - 0.008 * legFactor, 0];
+    } else {
+      const bounce = Math.abs(Math.cos(theta)) * 0.036 * legFactor * massDamp;
+      const sway = Math.sin(theta) * 0.018 * massDamp;
+      pelvisOffset = [sway, bounce - 0.014 * legFactor, 0];
+    }
   } else if (clipId === 'run') {
-    const bounce = Math.abs(Math.sin(theta)) * 0.072 * legFactor * massDamp;
-    const sway = Math.sin(theta) * 0.024 * massDamp;
-    pelvisOffset = [sway, bounce - 0.032 * legFactor, 0];
+    if (bodyPlan === 'serpentine') {
+      const sway = Math.sin(theta) * 0.095 * massDamp;
+      pelvisOffset = [sway, 0, 0];
+    } else if (bodyPlan === 'arachnid') {
+      const bounce = Math.abs(Math.sin(theta * 2)) * 0.024 * legFactor * massDamp;
+      const sway = Math.sin(theta) * 0.022 * massDamp;
+      pelvisOffset = [sway, bounce - 0.008 * legFactor, 0];
+    } else if (bodyPlan === 'centaur') {
+      // Dynamic gallop suspension arc
+      const bounce = (Math.sin(theta) * 0.5 + 0.5) * 0.068 * legFactor * massDamp;
+      const sway = Math.sin(theta) * 0.012 * massDamp;
+      pelvisOffset = [sway, bounce - 0.018 * legFactor, 0];
+    } else {
+      const bounce = Math.abs(Math.sin(theta)) * 0.072 * legFactor * massDamp;
+      const sway = Math.sin(theta) * 0.024 * massDamp;
+      pelvisOffset = [sway, bounce - 0.032 * legFactor, 0];
+    }
   } else if (clipId === 'jump') {
-    // Anticipation (0..0.22) -> Launch & Apex (0.22..0.72) -> Landing recovery (0.72..1.0)
+    // Anticipation (0..0.22) -> Launch & Apex (0.22..0.74) -> Landing recovery (0.74..1.0)
+    const jumpScale = bodyPlan === 'arachnid' ? 0.85 : bodyPlan === 'serpentine' ? 0.72 : 1.0;
     let y = 0;
     if (phase01 < 0.22) {
       const k = Math.sin((phase01 / 0.22) * Math.PI);
-      y = -0.095 * legFactor * k;
+      y = -0.09 * legFactor * k * jumpScale;
     } else if (phase01 < 0.74) {
       const k = (phase01 - 0.22) / 0.52;
-      y = Math.sin(k * Math.PI) * 0.36 * massDamp * Math.sqrt(legFactor);
+      y = Math.sin(k * Math.PI) * 0.36 * massDamp * Math.sqrt(legFactor) * jumpScale;
     } else {
       const k = (phase01 - 0.74) / 0.26;
-      y = -0.075 * legFactor * Math.sin(k * Math.PI);
+      y = -0.07 * legFactor * Math.sin(k * Math.PI) * jumpScale;
     }
     pelvisOffset = [0, y, 0];
   }
@@ -98,6 +132,11 @@ export function evaluateProceduralPose(
   return { boneRotations, pelvisOffset };
 }
 
+function parseArachnidPairIndex(nodeId: string): number {
+  const m = /leg_s(\d+)_/.exec(nodeId);
+  return m ? clamp(Number(m[1]), 0, 3) : 0;
+}
+
 function computeBoneQuaternion(
   bone: CompiledBone,
   clipId: AnimationClipId,
@@ -109,11 +148,38 @@ function computeBoneQuaternion(
   armIndexByNode: Map<string, number>,
 ): Quat {
   const sideSign = bone.side === 'left' ? 1 : bone.side === 'right' ? -1 : 0;
+  const bodyPlan = caps.bodyPlan ?? 'biped';
+  const isArachnidLeg = bodyPlan === 'arachnid' && bone.nodeId.startsWith('leg_s');
+  const isCentaurHindLeg = bodyPlan === 'centaur' && bone.nodeId.includes('hind');
 
   if (clipId === 'idle') {
     const breath = Math.sin(theta);
     const slowLook = Math.sin(theta * 0.5);
     switch (bone.role) {
+      case 'hind_pelvis':
+        return bodyPlan === 'arachnid'
+          ? quatFromEulerXYZ(breath * 0.045, Math.sin(theta * 0.5) * 0.03, 0)
+          : quatFromEulerXYZ(-breath * 0.02, Math.sin(theta * 0.5) * 0.02, 0);
+      case 'serpent_seg': {
+        const idx = bone.chainIndex;
+        const yaw = Math.sin(theta - idx * 0.72) * (0.06 + idx * 0.042);
+        const pitch = idx <= 1 ? breath * 0.025 : 0;
+        return quatFromEulerXYZ(pitch, yaw, 0);
+      }
+      case 'thigh':
+        if (isArachnidLeg) {
+          const pairIdx = parseArachnidPairIndex(bone.nodeId);
+          const pulse = Math.sin(theta + pairIdx * 0.65);
+          return quatFromEulerXYZ(0, sideSign * pulse * 0.02, sideSign * pulse * 0.035);
+        }
+        return [0, 0, 0, 1];
+      case 'shin':
+        if (isArachnidLeg) {
+          const pairIdx = parseArachnidPairIndex(bone.nodeId);
+          const pulse = Math.sin(theta + pairIdx * 0.65);
+          return quatFromEulerXYZ(0, 0, -sideSign * pulse * 0.03);
+        }
+        return [0, 0, 0, 1];
       case 'spine':
         return quatFromEulerXYZ(breath * 0.025, 0, 0);
       case 'chest':
@@ -163,26 +229,125 @@ function computeBoneQuaternion(
     const leanFwd = isRun ? 0.16 : 0.05;
     const kneeBend = isRun ? 1.15 : 0.68;
 
-    // Left and right legs opposite in phase
-    const legPhase = bone.side === 'left' ? theta : theta + Math.PI;
+    // Resolve body-plan leg phase:
+    // - Biped: left vs right opposite phase
+    // - Centaur walk (diagonal trot): FL + HR in phase, FR + HL opposite phase
+    // - Centaur run (rotary gallop): front pair offset vs hind pair offset
+    let legPhase = bone.side === 'left' ? theta : theta + Math.PI;
+    if (bodyPlan === 'centaur') {
+      if (isRun) {
+        if (!isCentaurHindLeg) {
+          legPhase = bone.side === 'left' ? theta : theta + 0.55;
+        } else {
+          legPhase = bone.side === 'left' ? theta + Math.PI : theta + Math.PI + 0.55;
+        }
+      } else if (isCentaurHindLeg) {
+        legPhase = bone.side === 'left' ? theta + Math.PI : theta;
+      }
+    }
+    // Forward locomotion phase:
+    // - legSwing = sin(legPhase) -> thigh.rotX = -legSwing * stride (+legSwing swings leg FORWARD in +Z)
+    // - d(legSwing)/d(phase) = +cos(legPhase):
+    //   * cos > 0 -> leg advancing FORWARD (-Z -> +Z) = SWING phase (knee lifts & bends!)
+    //   * cos < 0 -> leg pushing BACKWARD (+Z -> -Z) = STANCE phase (leg straight & planted!)
     const legSwing = Math.sin(legPhase);
-    const kneeLift = Math.max(0, -Math.cos(legPhase));
+    const kneeLift = Math.max(0, Math.cos(legPhase));
 
     switch (bone.role) {
       case 'pelvis':
-        return quatFromEulerXYZ(leanFwd * 0.35, Math.sin(theta) * (isRun ? 0.12 : 0.07), Math.cos(theta) * 0.035);
+        if (bodyPlan === 'serpentine') {
+          return quatFromEulerXYZ(
+            leanFwd * 0.25,
+            Math.cos(theta) * (isRun ? 0.18 : 0.11),
+            -Math.sin(theta) * (isRun ? 0.06 : 0.035),
+          );
+        }
+        if (bodyPlan === 'centaur') {
+          const gallopPitch = isRun ? Math.cos(theta) * 0.09 : Math.sin(theta * 2) * 0.02;
+          return quatFromEulerXYZ(leanFwd * 0.25 + gallopPitch, -Math.sin(theta) * 0.04, Math.cos(theta) * 0.02);
+        }
+        if (bodyPlan === 'arachnid') {
+          return quatFromEulerXYZ(leanFwd * 0.22, -Math.sin(theta) * 0.05, Math.cos(theta) * 0.025);
+        }
+        return quatFromEulerXYZ(leanFwd * 0.35, -Math.sin(theta) * (isRun ? 0.12 : 0.07), Math.cos(theta) * 0.035);
+      case 'hind_pelvis':
+        if (bodyPlan === 'centaur') {
+          const lumbarFlex = isRun ? Math.cos(theta - 0.7) * 0.14 : Math.sin(theta * 2) * 0.03;
+          return quatFromEulerXYZ(lumbarFlex, Math.sin(theta) * (isRun ? 0.06 : 0.04), 0);
+        }
+        // Arachnid abdomen bob & predatory counter-sway
+        return quatFromEulerXYZ(
+          (isRun ? 0.09 : 0.04) + Math.sin(theta * 2) * (isRun ? 0.07 : 0.035),
+          Math.sin(theta) * (isRun ? 0.1 : 0.055),
+          0,
+        );
+      case 'serpent_seg': {
+        // Travelling sinusoidal S-wave along the 6-segment Naga body (grounded yaw undulation)
+        const idx = bone.chainIndex;
+        const wave = Math.sin(theta - idx * 0.92);
+        const amp = (isRun ? 0.24 : 0.15) + idx * (isRun ? 0.085 : 0.058);
+        if (idx === 0) {
+          // Vertical transition below waist counter-steers to keep upper torso facing forward
+          return quatFromEulerXYZ(-leanFwd * 0.15, wave * amp * 0.65, -wave * 0.05);
+        }
+        if (idx === 1) {
+          return quatFromEulerXYZ(0, wave * amp * 0.85, -wave * 0.04);
+        }
+        return quatFromEulerXYZ(0, wave * amp, 0);
+      }
       case 'spine':
-        return quatFromEulerXYZ(leanFwd * 0.5, -Math.sin(theta) * (isRun ? 0.14 : 0.08), 0);
+        return quatFromEulerXYZ(
+          leanFwd * 0.5,
+          Math.sin(theta) * (bodyPlan === 'serpentine' ? (isRun ? 0.16 : 0.1) : isRun ? 0.14 : 0.08),
+          0,
+        );
       case 'chest':
-        return quatFromEulerXYZ(leanFwd * 0.3, -Math.sin(theta) * (isRun ? 0.16 : 0.09), 0);
+        return quatFromEulerXYZ(leanFwd * 0.3, Math.sin(theta) * (isRun ? 0.16 : 0.09), 0);
       case 'head':
-        return quatFromEulerXYZ(-leanFwd * 0.65 * headDamp, Math.sin(theta) * 0.08 * headDamp, 0);
+        return quatFromEulerXYZ(-leanFwd * 0.65 * headDamp, -Math.sin(theta) * 0.08 * headDamp, 0);
       case 'thigh':
+        if (isArachnidLeg) {
+          // Alternating tetrapod spider gait:
+          // On left leg (+X), rotY < 0 moves leg FORWARD (+Z) and rotZ > 0 lifts UP (+Y).
+          // When lift = cos(spPhase) > 0, sweep = sin(spPhase) increases, so rotY = -sideSign * sweep advances lifted leg FORWARD!
+          const pairIdx = parseArachnidPairIndex(bone.nodeId);
+          const groupOffset = (pairIdx + (bone.side === 'left' ? 0 : 1)) % 2 === 0 ? 0 : Math.PI;
+          const spPhase = theta + groupOffset + pairIdx * 0.18;
+          const sweep = Math.sin(spPhase) * (isRun ? 0.3 : 0.2);
+          const lift = Math.max(0, Math.cos(spPhase)) * (isRun ? 0.32 : 0.2);
+          return quatFromEulerXYZ(0, -sideSign * sweep, sideSign * lift);
+        }
+        if (bodyPlan === 'centaur') {
+          const qStride = stride * (isCentaurHindLeg ? 0.86 : 0.78);
+          return quatFromEulerXYZ(-legSwing * qStride - (isCentaurHindLeg ? 0.08 : 0.03), 0, 0);
+        }
         return quatFromEulerXYZ(-legSwing * stride - (caps.digitigrade ? 0.12 : 0), 0, 0);
       case 'shin':
+        if (isArachnidLeg) {
+          const pairIdx = parseArachnidPairIndex(bone.nodeId);
+          const groupOffset = (pairIdx + (bone.side === 'left' ? 0 : 1)) % 2 === 0 ? 0 : Math.PI;
+          const spPhase = theta + groupOffset + pairIdx * 0.18;
+          const lift = Math.max(0, Math.cos(spPhase)) * (isRun ? 0.24 : 0.15);
+          return quatFromEulerXYZ(0, 0, -sideSign * lift);
+        }
+        if (bodyPlan === 'centaur') {
+          const qKnee = (isRun ? 0.92 : 0.56) * kneeLift + (isRun ? 0.12 : 0.04);
+          return quatFromEulerXYZ(qKnee, 0, 0);
+        }
         return quatFromEulerXYZ(kneeLift * kneeBend + (isRun ? 0.18 : 0.06), 0, 0);
       case 'foot':
-        return quatFromEulerXYZ(-kneeLift * 0.32 + legSwing * 0.16, 0, 0);
+        if (isArachnidLeg) {
+          const pairIdx = parseArachnidPairIndex(bone.nodeId);
+          const groupOffset = (pairIdx + (bone.side === 'left' ? 0 : 1)) % 2 === 0 ? 0 : Math.PI;
+          const spPhase = theta + groupOffset + pairIdx * 0.18;
+          const lift = Math.max(0, Math.cos(spPhase)) * (isRun ? 0.16 : 0.1);
+          return quatFromEulerXYZ(0, 0, -sideSign * lift * 0.5);
+        }
+        return quatFromEulerXYZ(
+          -kneeLift * (isRun ? 0.62 : 0.44) + legSwing * (isRun ? 0.28 : 0.24),
+          0,
+          0,
+        );
       case 'upper_arm': {
         // Arms counter-swing against legs; extra lower arm pair adds harmonic phase shift
         const pairIdx = armIndexByNode.get(bone.nodeId) ?? 0;
@@ -260,15 +425,35 @@ function computeBoneQuaternion(
   switch (bone.role) {
     case 'pelvis':
       return quatFromEulerXYZ(crouch * 0.24 - air * 0.08, 0, 0);
+    case 'hind_pelvis':
+      return quatFromEulerXYZ(crouch * 0.12 - air * 0.16, 0, 0);
+    case 'serpent_seg': {
+      const idx = bone.chainIndex;
+      const coilYaw = Math.sin(idx * 1.15) * (crouch * 0.42 + air * 0.18);
+      const coilPitch = crouch * 0.16 - air * 0.12;
+      return quatFromEulerXYZ(coilPitch, coilYaw, 0);
+    }
     case 'spine':
       return quatFromEulerXYZ(crouch * 0.22 - air * 0.1, 0, 0);
     case 'head':
       return quatFromEulerXYZ(-crouch * 0.24 + air * 0.08, 0, 0);
     case 'thigh':
+      if (isArachnidLeg) {
+        return quatFromEulerXYZ(0, 0, sideSign * (crouch * 0.24 - air * 0.3));
+      }
+      if (isCentaurHindLeg) {
+        return quatFromEulerXYZ(-crouch * 0.48 + air * 0.42, 0, 0);
+      }
       return quatFromEulerXYZ(-crouch * 0.65 - air * 0.48, 0, sideSign * air * 0.08);
     case 'shin':
+      if (isArachnidLeg) {
+        return quatFromEulerXYZ(0, 0, -sideSign * (crouch * 0.2 - air * 0.22));
+      }
       return quatFromEulerXYZ(crouch * 1.15 + air * 0.78, 0, 0);
     case 'foot':
+      if (isArachnidLeg) {
+        return quatFromEulerXYZ(0, 0, sideSign * air * 0.14);
+      }
       return quatFromEulerXYZ(-crouch * 0.45 + air * 0.25, 0, 0);
     case 'upper_arm': {
       const pairIdx = armIndexByNode.get(bone.nodeId) ?? 0;
@@ -308,7 +493,15 @@ function computeBoneQuaternion(
 }
 
 export function getClipDuration(clipId: AnimationClipId, caps: LocomotionCapabilities): number {
-  const tempoScale = clamp(Math.sqrt(caps.legLength / 0.82) * Math.sqrt(caps.massIndex), 0.72, 1.45);
+  const planPace =
+    caps.bodyPlan === 'arachnid'
+      ? 0.78
+      : caps.bodyPlan === 'centaur'
+        ? 1.08
+        : caps.bodyPlan === 'serpentine'
+          ? 1.15
+          : 1.0;
+  const tempoScale = clamp(Math.sqrt(caps.legLength / 0.82) * Math.sqrt(caps.massIndex) * planPace, 0.65, 1.55);
   switch (clipId) {
     case 'rest':
       return 1.0;

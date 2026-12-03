@@ -60,6 +60,8 @@ export interface LoftOptions {
   conformCapsules?: CapsuleCollider[];
   conformOffset?: number;
   taubinIterations?: number;
+  /** Lock ring frames strictly horizontal (world XZ plane) even when centers slope in X/Z */
+  horizontalRings?: boolean;
 }
 
 /**
@@ -182,37 +184,48 @@ export class ProceduralMeshBuilder {
       conformCapsules,
       conformOffset = 0.01,
       taubinIterations = 0,
+      horizontalRings = false,
     } = opts;
 
     if (rings.length < 2 || radialSegments < 3) return;
 
     // 1. Compute tangents and parallel-transport frames along the curve
-    const tangents: Vec3[] = [];
-    for (let i = 0; i < rings.length; i++) {
-      const prev = rings[Math.max(0, i - 1)].center;
-      const next = rings[Math.min(rings.length - 1, i + 1)].center;
-      tangents.push(normalize3(sub3(next, prev), [0, 1, 0]));
-    }
-
     const frames: Array<{ T: Vec3; N: Vec3; B: Vec3 }> = [];
-    const first = makeOrthonormalFrame(tangents[0], hintNormal);
-    frames.push({ T: first.tangent, N: first.normal, B: first.binormal });
-
-    for (let i = 1; i < rings.length; i++) {
-      const prev = frames[i - 1];
-      const T = tangents[i];
-      const axis = cross3(prev.T, T);
-      const sinA = Math.hypot(axis[0], axis[1], axis[2]);
-      const cosA = dot3(prev.T, T);
-      let N = prev.N;
-      if (sinA > 1e-5) {
-        const angle = Math.atan2(sinA, cosA);
-        N = rotateAroundAxis(prev.N, axis, angle);
+    if (horizontalRings) {
+      const goingUp = rings[rings.length - 1].center[1] >= rings[0].center[1];
+      const T: Vec3 = goingUp ? [0, 1, 0] : [0, -1, 0];
+      const N: Vec3 = [0, 0, 1];
+      const B: Vec3 = goingUp ? [1, 0, 0] : [-1, 0, 0];
+      for (let i = 0; i < rings.length; i++) {
+        frames.push({ T, N, B });
       }
-      // Re-orthogonalize
-      N = normalize3(sub3(N, scale3(T, dot3(N, T))), prev.N);
-      const B = normalize3(cross3(T, N), prev.B);
-      frames.push({ T, N, B });
+    } else {
+      const tangents: Vec3[] = [];
+      for (let i = 0; i < rings.length; i++) {
+        const prev = rings[Math.max(0, i - 1)].center;
+        const next = rings[Math.min(rings.length - 1, i + 1)].center;
+        tangents.push(normalize3(sub3(next, prev), [0, 1, 0]));
+      }
+
+      const first = makeOrthonormalFrame(tangents[0], hintNormal);
+      frames.push({ T: first.tangent, N: first.normal, B: first.binormal });
+
+      for (let i = 1; i < rings.length; i++) {
+        const prev = frames[i - 1];
+        const T = tangents[i];
+        const axis = cross3(prev.T, T);
+        const sinA = Math.hypot(axis[0], axis[1], axis[2]);
+        const cosA = dot3(prev.T, T);
+        let N = prev.N;
+        if (sinA > 1e-5) {
+          const angle = Math.atan2(sinA, cosA);
+          N = rotateAroundAxis(prev.N, axis, angle);
+        }
+        // Re-orthogonalize
+        N = normalize3(sub3(N, scale3(T, dot3(N, T))), prev.N);
+        const B = normalize3(cross3(T, N), prev.B);
+        frames.push({ T, N, B });
+      }
     }
 
     // 2. Generate grid of ring points (radialSegments + 1 for clean UV seam)

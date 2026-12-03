@@ -1,6 +1,12 @@
 import React from 'react';
 import { AlertTriangle, Eraser, Info, ShieldAlert } from 'lucide-react';
-import { enforceHeadgearConstraints, getHeadSlotLocks } from '../../domain/headgearRules';
+import {
+  enforceHeadgearConstraints,
+  getAllowedFootwearForFootType,
+  getFootwearRestrictionNote,
+  getHeadSlotLocks,
+  resolveEffectiveFootType,
+} from '../../domain/headgearRules';
 import type {
   BackpackStyle,
   BeltStyle,
@@ -200,7 +206,19 @@ export const StyleTab: React.FC<StyleTabProps> = ({
   const def = asset.definition;
   const s = def.style;
   const occ = asset.morphology.occupancyDiagnostics;
-  const headLocks = getHeadSlotLocks(s);
+  const headLocks = getHeadSlotLocks(s, def.facial.headFamily);
+  const effectiveFootType = resolveEffectiveFootType(def);
+  const allowedFootwearSet = new Set(getAllowedFootwearForFootType(effectiveFootType));
+  const footwearRestriction = getFootwearRestrictionNote(effectiveFootType);
+  const compatibleFootwearOptions = FOOTWEAR_OPTIONS.filter(
+    (opt) => opt.value !== 'hooves' && allowedFootwearSet.has(opt.value),
+  ).map((opt) =>
+    opt.value === 'armored_boots' && effectiveFootType !== 'human'
+      ? { ...opt, label: 'Grevas / Caneleiras metálicas (sem cobrir patas)' }
+      : opt,
+  );
+  const selectedFootwearValue: FootwearStyle =
+    s.footwear === 'hooves' || !allowedFootwearSet.has(s.footwear) ? 'none' : s.footwear;
   const customSlotCount = Object.keys(def.visual.materials ?? {}).length;
 
   const handleClearWardrobe = () => {
@@ -358,20 +376,30 @@ export const StyleTab: React.FC<StyleTabProps> = ({
         )}
 
         <SelectControl
-          label="Calçado / Cascos"
-          value={s.footwear}
-          options={FOOTWEAR_OPTIONS}
+          label={effectiveFootType === 'human' ? 'Calçado' : 'Proteção de perna / Calçado'}
+          value={selectedFootwearValue}
+          options={compatibleFootwearOptions}
           onChange={(val) =>
             onUpdateDefinition((draft) => {
               draft.style.footwear = val;
+              enforceHeadgearConstraints(draft);
             }, 'Alterar calçado')
           }
         />
-        {s.footwear !== 'none' && s.footwear !== 'hooves' && (
+        {footwearRestriction && (
+          <div
+            role="status"
+            className="mb-1.5 p-2 rounded-md border border-teal-300/70 dark:border-teal-800/70 bg-teal-50/70 dark:bg-teal-950/30 text-[11px] leading-snug text-teal-900 dark:text-teal-200 flex items-start gap-2"
+          >
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{footwearRestriction}</span>
+          </div>
+        )}
+        {selectedFootwearValue !== 'none' && (
           <ItemMaterialInline
             definition={def}
             slot="footwear"
-            itemLabel="Calçado"
+            itemLabel={effectiveFootType === 'human' ? 'Calçado' : 'Grevas'}
             showTrim={true}
             onUpdateDefinition={onUpdateDefinition}
           />
@@ -469,19 +497,29 @@ export const StyleTab: React.FC<StyleTabProps> = ({
 
         <SelectControl
           label="Máscara facial"
-          value={s.faceMask ?? 'none'}
+          value={headLocks.faceMaskLocked ? 'none' : (s.faceMask ?? 'none')}
           options={FACE_MASK_OPTIONS}
           lockKey="style.faceMask"
           locked={lockedKeys.has('style.faceMask')}
           disabled={headLocks.faceMaskLocked}
-          disabledReason={headLocks.reason ?? undefined}
+          disabledReason={headLocks.faceMaskReason ?? headLocks.reason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(val) =>
             onUpdateDefinition((draft) => {
               draft.style.faceMask = val;
+              enforceHeadgearConstraints(draft);
             }, 'Alterar máscara facial')
           }
         />
+        {headLocks.faceMaskLocked && !headLocks.fullHeadActive && headLocks.faceMaskReason && (
+          <div
+            role="status"
+            className="mb-1.5 p-2 rounded-md border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/30 text-[11px] leading-snug text-amber-900 dark:text-amber-200 flex items-start gap-2"
+          >
+            <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span>{headLocks.faceMaskReason}</span>
+          </div>
+        )}
         {(s.faceMask ?? 'none') !== 'none' && !headLocks.faceMaskLocked && (
           <ItemMaterialInline
             definition={def}

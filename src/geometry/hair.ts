@@ -1,4 +1,8 @@
-import { getHeadgearCoverageMode, getHeadgearRimFraction } from '../domain/headgearRules';
+import {
+  getHeadgearCoverageMode,
+  getHeadgearRimFraction,
+  isHairBlockedByHeadFamily,
+} from '../domain/headgearRules';
 import { createSeededStream } from '../domain/prng';
 import type {
   BangsStyle,
@@ -29,12 +33,13 @@ export function buildHairGeometry(
   const helmet = def.style.helmet;
   const coverageMode = getHeadgearCoverageMode(helmet);
   const fullSuppress = coverageMode === 'full_head' || helmet === 'hood';
-  if (style === 'none' || fullSuppress) return;
+  if (style === 'none' || fullSuppress || isHairBlockedByHeadFamily(f.headFamily)) return;
 
   const [cx, cy, cz] = headCenter;
   const [rx, ry, rz] = headR;
   const len = clamp(f.hairLength ?? 1.0, 0.6, 1.5);
   const vol = clamp(f.hairVolume ?? 1.0, 0.7, 1.45);
+  const isBovine = f.headFamily === 'bovine';
   const isCrownCovered = coverageMode === 'crown_cover';
   const rimFrac = isCrownCovered ? getHeadgearRimFraction(helmet) : 1.5;
   const rimY = cy + ry * rimFrac;
@@ -50,21 +55,69 @@ export function buildHairGeometry(
   // Helper: add a curved tapered hair lock lofted through control points.
   // When wearing crown-covering headgear, crown-only locks are suppressed and draping locks
   // anchor strictly underneath rimY so hair never pierces hats or helmets.
-  const addCurvedLock = (pts: Vec3[], rBase: number, rMid: number, rTip: number, flatZ = 0.62) => {
+  // On bovine/minotaur heads, locks stay cleanly clear of the forward-sloping brow, eyes,
+  // long muzzle, and lateral horn sockets while draping down the back of the neck.
+  const addCurvedLock = (
+    pts: Vec3[],
+    rBase: number,
+    rMid: number,
+    rTip: number,
+    flatZ = 0.62,
+    isBovineForelock = false,
+  ) => {
     let effPts = pts;
     let effRBase = rBase;
     let effRMid = rMid;
 
+    if (isBovine && !isBovineForelock) {
+      effPts = effPts.map((pt, idx) => {
+        let px = pt[0];
+        let py = pt[1];
+        let pz = pt[2];
+
+        // Shift rear/occiput hair slightly further back behind the thick bull neck ruff
+        if (pz <= cz + rz * 0.14) {
+          pz -= rz * 0.14;
+          // Gently keep upper poll locks between horns
+          if (py > cy + ry * 0.56 && pz > cz - rz * 0.45) {
+            const dx = px - cx;
+            const maxX = rx * 0.62;
+            if (Math.abs(dx) > maxX) {
+              px = cx + Math.sign(dx) * lerp(maxX, Math.abs(dx), 0.35);
+            }
+          }
+        } else {
+          // Forward face/snout exclusion: sweep temple/front locks neatly behind the brow & cheek
+          const maxForwardZ = py > cy + ry * 0.64 ? cz + rz * 0.34 : cz + rz * 0.08;
+          if (pz > maxForwardZ) {
+            pz = maxForwardZ - idx * rz * 0.04;
+          }
+          // Keep lower temple strands outside the cheek/ear base rather than cutting across the eye
+          if (py < cy + ry * 0.56) {
+            const dx = px - cx;
+            const sideSign = dx === 0 ? 1 : Math.sign(dx);
+            const minSide = rx * 0.94;
+            if (Math.abs(dx) < minSide) {
+              px = cx + sideSign * minSide;
+            }
+          }
+        }
+        return [px, py, pz] as Vec3;
+      });
+      effRBase = Math.min(effRBase, rx * 0.24 * vScale);
+      effRMid = Math.min(effRMid, rx * 0.21 * vScale);
+    }
+
     if (isCrownCovered) {
       let minY = Infinity;
-      for (const pt of pts) {
+      for (const pt of effPts) {
         if (pt[1] < minY) minY = pt[1];
       }
       // Entire lock sits inside/above the hat crown -> suppress completely
       if (minY >= rimY - ry * 0.05) return;
 
       const maxAllowedY = rimY - ry * 0.03;
-      effPts = pts.map((pt, idx) => {
+      effPts = effPts.map((pt, idx) => {
         if (pt[1] <= maxAllowedY) return pt;
         // Pull clamped upper anchor slightly inward so lock emerges cleanly from under the rim
         const pull = idx === 0 ? 0.86 : 0.92;
@@ -74,8 +127,8 @@ export function buildHairGeometry(
           cz + (pt[2] - cz) * pull,
         ] as Vec3;
       });
-      effRBase = Math.min(rBase, rx * 0.14);
-      effRMid = Math.min(rMid, rx * 0.15);
+      effRBase = Math.min(effRBase, rx * 0.14);
+      effRMid = Math.min(effRMid, rx * 0.15);
     }
 
     const rings: LoftRing[] = effPts.map((pt, i) => {
@@ -113,69 +166,132 @@ export function buildHairGeometry(
     const tight = (opts.tightness ?? 1.08) * (0.94 + vScale * 0.08);
     const frontOpen = opts.frontOpen ?? 0.22;
     const wave = isCrownCovered ? 0 : (opts.wavyAmp ?? 0);
-    const backDrop = opts.backDrop;
-    const effCrownLift = isCrownCovered ? 0 : opts.crownLift;
+    const backDrop = isBovine ? Math.max(opts.backDrop, -ry * 0.36) : opts.backDrop;
+    const effCrownLift = isCrownCovered ? 0 : isBovine ? opts.crownLift * 0.65 : opts.crownLift;
 
-    const rawRings: LoftRing[] = [
-      {
-        center: [cx, cy + backDrop, cz - rz * 0.14],
-        rx: rx * tight * opts.sideFlare,
-        rz: rz * tight * 0.98,
-        exponent: 0.9,
-        twist: Math.PI,
-        vCoord: 0.0,
-        profileMod: (theta) => {
-          const front = Math.max(0, Math.cos(theta));
-          const w = wave ? Math.sin(theta * 5) * wave : 0;
-          // Deeply recess front-facing hidden wall well behind facial eye sockets
-          return 1 - Math.pow(front, 0.72) * Math.max(frontOpen * 1.9, 0.44) + w;
-        },
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + lerp(backDrop, ry * 0.48, 0.55), cz - rz * 0.08],
-        rx: rx * tight * (1 + (opts.sideFlare - 1) * 0.55),
-        rz: rz * tight * 1.03,
-        exponent: 0.9,
-        twist: Math.PI,
-        vCoord: 0.34,
-        profileMod: (theta) => {
-          const front = Math.max(0, Math.cos(theta));
-          const w = wave ? Math.sin(theta * 5 + 0.8) * wave * 0.7 : 0;
-          // Keep upper orbital / cheek plane strictly clear of recessed eye sockets
-          return 1 - Math.pow(front, 0.72) * Math.max(frontOpen * 1.55, 0.36) + w;
-        },
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * 0.54, cz - rz * 0.03],
-        rx: rx * tight * 1.04,
-        rz: rz * tight * 1.04,
-        exponent: 0.88,
-        twist: Math.PI,
-        vCoord: 0.64,
-        profileMod: (theta) => 1 - Math.max(0, Math.cos(theta)) * 0.03,
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * (0.88 + effCrownLift * 0.45), cz - rz * 0.04],
-        rx: rx * tight * 0.95,
-        rz: rz * tight * 0.96,
-        exponent: 0.88,
-        twist: Math.PI,
-        vCoord: 0.86,
-        influences: headInf,
-      },
-      {
-        center: [cx, cy + ry * (1.06 + effCrownLift), cz - rz * 0.05],
-        rx: rx * 0.42 * vScale,
-        rz: rz * 0.44 * vScale,
-        exponent: 0.94,
-        twist: Math.PI,
-        vCoord: 1.0,
-        influences: headInf,
-      },
-    ];
+    const rawRings: LoftRing[] = isBovine
+      ? [
+          // Bovine poll & occiput crest shell — sits cleanly behind the brow/eyes and between the horn bases
+          {
+            center: [cx, cy + Math.min(backDrop, ry * 0.24), cz - rz * 0.36],
+            rx: rx * tight * Math.min(opts.sideFlare, 1.06) * 0.9,
+            rz: rz * tight * 0.72,
+            exponent: 0.88,
+            twist: Math.PI,
+            vCoord: 0.0,
+            profileMod: (theta) => {
+              const front = Math.max(0, Math.cos(theta));
+              const w = wave ? Math.sin(theta * 5) * wave : 0;
+              return 1 - Math.pow(front, 0.58) * 0.74 + w;
+            },
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + lerp(Math.min(backDrop, ry * 0.24), ry * 0.56, 0.56), cz - rz * 0.28],
+            rx: rx * tight * 0.92,
+            rz: rz * tight * 0.78,
+            exponent: 0.88,
+            twist: Math.PI,
+            vCoord: 0.36,
+            profileMod: (theta) => {
+              const front = Math.max(0, Math.cos(theta));
+              const w = wave ? Math.sin(theta * 5 + 0.8) * wave * 0.65 : 0;
+              return 1 - Math.pow(front, 0.6) * 0.64 + w;
+            },
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * 0.68, cz - rz * 0.16],
+            rx: rx * tight * 0.86,
+            rz: rz * tight * 0.82,
+            exponent: 0.86,
+            twist: Math.PI,
+            vCoord: 0.66,
+            profileMod: (theta) => {
+              const front = Math.max(0, Math.cos(theta));
+              return 1 - Math.pow(front, 0.78) * 0.28;
+            },
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * (0.86 + effCrownLift * 0.4), cz - rz * 0.14],
+            rx: rx * tight * 0.76,
+            rz: rz * tight * 0.76,
+            exponent: 0.86,
+            twist: Math.PI,
+            vCoord: 0.86,
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * (0.98 + effCrownLift * 0.85), cz - rz * 0.14],
+            rx: rx * 0.36 * vScale,
+            rz: rz * 0.38 * vScale,
+            exponent: 0.94,
+            twist: Math.PI,
+            vCoord: 1.0,
+            influences: headInf,
+          },
+        ]
+      : [
+          {
+            center: [cx, cy + backDrop, cz - rz * 0.14],
+            rx: rx * tight * opts.sideFlare,
+            rz: rz * tight * 0.98,
+            exponent: 0.9,
+            twist: Math.PI,
+            vCoord: 0.0,
+            profileMod: (theta) => {
+              const front = Math.max(0, Math.cos(theta));
+              const w = wave ? Math.sin(theta * 5) * wave : 0;
+              // Deeply recess front-facing hidden wall well behind facial eye sockets
+              return 1 - Math.pow(front, 0.72) * Math.max(frontOpen * 1.9, 0.44) + w;
+            },
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + lerp(backDrop, ry * 0.48, 0.55), cz - rz * 0.08],
+            rx: rx * tight * (1 + (opts.sideFlare - 1) * 0.55),
+            rz: rz * tight * 1.03,
+            exponent: 0.9,
+            twist: Math.PI,
+            vCoord: 0.34,
+            profileMod: (theta) => {
+              const front = Math.max(0, Math.cos(theta));
+              const w = wave ? Math.sin(theta * 5 + 0.8) * wave * 0.7 : 0;
+              // Keep upper orbital / cheek plane strictly clear of recessed eye sockets
+              return 1 - Math.pow(front, 0.72) * Math.max(frontOpen * 1.55, 0.36) + w;
+            },
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * 0.54, cz - rz * 0.03],
+            rx: rx * tight * 1.04,
+            rz: rz * tight * 1.04,
+            exponent: 0.88,
+            twist: Math.PI,
+            vCoord: 0.64,
+            profileMod: (theta) => 1 - Math.max(0, Math.cos(theta)) * 0.03,
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * (0.88 + effCrownLift * 0.45), cz - rz * 0.04],
+            rx: rx * tight * 0.95,
+            rz: rz * tight * 0.96,
+            exponent: 0.88,
+            twist: Math.PI,
+            vCoord: 0.86,
+            influences: headInf,
+          },
+          {
+            center: [cx, cy + ry * (1.06 + effCrownLift), cz - rz * 0.05],
+            rx: rx * 0.42 * vScale,
+            rz: rz * 0.44 * vScale,
+            exponent: 0.94,
+            twist: Math.PI,
+            vCoord: 1.0,
+            influences: headInf,
+          },
+        ];
 
     // Compress any scalp ring at or above the headgear rim strictly inside the hat cavity
     const capRings: LoftRing[] = isCrownCovered
@@ -843,12 +959,20 @@ export function buildHairGeometry(
             { center: [cx, cy - ry * (0.45 * len), cz - rz * 1.08], rx: rx * 0.84 * vScale, rz: ry * 0.34, exponent: 0.82, vCoord: 0.5, influences: headInf },
             { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.74 * vScale, rz: ry * 0.26, exponent: 0.85, vCoord: 1.0, influences: headInf },
           ]
-        : [
-            { center: [cx, cy + ry * 0.56, cz + rz * 0.52], rx: rx * 0.42 * vScale, rz: ry * 0.28, exponent: 0.78, vCoord: 0.0, influences: headInf },
-            { center: [cx, cy + ry * 1.18, cz + rz * 0.04], rx: rx * 0.64 * vScale, rz: ry * 0.36, exponent: 0.78, vCoord: 0.34, influences: headInf },
-            { center: [cx, cy + ry * 0.52, cz - rz * 0.98], rx: rx * 0.88 * vScale, rz: ry * 0.42, exponent: 0.82, vCoord: 0.68, influences: headInf },
-            { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.78 * vScale, rz: ry * 0.28, exponent: 0.85, vCoord: 1.0, influences: headInf },
-          ];
+        : isBovine
+          ? [
+              // Bovine/equine poll crest sweeping cleanly between horns and down the muscular neck
+              { center: [cx, cy + ry * 0.8, cz + rz * 0.32], rx: rx * 0.34 * vScale, rz: ry * 0.22, exponent: 0.8, vCoord: 0.0, influences: headInf },
+              { center: [cx, cy + ry * 1.06, cz - rz * 0.14], rx: rx * 0.54 * vScale, rz: ry * 0.32, exponent: 0.8, vCoord: 0.34, influences: headInf },
+              { center: [cx, cy + ry * 0.38, cz - rz * 1.02], rx: rx * 0.74 * vScale, rz: ry * 0.36, exponent: 0.82, vCoord: 0.68, influences: headInf },
+              { center: [cx, cy - ry * (1.05 * len), cz - rz * 1.18], rx: rx * 0.68 * vScale, rz: ry * 0.26, exponent: 0.85, vCoord: 1.0, influences: headInf },
+            ]
+          : [
+              { center: [cx, cy + ry * 0.56, cz + rz * 0.52], rx: rx * 0.42 * vScale, rz: ry * 0.28, exponent: 0.78, vCoord: 0.0, influences: headInf },
+              { center: [cx, cy + ry * 1.18, cz + rz * 0.04], rx: rx * 0.64 * vScale, rz: ry * 0.36, exponent: 0.78, vCoord: 0.34, influences: headInf },
+              { center: [cx, cy + ry * 0.52, cz - rz * 0.98], rx: rx * 0.88 * vScale, rz: ry * 0.42, exponent: 0.82, vCoord: 0.68, influences: headInf },
+              { center: [cx, cy - ry * (1.15 * len), cz - rz * 1.14], rx: rx * 0.78 * vScale, rz: ry * 0.28, exponent: 0.85, vCoord: 1.0, influences: headInf },
+            ];
       builder.addLoft({
         rings: maneRings,
         radialSegments: 8,
@@ -865,7 +989,7 @@ export function buildHairGeometry(
   // --- 2. INDEPENDENT SCULPTED CURVED BANGS / FRINGE (ZERO BOXES!) ---
   const resolvedBangs = resolveAutoBangs(f.bangsStyle, style);
   if (resolvedBangs !== 'none') {
-    buildSculptedBangs(resolvedBangs, addCurvedLock, cx, cy, cz, rx, ry, rz, vScale, len);
+    buildSculptedBangs(resolvedBangs, addCurvedLock, cx, cy, cz, rx, ry, rz, vScale, len, isBovine);
   }
 
   builder.endPart();
@@ -898,7 +1022,14 @@ function resolveAutoBangs(bangs: BangsStyle, hairStyle: HairStyle): Exclude<Bang
 
 function buildSculptedBangs(
   bangs: Exclude<BangsStyle, 'auto' | 'none'>,
-  addCurvedLock: (pts: Vec3[], rBase: number, rMid: number, rTip: number, flatZ?: number) => void,
+  addCurvedLock: (
+    pts: Vec3[],
+    rBase: number,
+    rMid: number,
+    rTip: number,
+    flatZ?: number,
+    isBovineForelock?: boolean,
+  ) => void,
   cx: number,
   cy: number,
   cz: number,
@@ -907,7 +1038,62 @@ function buildSculptedBangs(
   rz: number,
   vScale: number,
   len: number,
+  isBovine: boolean,
 ): void {
+  if (isBovine) {
+    // Sculpted bull/equine poll forelock centered between horns and strictly above the bull eyes & snout
+    const drop = ry * clamp(0.2 * len, 0.14, 0.28);
+    if (bangs === 'side_left' || bangs === 'side_right') {
+      const dir = bangs === 'side_right' ? 1 : -1;
+      for (let i = 0; i < 3; i++) {
+        const t = i / 2;
+        const sx = cx - dir * rx * 0.16 + dir * rx * t * 0.26;
+        const ex = cx + dir * rx * (0.1 + t * 0.34);
+        addCurvedLock(
+          [
+            [sx, cy + ry * 0.9, cz + rz * 0.14],
+            [lerp(sx, ex, 0.55), cy + ry * 0.82, cz + rz * 0.52],
+            [ex, cy + ry * 0.74 - drop, cz + rz * 0.6],
+          ],
+          rx * 0.13 * vScale,
+          rx * 0.1 * vScale,
+          rx * 0.025,
+          0.48,
+          true,
+        );
+      }
+      return;
+    }
+
+    const xs =
+      bangs === 'curtain'
+        ? [-0.28, 0.28]
+        : bangs === 'wispy'
+          ? [-0.3, -0.1, 0.1, 0.3]
+          : [-0.34, -0.12, 0.12, 0.34];
+    const isSpiky = bangs === 'spiky';
+    for (const f of xs) {
+      const arcZ = Math.cos(f * 1.15);
+      addCurvedLock(
+        [
+          [cx + f * rx * 0.7, cy + ry * 0.9, cz + rz * (0.14 * arcZ)],
+          [cx + f * rx * 0.92, cy + ry * (isSpiky ? 0.88 : 0.82), cz + rz * (0.54 * arcZ)],
+          [
+            cx + f * rx * (isSpiky ? 1.05 : 0.88),
+            cy + ry * (isSpiky ? 0.8 : 0.74) - drop,
+            cz + rz * ((isSpiky ? 0.68 : 0.6) * arcZ),
+          ],
+        ],
+        rx * (bangs === 'wispy' ? 0.095 : 0.135) * vScale,
+        rx * (bangs === 'wispy' ? 0.075 : 0.105) * vScale,
+        rx * 0.024,
+        0.48,
+        true,
+      );
+    }
+    return;
+  }
+
   const fDrop = ry * clamp(0.38 * len, 0.26, 0.56);
 
   if (bangs === 'full') {

@@ -255,6 +255,14 @@ export type FootwearStyle =
   | 'armored_boots'
   | 'hooves';
 
+export type FootType =
+  | 'human'
+  | 'cloven_hoof'
+  | 'horse_hoof'
+  | 'avian'
+  | 'webbed'
+  | 'beast_paw';
+
 export type GloveStyle = 'none' | 'fingerless' | 'leather_gloves' | 'bracers' | 'gauntlets';
 
 export type BeltStyle = 'none' | 'leather_belt' | 'utility_belt' | 'sash' | 'armor_tassets';
@@ -439,7 +447,14 @@ export interface ProportionsConfig {
   legLength: number; // 0.55..1.35
   legThickness: number; // 0.65..1.6
   footScale: number; // 0.75..1.4
+  footType?: FootType; // 'human' | 'cloven_hoof' | 'horse_hoof' | 'avian' | 'webbed' | 'beast_paw'
+  clawLength?: number; // 0..2.0 (avian & beast paw nail/talon length)
+  toeSpread?: number; // 0.6..1.5 (toe splay angle or cloven hoof cleft width)
+  hoofHeight?: number; // 0.7..1.5 (cloven/equine keratin hoof height)
+  webbingAmount?: number; // 0.3..1.2 (duck/webbed membrane depth)
   musculature: number; // 0..1
+  chestDefinition?: number; // 0..1 (sculpted pectoral cleavage & under-pec shadow)
+  abDefinition?: number; // 0..1 (sculpted 6-pack abdominal blocks / "gomos")
   adiposeVolume?: number; // 0..1 (independent body fat volume)
   abdomenProjection?: number; // 0..1.5 (independent anterior belly projection)
   bodyPlan?: BodyPlanId; // 'biped' | 'centaur' | 'arachnid' | 'serpentine' (R13)

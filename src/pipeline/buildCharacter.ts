@@ -115,6 +115,13 @@ function computeAtlasKey(def: CharacterDefinition): string {
     skinDetail: def.visual.skinDetail,
     style: def.style,
     facial: def.facial,
+    bodyAtlas: {
+      musculature: def.proportions.musculature,
+      chestDefinition: def.proportions.chestDefinition,
+      abDefinition: def.proportions.abDefinition,
+      adiposeVolume: def.proportions.adiposeVolume,
+      footType: def.proportions.footType,
+    },
   });
 }
 

@@ -3,7 +3,10 @@ import type {
   ClothPattern,
   EyewearStyle,
   FaceMaskStyle,
+  FootType,
+  FootwearStyle,
   HairStyle,
+  HeadFamily,
   HelmetStyle,
   ItemMaterialConfig,
   MaterialSlotId,
@@ -44,6 +47,14 @@ export function isFullHeadCovering(helmet: HelmetStyle): boolean {
   return getHeadgearCoverageMode(helmet) === 'full_head';
 }
 
+export function isFaceMaskBlockedByHeadFamily(headFamily?: HeadFamily): boolean {
+  return headFamily === 'bovine';
+}
+
+export function isHairBlockedByHeadFamily(headFamily?: HeadFamily): boolean {
+  return headFamily === 'bovine';
+}
+
 export interface HeadSlotLocks {
   fullHeadActive: boolean;
   eyewearLocked: boolean;
@@ -52,37 +63,117 @@ export interface HeadSlotLocks {
   hairLocked: boolean;
   facialHairLocked: boolean;
   reason: string | null;
+  faceMaskReason: string | null;
+  hairReason: string | null;
 }
 
 /**
- * Returns which head-mounted slots are blocked by the currently equipped headgear.
+ * Returns which head-mounted slots are blocked by the currently equipped headgear
+ * or head morphology (e.g., bovine/horse/minotaur heads block face masks and scalp hair).
  */
-export function getHeadSlotLocks(style: Pick<StyleConfig, 'helmet'>): HeadSlotLocks {
+export function getHeadSlotLocks(
+  style: Pick<StyleConfig, 'helmet'>,
+  headFamily?: HeadFamily,
+): HeadSlotLocks {
   const full = isFullHeadCovering(style.helmet);
+  const snoutBlocked = isFaceMaskBlockedByHeadFamily(headFamily);
+  const hairBlockedByHead = isHairBlockedByHeadFamily(headFamily);
   const helmetLabel =
     style.helmet === 'helmet_sci_fi' ? 'Capacete Sci-Fi' : 'Elmo fechado';
+  const helmetReason = full
+    ? `Bloqueado pelo ${helmetLabel} (cobre toda a cabeça).`
+    : null;
+  const faceMaskReason = full
+    ? helmetReason
+    : snoutBlocked
+      ? 'Bloqueado na cabeça bovina / equina (focinho longo incompatível com máscara).'
+      : null;
+  const hairReason = full
+    ? helmetReason
+    : hairBlockedByHead
+      ? 'Bloqueado na cabeça bovina / cavalo / minotauro (impede clipping e sobreposição geométrica).'
+      : null;
   return {
     fullHeadActive: full,
     eyewearLocked: full,
-    faceMaskLocked: full,
+    faceMaskLocked: full || snoutBlocked,
     earringsLocked: full,
-    hairLocked: full,
+    hairLocked: full || hairBlockedByHead,
     facialHairLocked: full,
-    reason: full
-      ? `Bloqueado pelo ${helmetLabel} (cobre toda a cabeça).`
-      : null,
+    reason: helmetReason,
+    faceMaskReason,
+    hairReason,
   };
 }
 
 /**
- * Enforces headgear exclusivity constraints in-place on a mutable CharacterDefinition draft.
- * When a full-head helmet is equipped, eyewear, face masks, and earrings are automatically cleared.
+ * Resolves the active anatomical foot type, staying backward-compatible with legacy footwear='hooves'.
+ */
+export function resolveEffectiveFootType(
+  def: Pick<CharacterDefinition, 'proportions' | 'style'>,
+): FootType {
+  if (def.proportions.footType) return def.proportions.footType;
+  if (def.style.footwear === 'hooves') return 'cloven_hoof';
+  return 'human';
+}
+
+/**
+ * Returns which FootwearStyle options are physically compatible with each anatomical FootType.
+ */
+export function getAllowedFootwearForFootType(footType: FootType): readonly FootwearStyle[] {
+  switch (footType) {
+    case 'human':
+      return ['none', 'boots', 'tall_boots', 'sneakers', 'shoes', 'sandals', 'armored_boots', 'hooves'];
+    case 'cloven_hoof':
+    case 'horse_hoof':
+    case 'avian':
+    case 'webbed':
+      return ['none', 'armored_boots'];
+    case 'beast_paw':
+      return ['none', 'sandals', 'armored_boots'];
+  }
+}
+
+export function isFootwearAllowedForFootType(footType: FootType, footwear: FootwearStyle): boolean {
+  return getAllowedFootwearForFootType(footType).includes(footwear);
+}
+
+export function getFootwearRestrictionNote(footType: FootType): string | null {
+  switch (footType) {
+    case 'human':
+      return null;
+    case 'cloven_hoof':
+      return 'Patas bovinas aceitam apenas cascos naturais ou grevas/caneleiras metálicas acima do casco.';
+    case 'horse_hoof':
+      return 'Cascos equinos aceitam apenas cascos naturais ou grevas/caneleiras metálicas acima do casco.';
+    case 'avian':
+      return 'Patas de ave aceitam apenas garras livres ou grevas/caneleiras na canela.';
+    case 'webbed':
+      return 'Patas palmípedes (pato) aceitam apenas pés livres ou grevas/caneleiras na canela.';
+    case 'beast_paw':
+      return 'Patas de fera aceitam apenas patas livres, faixas/sandálias ou grevas/caneleiras.';
+  }
+}
+
+/**
+ * Enforces headgear, bovine snout mask, and foot-type footwear compatibility constraints in-place.
  */
 export function enforceHeadgearConstraints(draft: CharacterDefinition): void {
   if (isFullHeadCovering(draft.style.helmet)) {
     draft.style.eyewear = 'none';
     draft.style.faceMask = 'none';
     draft.style.earrings = 'none';
+  }
+  if (isFaceMaskBlockedByHeadFamily(draft.facial.headFamily)) {
+    draft.style.faceMask = 'none';
+  }
+  if (isHairBlockedByHeadFamily(draft.facial.headFamily)) {
+    draft.facial.hairStyle = 'none';
+    draft.facial.bangsStyle = 'none';
+  }
+  const footType = resolveEffectiveFootType(draft);
+  if (!isFootwearAllowedForFootType(footType, draft.style.footwear)) {
+    draft.style.footwear = 'none';
   }
 }
 

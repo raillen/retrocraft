@@ -352,9 +352,13 @@ export class StudioViewport {
     this.character = built;
     this.scene.add(built.rootGroup);
 
-    // Scale contact shadow gently to character footprint
+    // Scale contact shadow gently to character footprint (wider for quadruped/arachnid/serpentine)
+    const bodyPlan = asset.morphology.capabilities.bodyPlan ?? 'biped';
     const footScale = Math.max(0.75, Math.min(1.5, asset.morphology.metrics.totalHeight / 1.75));
-    this.contactShadow.scale.set(footScale, footScale, 1);
+    const shadowX = bodyPlan === 'arachnid' ? footScale * 1.65 : bodyPlan === 'centaur' ? footScale * 1.15 : footScale;
+    const shadowY = bodyPlan === 'biped' ? footScale : footScale * 1.75;
+    this.contactShadow.scale.set(shadowX, shadowY, 1);
+    this.contactShadow.position.z = bodyPlan === 'biped' ? 0 : -0.25 * footScale;
 
     // Setup AnimationMixer
     this.mixer = new THREE.AnimationMixer(built.rootGroup);
@@ -505,37 +509,44 @@ export class StudioViewport {
 
   public setCameraPreset(preset: CameraPresetId): void {
     const hasHorns = this.currentAsset?.morphology.capabilities.hasHorns ?? false;
+    const isBovine = this.currentAsset?.definition.facial.headFamily === 'bovine';
+    const bodyPlan = this.currentAsset?.morphology.capabilities.bodyPlan ?? 'biped';
+    const isNonBiped = bodyPlan !== 'biped';
     const baseH = this.currentAsset?.morphology.metrics.totalHeight ?? 1.8;
-    const totalH = hasHorns ? baseH * 1.14 : baseH;
-    const midY = totalH * 0.51;
+    const totalH = hasHorns ? baseH * (isBovine ? 1.24 : 1.16) : baseH;
+    const midY = bodyPlan === 'arachnid' ? totalH * 0.45 : totalH * 0.52;
+    const targetZ = bodyPlan === 'arachnid' ? -0.18 : isNonBiped ? -0.26 : 0;
     const aspect = Math.max(0.4, this.camera.aspect || 1.4);
     const portraitBoost = aspect < 0.85 ? 0.95 / aspect : 1.0;
-    const dist = Math.max(2.3, totalH * 1.98 * portraitBoost);
+    const planZoom = bodyPlan === 'arachnid' ? 1.44 : isNonBiped ? 1.24 : 1.0;
+    const dist = Math.max(2.3, totalH * 1.98 * portraitBoost * planZoom);
 
     switch (preset) {
       case 'front':
-        this.controls.target.set(0, midY, 0);
-        this.camera.position.set(0, midY + 0.14, dist);
+        this.controls.target.set(0, midY, targetZ);
+        this.camera.position.set(0, midY + 0.14, targetZ + dist);
         break;
       case 'side':
-        this.controls.target.set(0, midY, 0);
-        this.camera.position.set(dist, midY + 0.12, 0);
+        this.controls.target.set(0, midY, targetZ);
+        this.camera.position.set(dist, midY + 0.12, targetZ);
         break;
       case 'back':
-        this.controls.target.set(0, midY, 0);
-        this.camera.position.set(0, midY + 0.14, -dist);
+        this.controls.target.set(0, midY, targetZ);
+        this.camera.position.set(0, midY + 0.14, targetZ - dist);
         break;
       case 'face': {
         const headY = this.currentAsset?.morphology.metrics.headCenterY ?? totalH * 0.84;
         const headR = this.currentAsset?.morphology.metrics.headRadiusY ?? 0.18;
-        this.controls.target.set(0, headY + headR * 0.04, 0.04);
-        this.camera.position.set(headR * 0.72, headY + headR * 0.1, Math.max(0.68, headR * 4.2));
+        const faceLift = hasHorns && isBovine ? headR * 0.44 : headR * 0.04;
+        const faceDist = hasHorns && isBovine ? Math.max(1.48, headR * 8.2) : Math.max(0.68, headR * 4.2);
+        this.controls.target.set(0, headY + faceLift, 0.04);
+        this.camera.position.set(headR * (isBovine ? 2.1 : 0.72), headY + faceLift + headR * 0.14, faceDist);
         break;
       }
       case 'three_quarter':
       default:
-        this.controls.target.set(0, midY, 0);
-        this.camera.position.set(dist * 0.46, midY + totalH * 0.14, dist * 0.89);
+        this.controls.target.set(0, midY, targetZ);
+        this.camera.position.set(dist * 0.52, midY + totalH * 0.16, targetZ + dist * 0.86);
         break;
     }
     this.controls.update();
