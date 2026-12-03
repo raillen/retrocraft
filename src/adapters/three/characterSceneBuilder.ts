@@ -1,9 +1,10 @@
 import * as THREE from 'three';
+import { resolveCapsuleBoneIndex } from '../../collision/poseCollision';
 import type {
   AnimationClipId,
   BakedAnimationClip,
   BuiltCharacterAsset,
-  ResolvedMorphology,
+  ProceduralAtlasData,
 } from '../../domain/types';
 import {
   createAtlasCanvasTexture,
@@ -21,16 +22,23 @@ export interface BuiltThreeCharacter {
   materialBundle: RetroMaterialBundle;
   texture: THREE.Texture;
   blinkTexture: THREE.DataTexture;
-  wireframeMesh: THREE.LineSegments;
+  wireframeMesh: THREE.SkinnedMesh;
   skeletonHelper: THREE.SkeletonHelper;
-  socketGroup: THREE.Group;
+  socketNodes: Map<string, THREE.Object3D>;
+  socketGizmos: THREE.Mesh[];
+  colliderMeshes: THREE.Mesh[];
+  setSocketsVisible: (visible: boolean) => void;
+  setCollidersVisible: (visible: boolean) => void;
+  updateAtlasTextures: (atlas: ProceduralAtlasData, nearestFilter: boolean) => void;
+  removeDiagnosticOverlays: () => void;
   clips: Record<AnimationClipId, THREE.AnimationClip>;
   dispose: () => void;
 }
 
 /**
  * Converts a pure BuiltCharacterAsset into a live Three.js SkinnedMesh,
- * Skeleton, AnimationClips, named Socket nodes, and diagnostic overlays.
+ * Skeleton, AnimationClips, bone-parented named Socket nodes (R3),
+ * animated SkinnedMesh wireframe, and bone-parented collision capsule overlays (R10).
  */
 export function buildThreeCharacter(
   asset: BuiltCharacterAsset,
@@ -53,24 +61,26 @@ export function buildThreeCharacter(
 
   // 2. Material, procedural atlas texture & animated blink face map
   const nearest = definition.visual.shader.enabled && definition.visual.shader.nearestFilter;
-  const texture = useCanvasTextureForExport
+  let activeTexture: THREE.Texture = useCanvasTextureForExport
     ? createAtlasCanvasTexture(atlas, nearest)
     : createAtlasDataTexture(atlas, nearest);
-  const blinkTexture = createBlinkFaceDataTexture(atlas.blinkFace, nearest);
+  let activeBlinkTexture: THREE.DataTexture = createBlinkFaceDataTexture(atlas.blinkFace, nearest);
 
   const materialBundle = createRetroCharacterMaterial(
-    texture,
-    blinkTexture,
+    activeTexture,
+    activeBlinkTexture,
     definition.visual.shader,
     fogHex,
     atlas.hasAlphaCutout,
   );
 
   // 3. Three.js Bone hierarchy matching compiledSkel exactly
+  const boneById = new Map<string, THREE.Bone>();
   const threeBones: THREE.Bone[] = compiledSkel.bones.map((b) => {
     const bone = new THREE.Bone();
     bone.name = sanitizeTrackName(b.id);
     bone.position.set(b.localPosition[0], b.localPosition[1], b.localPosition[2]);
+    boneById.set(b.id, bone);
     return bone;
   });
 
@@ -96,31 +106,113 @@ export function buildThreeCharacter(
   rootGroup.name = 'RetroCraftCharacterRoot';
   rootGroup.add(skinnedMesh);
 
+  // 5. R3: Bone-parented Named Socket Empties + animated visual gizmos
+  const socketNodes = new Map<string, THREE.Object3D>();
+  const socketGizmos: THREE.Mesh[] = [];
+  const socketGizmoGeo = new THREE.SphereGeometry(0.022, 8, 6);
+  const socketOccupiedMat = new THREE.MeshBasicMaterial({ color: 0x0f6858, depthTest: false });
+  const socketFreeMat = new THREE.MeshBasicMaterial({ color: 0xd97706, depthTest: false });
+
+  for (const sock of morphology.sockets) {
+    const ownerBoneIdx = compiledSkel.idToIndex[sock.boneId];
+    const ownerBoneSpec =
+      ownerBoneIdx !== undefined ? compiledSkel.bones[ownerBoneIdx] : compiledSkel.bones[0];
+    const parentBone = boneById.get(sock.boneId) ?? rootBone;
+
+    const localX = sock.position[0] - ownerBoneSpec.head[0];
+    const localY = sock.position[1] - ownerBoneSpec.head[1];
+    const localZ = sock.position[2] - ownerBoneSpec.head[2];
+
+    const empty = new THREE.Object3D();
+    empty.name = `socket_${sock.id.replace(/[:/]/g, '_')}`;
+    empty.position.set(localX, localY, localZ);
+    empty.userData = {
+      socketId: sock.id,
+      role: sock.role,
+      ownerNodeId: sock.ownerNodeId,
+      boneId: sock.boneId,
+      outward: [...sock.outward],
+    };
+    parentBone.add(empty);
+    socketNodes.set(sock.id, empty);
+
+    const isOccupied = sock.occupants.length > 0;
+    const marker = new THREE.Mesh(
+      socketGizmoGeo,
+      isOccupied ? socketOccupiedMat : socketFreeMat,
+    );
+    marker.name = `socket_gizmo_${sock.id.replace(/[:/]/g, '_')}`;
+    marker.visible = false;
+    marker.renderOrder = 10;
+    empty.add(marker);
+    socketGizmos.push(marker);
+  }
+
+  // 5b. R10: Bone-parented anatomical Collision Capsule Inspector meshes
+  const colliderMeshes: THREE.Mesh[] = [];
+  const colliderGeos: THREE.BufferGeometry[] = [];
+  const colliderMat = new THREE.MeshBasicMaterial({
+    color: 0x0284c7,
+    wireframe: true,
+    transparent: true,
+    opacity: 0.48,
+    depthTest: false,
+  });
+  const upAxis = new THREE.Vector3(0, 1, 0);
+
+  for (const cap of morphology.capsules) {
+    const ownerBoneIdx = resolveCapsuleBoneIndex(cap, compiledSkel);
+    const ownerBoneSpec = compiledSkel.bones[ownerBoneIdx] ?? compiledSkel.bones[0];
+    const parentBone = threeBones[ownerBoneIdx] ?? rootBone;
+
+    const la = new THREE.Vector3(
+      cap.a[0] - ownerBoneSpec.head[0],
+      cap.a[1] - ownerBoneSpec.head[1],
+      cap.a[2] - ownerBoneSpec.head[2],
+    );
+    const lb = new THREE.Vector3(
+      cap.b[0] - ownerBoneSpec.head[0],
+      cap.b[1] - ownerBoneSpec.head[1],
+      cap.b[2] - ownerBoneSpec.head[2],
+    );
+    const diff = lb.clone().sub(la);
+    const segLen = diff.length();
+    const mid = la.clone().add(lb).multiplyScalar(0.5);
+
+    const capGeo = new THREE.CapsuleGeometry(cap.radius, Math.max(0.001, segLen), 4, 10);
+    colliderGeos.push(capGeo);
+    const capMesh = new THREE.Mesh(capGeo, colliderMat);
+    capMesh.name = `collider_gizmo_${cap.id}`;
+    capMesh.position.copy(mid);
+    if (segLen > 1e-5) {
+      const dir = diff.clone().normalize();
+      capMesh.quaternion.setFromUnitVectors(upAxis, dir);
+    }
+    capMesh.visible = false;
+    capMesh.renderOrder = 9;
+    parentBone.add(capMesh);
+    colliderMeshes.push(capMesh);
+  }
+
   rootGroup.updateMatrixWorld(true);
   skinnedMesh.bind(skeleton);
 
-  // 5. Named Socket Empties (attached to scene for ADR-07 GLB export & inspection)
-  const socketsExportGroup = new THREE.Group();
-  socketsExportGroup.name = 'Sockets';
-  for (const sock of morphology.sockets) {
-    const empty = new THREE.Object3D();
-    empty.name = `socket_${sock.id.replace(/[:/]/g, '_')}`;
-    empty.position.set(sock.position[0], sock.position[1], sock.position[2]);
-    socketsExportGroup.add(empty);
-  }
-  rootGroup.add(socketsExportGroup);
-
-  // 6. Wireframe diagnostic overlay (static bind mesh overlay; updates neatly on rebuild)
-  const wireGeo = new THREE.WireframeGeometry(geometry);
-  const wireMat = new THREE.LineBasicMaterial({
+  // 6. R10: Live animated SkinnedMesh wireframe overlay (shares geometry + skeleton, zero extra buffers!)
+  const wireMat = new THREE.MeshBasicMaterial({
     color: 0x0f6858,
+    wireframe: true,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.34,
     depthTest: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
-  const wireframeMesh = new THREE.LineSegments(wireGeo, wireMat);
+  const wireframeMesh = new THREE.SkinnedMesh(geometry, wireMat);
   wireframeMesh.visible = false;
   wireframeMesh.name = 'WireframeOverlay';
+  wireframeMesh.frustumCulled = false;
+  wireframeMesh.bind(skeleton, skinnedMesh.bindMatrix);
   rootGroup.add(wireframeMesh);
 
   // 7. Skeleton Helper overlay
@@ -133,48 +225,81 @@ export function buildThreeCharacter(
   skelMat.opacity = 0.85;
   rootGroup.add(skeletonHelper);
 
-  // 8. Visual Socket Markers overlay
-  const socketGroup = createSocketGizmoGroup(morphology);
-  socketGroup.visible = false;
-  rootGroup.add(socketGroup);
+  const setSocketsVisible = (visible: boolean) => {
+    for (const marker of socketGizmos) {
+      marker.visible = visible;
+    }
+  };
 
-  // 9. Convert BakedAnimationClips to Three.js AnimationClips
+  const setCollidersVisible = (visible: boolean) => {
+    for (const capMesh of colliderMeshes) {
+      capMesh.visible = visible;
+    }
+  };
+
+  const removeDiagnosticOverlays = () => {
+    rootGroup.remove(wireframeMesh);
+    rootGroup.remove(skeletonHelper);
+    for (const marker of socketGizmos) {
+      marker.parent?.remove(marker);
+    }
+    for (const capMesh of colliderMeshes) {
+      capMesh.parent?.remove(capMesh);
+    }
+  };
+
+  // 8. Convert BakedAnimationClips to Three.js AnimationClips
   const clips = {} as Record<AnimationClipId, THREE.AnimationClip>;
   for (const clipId of ['rest', 'idle', 'walk', 'run', 'jump'] as AnimationClipId[]) {
     clips[clipId] = convertBakedClip(asset.clips[clipId]);
   }
 
-  const dispose = () => {
-    geometry.dispose();
-    wireGeo.dispose();
-    wireMat.dispose();
-    texture.dispose();
-    blinkTexture.dispose();
-    materialBundle.material.dispose();
-    skeleton.dispose();
-    socketGroup.traverse((obj) => {
-      if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
-        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-        else obj.material.dispose();
-      }
-    });
-  };
-
-  return {
+  const builtHandle: BuiltThreeCharacter = {
     rootGroup,
     skinnedMesh,
     skeleton,
     rootBone,
     materialBundle,
-    texture,
-    blinkTexture,
+    texture: activeTexture,
+    blinkTexture: activeBlinkTexture,
     wireframeMesh,
     skeletonHelper,
-    socketGroup,
+    socketNodes,
+    socketGizmos,
+    colliderMeshes,
+    setSocketsVisible,
+    setCollidersVisible,
+    updateAtlasTextures: (nextAtlas: ProceduralAtlasData, nearestFilter: boolean) => {
+      const nextTex = createAtlasDataTexture(nextAtlas, nearestFilter);
+      const nextBlink = createBlinkFaceDataTexture(nextAtlas.blinkFace, nearestFilter);
+      const oldTex = activeTexture;
+      const oldBlink = activeBlinkTexture;
+      activeTexture = nextTex;
+      activeBlinkTexture = nextBlink;
+      builtHandle.texture = nextTex;
+      builtHandle.blinkTexture = nextBlink;
+      materialBundle.updateMaps(nextTex, nextBlink);
+      oldTex.dispose();
+      oldBlink.dispose();
+    },
+    removeDiagnosticOverlays,
     clips,
-    dispose,
+    dispose: () => {
+      geometry.dispose();
+      wireMat.dispose();
+      activeTexture.dispose();
+      activeBlinkTexture.dispose();
+      materialBundle.material.dispose();
+      skeleton.dispose();
+      socketGizmoGeo.dispose();
+      socketOccupiedMat.dispose();
+      socketFreeMat.dispose();
+      colliderMat.dispose();
+      for (const cg of colliderGeos) cg.dispose();
+    },
   };
+
+  return builtHandle;
 }
 
 function sanitizeTrackName(boneId: string): string {
@@ -199,22 +324,4 @@ function convertBakedClip(clip: BakedAnimationClip): THREE.AnimationClip {
     );
   });
   return new THREE.AnimationClip(clip.id, clip.duration, tracks);
-}
-
-function createSocketGizmoGroup(morph: ResolvedMorphology): THREE.Group {
-  const group = new THREE.Group();
-  group.name = 'SocketGizmos';
-
-  const sphereGeo = new THREE.SphereGeometry(0.022, 8, 6);
-  const occupiedMat = new THREE.MeshBasicMaterial({ color: 0x0f6858, depthTest: false });
-  const freeMat = new THREE.MeshBasicMaterial({ color: 0xd97706, depthTest: false });
-
-  for (const sock of morph.sockets) {
-    const isOccupied = sock.occupants.length > 0;
-    const marker = new THREE.Mesh(sphereGeo, isOccupied ? occupiedMat : freeMat);
-    marker.position.set(sock.position[0], sock.position[1], sock.position[2]);
-    marker.renderOrder = 10;
-    group.add(marker);
-  }
-  return group;
 }

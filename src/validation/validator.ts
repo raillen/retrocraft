@@ -1,4 +1,7 @@
+import { evaluatePoseCollisions } from '../collision/poseCollision';
 import type {
+  AnimationClipId,
+  BakedAnimationClip,
   CompiledSkeleton,
   ModelingTierDefinition,
   ProceduralMeshData,
@@ -17,6 +20,7 @@ export function validateBuiltAsset(
   morph: ResolvedMorphology,
   profile: RenderProfileDefinition,
   modelingTier?: ModelingTierDefinition,
+  clips?: Partial<Record<AnimationClipId, BakedAnimationClip>>,
 ): ValidationReport {
   const issues: ValidationIssue[] = [];
   let nonFiniteValues = 0;
@@ -173,6 +177,32 @@ export function validateBuiltAsset(
     });
   }
 
+  // 7. Headless rest & posed garment-vs-body collision check (Spec R1)
+  const poseCollision = evaluatePoseCollisions(mesh, morph, skeleton, clips);
+  const maxMm = (poseCollision.maxPenetrationMeters * 1000).toFixed(1);
+  if (poseCollision.severeConflictCount > 0) {
+    issues.push({
+      id: 'pose-collision-warn',
+      severity: 'warning',
+      category: 'collision',
+      message: `Colisão em pose (${poseCollision.evaluatedClips.length} clipes): ${poseCollision.severeConflictCount} conflito(s) acima de 28 mm (máx. ${maxMm} mm).`,
+    });
+  } else if (poseCollision.warningConflictCount > 0) {
+    issues.push({
+      id: 'pose-collision-info',
+      severity: 'info',
+      category: 'collision',
+      message: `Colisão em pose (${poseCollision.evaluatedClips.length} clipes): folga justa em ${poseCollision.warningConflictCount} zona(s) (máx. ${maxMm} mm).`,
+    });
+  } else {
+    issues.push({
+      id: 'pose-collision-ok',
+      severity: 'pass',
+      category: 'collision',
+      message: `Colisão em pose validada (${poseCollision.evaluatedClips.length} clipes, ${poseCollision.sampledFrames} quadros · máx. ${maxMm} mm).`,
+    });
+  }
+
   const errorCount = issues.filter((i) => i.severity === 'error').length;
   const warningCount = issues.filter((i) => i.severity === 'warning').length;
   const estimatedMeshBytes =
@@ -199,6 +229,7 @@ export function validateBuiltAsset(
     maxBoneInfluences,
     degenerateTriangles,
     nonFiniteValues,
+    poseCollision,
     issues,
   };
 }

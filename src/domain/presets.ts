@@ -163,6 +163,8 @@ function defaultProportions(over: Partial<ProportionsConfig> = {}): ProportionsC
     legThickness: 1.0,
     footScale: 1.0,
     musculature: 0.35,
+    adiposeVolume: 0.2,
+    abdomenProjection: 0.15,
     postureLean: 0.03,
     ...over,
   };

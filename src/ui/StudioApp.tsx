@@ -20,6 +20,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Shield,
   Shirt,
   Shuffle,
   SlidersHorizontal,
@@ -137,6 +138,7 @@ export const StudioApp: React.FC = () => {
   const [showWireframe, setShowWireframe] = useState(false);
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [showSockets, setShowSockets] = useState(false);
+  const [showColliders, setShowColliders] = useState(false);
   const [autoRotate, setAutoRotate] = useState(false);
   const [lightingPreset, setLightingPreset] = useState<LightingPresetId>('studio');
   const [transparentBg, setTransparentBg] = useState(false);
@@ -314,6 +316,7 @@ export const StudioApp: React.FC = () => {
       showWireframe,
       showSkeleton,
       showSockets,
+      showColliders,
       autoRotate,
       clipId,
       isPlaying,
@@ -346,6 +349,7 @@ export const StudioApp: React.FC = () => {
       showWireframe,
       showSkeleton,
       showSockets,
+      showColliders,
       autoRotate,
       clipId,
       isPlaying,
@@ -359,6 +363,7 @@ export const StudioApp: React.FC = () => {
     showWireframe,
     showSkeleton,
     showSockets,
+    showColliders,
     autoRotate,
     clipId,
     isPlaying,
@@ -783,6 +788,20 @@ export const StudioApp: React.FC = () => {
                 }`}
               >
                 <Crosshair className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowColliders((v) => !v)}
+                aria-pressed={showColliders}
+                title="Exibir cápsulas de colisão anatômicas"
+                aria-label="Alternar visualização de cápsulas de colisão"
+                className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
+                  showColliders
+                    ? 'bg-[#0f6858]/12 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
               </button>
             </div>
 

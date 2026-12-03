@@ -5,6 +5,7 @@ import {
 } from '../domain/presets';
 import type {
   AnatomyNode,
+  BodyPlanId,
   BoneSpec,
   CapsuleCollider,
   CharacterDefinition,
@@ -15,6 +16,7 @@ import type {
   Vec3,
 } from '../domain/types';
 import { add3, clamp, normalize3, scale3, sub3 } from '../geometry/math';
+import { resolveAnatomicalSurface } from './anatomicalSurface';
 
 /**
  * Resolves the typed anatomy node graph (ADR-01) into:
@@ -28,10 +30,12 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const p = def.proportions;
   const f = def.facial;
   const s = def.style;
+  const bodyPlan: BodyPlanId = p.bodyPlan ?? 'biped';
 
   // Base vertical budget derived from height & headScale so chibi/bighead/heroic
   // maintain believable center of gravity and ground contact at y = 0.
   const totalHeight = clamp(p.height, 0.95, 2.55);
+  const scaleH = totalHeight / 1.75;
   const baseHeadH = clamp((totalHeight / 7.2) * p.headScale, 0.16, totalHeight * 0.44);
   const bodyAvailH = Math.max(totalHeight - baseHeadH, totalHeight * 0.5);
 
@@ -46,11 +50,6 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const neckHeight = Math.max(rawTorsoH * 0.115 * clamp(p.neckLength ?? 1, 0.65, 1.45), 0.042);
   const torsoTopY = pelvisY + torsoHeight;
   const leanZ = p.postureLean * torsoHeight * 0.38;
-
-  const chestHalfW = clamp(0.165 * (totalHeight / 1.75) * p.shoulderWidth, 0.09, 0.42);
-  const chestHalfD = clamp(0.108 * (totalHeight / 1.75) * p.chestDepth, 0.07, 0.28);
-  const waistHalfW = clamp(0.122 * (totalHeight / 1.75) * p.waistWidth, 0.075, 0.32);
-  const hipHalfW = clamp(0.135 * (totalHeight / 1.75) * p.hipWidth, 0.08, 0.34);
 
   const headRadiusY = baseHeadH * 0.5 * clamp(f.headLength ?? 1, 0.8, 1.25);
   const headRadiusX =
@@ -72,6 +71,18 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       ? 0.94 + f.snoutLength * 0.18
       : 0.86 + f.snoutLength * 0.08);
   const headCenterY = torsoTopY + neckHeight + headRadiusY * 0.82;
+
+  const surface = resolveAnatomicalSurface(def, {
+    totalHeight,
+    pelvisY,
+    torsoTopY,
+    headRadiusX,
+  });
+  const chestHalfW = surface.chestW;
+  const chestHalfD = surface.chestD;
+  const waistHalfW = surface.waistW;
+  const hipHalfW = surface.hipW;
+  const hipHalfD = surface.hipD;
 
   const sockets: SocketDefinition[] = [];
   const socketMap: Record<string, SocketDefinition> = {};
@@ -137,8 +148,6 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     },
   );
 
-  const hipHalfD = clamp(0.098 * (totalHeight / 1.75) * (0.8 + p.chestDepth * 0.2), 0.065, 0.25);
-
   capsules.push(
     {
       id: 'cap_pelvis',
@@ -156,10 +165,11 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     },
   );
 
-  // Register torso sockets dynamically (ADR-01: explicit typed sockets)
+  // Register torso sockets dynamically (ADR-01 + R3 bone-parented sockets)
   registerSocket({
     id: 'torso_main:neck',
     ownerNodeId: 'torso_main',
+    boneId: 'torso_main/chest',
     role: 'neck',
     side: 'center',
     position: neckBasePos,
@@ -185,6 +195,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     registerSocket({
       id: `torso_main:shoulder_${tag}`,
       ownerNodeId: 'torso_main',
+      boneId: 'torso_main/chest',
       role: 'shoulder',
       side,
       position: [sign * chestHalfW * 1.02, shoulderY, shoulderZ],
@@ -195,12 +206,13 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       allowedFamilies: ['arm'],
       capacity: 1,
       connectionMode: 'continuous_bridge',
-      radius: chestHalfD * 0.56 * p.armThickness,
+      radius: chestHalfD * 0.56 * p.armThickness * surface.armAdiposeMult,
     });
 
     registerSocket({
       id: `torso_main:shoulder_aux_${tag}`,
       ownerNodeId: 'torso_main',
+      boneId: 'torso_main/spine',
       role: 'shoulder_aux',
       side,
       position: [sign * (waistHalfW * 0.55 + chestHalfW * 0.45), shoulderAuxY, shoulderAuxZ + 0.012],
@@ -211,15 +223,19 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       allowedFamilies: ['arm'],
       capacity: 1,
       connectionMode: 'continuous_bridge',
-      radius: chestHalfD * 0.48 * p.armThickness,
+      radius: chestHalfD * 0.48 * p.armThickness * surface.armAdiposeMult,
     });
 
     registerSocket({
       id: `torso_main:hip_${tag}`,
       ownerNodeId: 'torso_main',
+      boneId: 'torso_main/pelvis',
       role: 'hip',
       side,
-      position: [sign * hipHalfW * 0.62, pelvisY + 0.01, 0],
+      position:
+        bodyPlan === 'centaur'
+          ? [sign * hipHalfW * 0.92, pelvisY - 0.045 * scaleH, 0.055 * scaleH]
+          : [sign * hipHalfW * 0.62, pelvisY + 0.01, 0],
       outward: [sign * 0.08, -1, 0],
       tangent: [0, 0, 1],
       normal: [sign, 0, 0],
@@ -227,12 +243,13 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       allowedFamilies: ['leg'],
       capacity: 1,
       connectionMode: 'continuous_bridge',
-      radius: hipHalfW * 0.48 * p.legThickness,
+      radius: hipHalfW * 0.48 * p.legThickness * surface.legAdiposeMult,
     });
 
     registerSocket({
       id: `torso_main:pauldron_${tag}`,
       ownerNodeId: 'torso_main',
+      boneId: 'torso_main/chest',
       role: 'pauldron_mount',
       side,
       position: [sign * chestHalfW * 1.12, shoulderY + 0.03, shoulderZ],
@@ -247,9 +264,157 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     });
   }
 
+  // --- 1b. Non-biped Lower Chassis Bones & Sockets (R13: Centaur / Arachnid / Serpentine) ---
+  const serpentBoneIds: string[] = [];
+  let tailMountPos: Vec3 = [0, pelvisY + torsoHeight * 0.08, -chestHalfD * 0.82];
+  let tailMountBoneId = 'torso_main/pelvis';
+
+  if (bodyPlan === 'centaur') {
+    const hindStart: Vec3 = [0, pelvisY - 0.04 * scaleH, -0.04 * scaleH];
+    const hindEnd: Vec3 = [0, pelvisY - 0.05 * scaleH, -0.66 * scaleH];
+    bones.push({
+      id: 'torso_main/hind_pelvis',
+      parentId: 'torso_main/pelvis',
+      nodeId: 'torso_main',
+      role: 'hind_pelvis',
+      side: 'center',
+      head: hindStart,
+      tail: hindEnd,
+      chainIndex: 1,
+    });
+    capsules.push({
+      id: 'cap_hind_pelvis',
+      nodeId: 'torso_main',
+      a: hindStart,
+      b: hindEnd,
+      radius: Math.max(hipHalfW * 0.96, 0.14 * scaleH),
+    });
+    for (const side of ['left', 'right'] as const) {
+      const sign = side === 'left' ? 1 : -1;
+      const tag = side === 'left' ? 'l' : 'r';
+      registerSocket({
+        id: `torso_main:hind_hip_${tag}`,
+        ownerNodeId: 'torso_main',
+        boneId: 'torso_main/hind_pelvis',
+        role: 'hind_hip',
+        side,
+        position: [sign * hipHalfW * 0.96, pelvisY - 0.05 * scaleH, -0.56 * scaleH],
+        outward: [sign * 0.08, -1, -0.04],
+        tangent: [0, 0, 1],
+        normal: [sign, 0, 0],
+        handedness: sign,
+        allowedFamilies: ['leg'],
+        capacity: 1,
+        connectionMode: 'continuous_bridge',
+        radius: hipHalfW * 0.52 * p.legThickness * surface.legAdiposeMult,
+      });
+    }
+    tailMountPos = [0, pelvisY - 0.01 * scaleH, -0.74 * scaleH];
+    tailMountBoneId = 'torso_main/hind_pelvis';
+  } else if (bodyPlan === 'arachnid') {
+    const abdStart: Vec3 = [0, pelvisY - 0.04 * scaleH, -0.1 * scaleH];
+    const abdEnd: Vec3 = [0, pelvisY + 0.05 * scaleH, -0.74 * scaleH];
+    bones.push({
+      id: 'torso_main/hind_pelvis',
+      parentId: 'torso_main/pelvis',
+      nodeId: 'torso_main',
+      role: 'hind_pelvis',
+      side: 'center',
+      head: abdStart,
+      tail: abdEnd,
+      chainIndex: 1,
+    });
+    capsules.push({
+      id: 'cap_hind_pelvis',
+      nodeId: 'torso_main',
+      a: [0, pelvisY - 0.02 * scaleH, -0.22 * scaleH],
+      b: [0, pelvisY + 0.04 * scaleH, -0.66 * scaleH],
+      radius: Math.max(hipHalfW * 1.24, 0.19 * scaleH),
+    });
+    const pairZOffsets = [0.07, -0.05, -0.17, -0.29];
+    for (let pairIdx = 0; pairIdx < 4; pairIdx++) {
+      const zOff = pairZOffsets[pairIdx] * scaleH;
+      const parentBone = pairIdx < 2 ? 'torso_main/pelvis' : 'torso_main/hind_pelvis';
+      for (const side of ['left', 'right'] as const) {
+        const sign = side === 'left' ? 1 : -1;
+        const tag = side === 'left' ? 'l' : 'r';
+        registerSocket({
+          id: `torso_main:arachnid_hip_${pairIdx}_${tag}`,
+          ownerNodeId: 'torso_main',
+          boneId: parentBone,
+          role: 'arachnid_hip',
+          side,
+          position: [sign * Math.max(hipHalfW * 1.12, 0.14 * scaleH), pelvisY - 0.06 * scaleH, zOff],
+          outward: [sign * 0.92, 0.28, (1.5 - pairIdx) * 0.25],
+          tangent: [0, 0, 1],
+          normal: [0, 1, 0],
+          handedness: sign,
+          allowedFamilies: ['leg'],
+          capacity: 1,
+          connectionMode: 'continuous_bridge',
+          radius: 0.036 * scaleH,
+        });
+      }
+    }
+    tailMountPos = [0, pelvisY + 0.04 * scaleH, -0.78 * scaleH];
+    tailMountBoneId = 'torso_main/hind_pelvis';
+  } else if (bodyPlan === 'serpentine') {
+    registerSocket({
+      id: 'torso_main:serpent_mount',
+      ownerNodeId: 'torso_main',
+      boneId: 'torso_main/pelvis',
+      role: 'serpent_mount',
+      side: 'center',
+      position: [0, pelvisY - 0.04 * scaleH, 0],
+      outward: [0, -1, -0.15],
+      tangent: [1, 0, 0],
+      normal: [0, 0, 1],
+      handedness: 1,
+      allowedFamilies: ['tail'],
+      capacity: 1,
+      connectionMode: 'continuous_bridge',
+      radius: hipHalfW * 0.92,
+    });
+    // 6-segment articulated serpentine lower body transitioning from waist to floor coil
+    const segPts: Vec3[] = [
+      [0, pelvisY - 0.02 * scaleH, 0.0],
+      [0, pelvisY * 0.56, 0.04 * scaleH],
+      [0, Math.max(0.11 * scaleH, pelvisY * 0.14), -0.06 * scaleH],
+      [0.05 * scaleH, 0.082 * scaleH, -0.34 * scaleH],
+      [-0.04 * scaleH, 0.064 * scaleH, -0.64 * scaleH],
+      [0.03 * scaleH, 0.046 * scaleH, -0.94 * scaleH],
+      [0, 0.022 * scaleH, -1.24 * scaleH],
+    ];
+    for (let i = 0; i < 6; i++) {
+      const id = `serpent_body/seg_${i}`;
+      serpentBoneIds.push(id);
+      bones.push({
+        id,
+        parentId: i === 0 ? 'torso_main/pelvis' : `serpent_body/seg_${i - 1}`,
+        nodeId: 'torso_main',
+        role: 'serpent_seg',
+        side: 'center',
+        head: segPts[i],
+        tail: segPts[i + 1],
+        chainIndex: i,
+      });
+      const rScale = 1 - i * 0.135;
+      capsules.push({
+        id: `cap_serpent_seg_${i}`,
+        nodeId: 'torso_main',
+        a: segPts[i],
+        b: segPts[i + 1],
+        radius: Math.max(0.024 * scaleH, hipHalfW * 0.88 * rScale),
+      });
+    }
+    tailMountPos = segPts[6];
+    tailMountBoneId = 'serpent_body/seg_5';
+  }
+
   registerSocket({
     id: 'torso_main:back_mount',
     ownerNodeId: 'torso_main',
+    boneId: 'torso_main/chest',
     role: 'back_mount',
     side: 'center',
     position: [0, pelvisY + torsoHeight * 0.72, leanZ * 0.7 - chestHalfD * 1.02],
@@ -266,9 +431,10 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   registerSocket({
     id: 'torso_main:tail_mount',
     ownerNodeId: 'torso_main',
+    boneId: tailMountBoneId,
     role: 'tail_mount',
     side: 'center',
-    position: [0, pelvisY + torsoHeight * 0.08, -chestHalfD * 0.82],
+    position: tailMountPos,
     outward: [0, -0.25, -1],
     tangent: [1, 0, 0],
     normal: [0, 1, 0],
@@ -326,6 +492,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     registerSocket({
       id: `${headNode.id}:helmet`,
       ownerNodeId: headNode.id,
+      boneId: `${headNode.id}/head`,
       role: 'helmet_mount',
       side: 'center',
       position: [hCenter[0], hCenter[1] + headRadiusY * 0.15, hCenter[2]],
@@ -346,6 +513,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       registerSocket({
         id: `${headNode.id}:horn_${tag}`,
         ownerNodeId: headNode.id,
+        boneId: `${headNode.id}/head`,
         role: 'horn_mount',
         side,
         position: [
@@ -366,6 +534,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       registerSocket({
         id: `${headNode.id}:ear_${tag}`,
         ownerNodeId: headNode.id,
+        boneId: `${headNode.id}/head`,
         role: 'ear_mount',
         side,
         position: [
@@ -393,6 +562,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       registerSocket({
         id: `${headNode.id}:eye_${idx}`,
         ownerNodeId: headNode.id,
+        boneId: `${headNode.id}/head`,
         role: 'eye_mount',
         side: offset[0] > 0.005 ? 'left' : offset[0] < -0.005 ? 'right' : 'center',
         position: [hCenter[0] + offset[0], eyeY + offset[1], eyeZ + offset[2]],
@@ -473,7 +643,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       },
     );
 
-    const armR = clamp(0.044 * (totalHeight / 1.75) * thickScale, 0.025, 0.11);
+    const armR = clamp(0.044 * (totalHeight / 1.75) * thickScale * surface.armAdiposeMult, 0.025, 0.125);
     capsules.push(
       {
         id: `cap_${armNode.id}_upper`,
@@ -494,6 +664,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     registerSocket({
       id: `${armNode.id}:hand`,
       ownerNodeId: armNode.id,
+      boneId: `${armNode.id}/hand`,
       role: 'hand',
       side: armNode.side,
       position: add3(wristPos, scale3(handDir, handLen * 0.6)),
@@ -508,43 +679,127 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     });
   }
 
-  // --- 4. Resolve Leg nodes (plantigrade or digitigrade) ---
-  const legNodes = def.nodes.filter((n) => n.family === 'leg');
+  // --- 4. Resolve Leg nodes (biped plantigrade/digitigrade, centaur 4-leg, or arachnid 8-leg) ---
+  const legNodes = bodyPlan === 'serpentine' ? [] : def.nodes.filter((n) => n.family === 'leg');
   const legNodeIds: string[] = [];
 
   for (const legNode of legNodes) {
-    legNodeIds.push(legNode.id);
     const sock = legNode.parentConnection ? socketMap[legNode.parentConnection.socketId] : undefined;
     if (!sock) continue;
+    legNodeIds.push(legNode.id);
     sock.occupants.push(legNode.id);
 
     const sign = legNode.side === 'left' ? 1 : -1;
     const thickScale = (legNode.parameters.thicknessScale ?? 1.0) * p.legThickness;
     const hipPos = sock.position;
+    const parentBoneId = sock.boneId;
+
+    if (sock.role === 'arachnid_hip') {
+      // Articulated 3-segment spider leg: coxa-femur arching UP & outward -> tibia steeply down -> tarsus claw at y = 0
+      const pairIdx = clamp(Math.round(legNode.parameters.pairIndex ?? 0), 0, 3);
+      const zSpread = [0.42, 0.14, -0.16, -0.46][pairIdx] * scaleH;
+      const reachX = [0.56, 0.64, 0.64, 0.58][pairIdx] * scaleH;
+      const apexLift = [0.16, 0.22, 0.2, 0.15][pairIdx] * scaleH;
+
+      const kneePos: Vec3 = [
+        hipPos[0] + sign * reachX * 0.56,
+        hipPos[1] + apexLift,
+        hipPos[2] + zSpread * 0.55,
+      ];
+      const anklePos: Vec3 = [
+        hipPos[0] + sign * reachX * 0.96,
+        Math.max(0.14 * scaleH, pelvisY * 0.24),
+        hipPos[2] + zSpread * 0.94,
+      ];
+      const footTipPos: Vec3 = [
+        hipPos[0] + sign * reachX * 1.12,
+        0.008 * scaleH,
+        hipPos[2] + zSpread * 1.08,
+      ];
+
+      bones.push(
+        {
+          id: `${legNode.id}/thigh`,
+          parentId: parentBoneId,
+          nodeId: legNode.id,
+          role: 'thigh',
+          side: legNode.side,
+          head: hipPos,
+          tail: kneePos,
+          chainIndex: 0,
+        },
+        {
+          id: `${legNode.id}/shin`,
+          parentId: `${legNode.id}/thigh`,
+          nodeId: legNode.id,
+          role: 'shin',
+          side: legNode.side,
+          head: kneePos,
+          tail: anklePos,
+          chainIndex: 1,
+        },
+        {
+          id: `${legNode.id}/foot`,
+          parentId: `${legNode.id}/shin`,
+          nodeId: legNode.id,
+          role: 'foot',
+          side: legNode.side,
+          head: anklePos,
+          tail: footTipPos,
+          chainIndex: 2,
+        },
+      );
+
+      const spiderR = clamp(0.032 * scaleH * thickScale, 0.018, 0.068);
+      capsules.push(
+        {
+          id: `cap_${legNode.id}_thigh`,
+          nodeId: legNode.id,
+          a: hipPos,
+          b: kneePos,
+          radius: spiderR,
+        },
+        {
+          id: `cap_${legNode.id}_shin`,
+          nodeId: legNode.id,
+          a: kneePos,
+          b: anklePos,
+          radius: spiderR * 0.72,
+        },
+      );
+      continue;
+    }
+
     const legSpanY = hipPos[1] - footH;
-    const isDigitigrade = s.legStyle === 'digitigrade';
+    const isHindLeg = sock.role === 'hind_hip';
+    const isDigitigrade = s.legStyle === 'digitigrade' || isHindLeg;
 
-    const kneePos: Vec3 = isDigitigrade
-      ? [hipPos[0] + sign * 0.015, footH + legSpanY * 0.56, 0.08 * (totalHeight / 1.75)]
-      : [hipPos[0] + sign * 0.008, footH + legSpanY * 0.52, 0.024 * (totalHeight / 1.75)];
+    const kneePos: Vec3 = isHindLeg
+      ? [hipPos[0] + sign * 0.012, footH + legSpanY * 0.58, hipPos[2] + 0.095 * scaleH]
+      : isDigitigrade
+        ? [hipPos[0] + sign * 0.015, footH + legSpanY * 0.56, hipPos[2] + 0.08 * scaleH]
+        : [hipPos[0] + sign * 0.008, footH + legSpanY * 0.52, hipPos[2] + 0.024 * scaleH];
 
-    const anklePos: Vec3 = isDigitigrade
-      ? [hipPos[0] + sign * 0.012, footH * 1.12, -0.055 * (totalHeight / 1.75)]
-      : [hipPos[0] + sign * 0.008, footH, -0.01 * (totalHeight / 1.75)];
+    const anklePos: Vec3 = isHindLeg
+      ? [hipPos[0] + sign * 0.01, footH * 1.18, hipPos[2] - 0.075 * scaleH]
+      : isDigitigrade
+        ? [hipPos[0] + sign * 0.012, footH * 1.12, hipPos[2] - 0.055 * scaleH]
+        : [hipPos[0] + sign * 0.008, footH, hipPos[2] - 0.01 * scaleH];
 
+    const isHoofStyle = s.footwear === 'hooves' || bodyPlan === 'centaur';
     const footTipPos: Vec3 = [
       anklePos[0],
-      footH * 0.25,
+      footH * 0.24,
       anklePos[2] +
-        (s.footwear === 'hooves' ? 0.095 : 0.145) *
-          (totalHeight / 1.75) *
+        (isHoofStyle ? 0.095 : 0.145) *
+          scaleH *
           clamp(p.footScale ?? 1, 0.75, 1.4),
     ];
 
     bones.push(
       {
         id: `${legNode.id}/thigh`,
-        parentId: 'torso_main/pelvis',
+        parentId: parentBoneId,
         nodeId: legNode.id,
         role: 'thigh',
         side: legNode.side,
@@ -574,7 +829,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       },
     );
 
-    const legR = clamp(0.068 * (totalHeight / 1.75) * thickScale, 0.038, 0.15);
+    const legR = clamp(0.068 * scaleH * thickScale * surface.legAdiposeMult, 0.036, 0.165);
     capsules.push(
       {
         id: `cap_${legNode.id}_thigh`,
@@ -666,7 +921,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     bones.push(
       {
         id: `${tailNode.id}/tail_base`,
-        parentId: 'torso_main/pelvis',
+        parentId: sock.boneId,
         nodeId: tailNode.id,
         role: 'tail_base',
         side: 'center',
@@ -715,6 +970,96 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
         head: capeMid,
         tail: capeHem,
         chainIndex: 1,
+      },
+    );
+  }
+
+  // --- 7b. Auxiliary Skirt / Dress / Robe Drape Bones (R5: eliminates leg-through-skirt clipping in run/jump) ---
+  const hasSkirtDrape =
+    s.bottom === 'skirt_short' ||
+    s.bottom === 'skirt_long' ||
+    s.bottom === 'kilt' ||
+    s.bottom === 'loincloth' ||
+    s.top === 'robe' ||
+    s.top === 'dress_casual' ||
+    s.top === 'dress_long' ||
+    s.top === 'trench_coat';
+
+  if (hasSkirtDrape) {
+    const skirtLen = rawLegH * 0.72;
+    const hemY = Math.max(0.08, pelvisY - skirtLen);
+    bones.push(
+      {
+        id: 'garment_skirt/front',
+        parentId: 'torso_main/pelvis',
+        nodeId: 'torso_main',
+        role: 'skirt_front',
+        side: 'center',
+        head: [0, pelvisY, hipHalfD * 0.92],
+        tail: [0, hemY, hipHalfD * 1.24],
+        chainIndex: 0,
+      },
+      {
+        id: 'garment_skirt/back',
+        parentId: 'torso_main/pelvis',
+        nodeId: 'torso_main',
+        role: 'skirt_back',
+        side: 'center',
+        head: [0, pelvisY, -hipHalfD * 0.92],
+        tail: [0, hemY, -hipHalfD * 1.24],
+        chainIndex: 0,
+      },
+      {
+        id: 'garment_skirt/left',
+        parentId: 'torso_main/pelvis',
+        nodeId: 'torso_main',
+        role: 'skirt_left',
+        side: 'left',
+        head: [hipHalfW * 0.96, pelvisY, 0],
+        tail: [hipHalfW * 1.26, hemY, 0],
+        chainIndex: 0,
+      },
+      {
+        id: 'garment_skirt/right',
+        parentId: 'torso_main/pelvis',
+        nodeId: 'torso_main',
+        role: 'skirt_right',
+        side: 'right',
+        head: [-hipHalfW * 0.96, pelvisY, 0],
+        tail: [-hipHalfW * 1.26, hemY, 0],
+        chainIndex: 0,
+      },
+    );
+  }
+
+  // --- 7c. Auxiliary Dorsal Wing Bones (R6: live breathing, stride sweep, and jump flap) ---
+  const hasWings = s.backpack === 'wings_angel' || s.backpack === 'wings_bat';
+  if (hasWings) {
+    const scaleH = totalHeight / 1.75;
+    const backSockPos = socketMap['torso_main:back_mount']?.position ?? [0, pelvisY + torsoHeight * 0.65, -chestHalfD];
+    const wingSpan = clamp(0.66 * scaleH, 0.42, 0.92);
+    const wingY = backSockPos[1] + torsoHeight * 0.2;
+    const wingZ = backSockPos[2] - (hasCape ? 0.045 * scaleH : 0) - 0.02 * scaleH;
+    bones.push(
+      {
+        id: 'garment_wings/wing_l',
+        parentId: 'torso_main/chest',
+        nodeId: 'torso_main',
+        role: 'wing_l',
+        side: 'left',
+        head: [chestHalfW * 0.34, wingY, wingZ],
+        tail: [chestHalfW * 0.34 + wingSpan * 0.62, wingY + wingSpan * 0.3, wingZ - wingSpan * 0.28],
+        chainIndex: 0,
+      },
+      {
+        id: 'garment_wings/wing_r',
+        parentId: 'torso_main/chest',
+        nodeId: 'torso_main',
+        role: 'wing_r',
+        side: 'right',
+        head: [-chestHalfW * 0.34, wingY, wingZ],
+        tail: [-chestHalfW * 0.34 - wingSpan * 0.62, wingY + wingSpan * 0.3, wingZ - wingSpan * 0.28],
+        chainIndex: 0,
       },
     );
   }
@@ -770,14 +1115,19 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   }
 
   const massIndex = clamp(
-    (p.shoulderWidth * 0.35 + p.chestDepth * 0.25 + p.legThickness * 0.2 + p.musculature * 0.4) *
+    (p.shoulderWidth * 0.32 +
+      p.chestDepth * 0.22 +
+      p.legThickness * 0.18 +
+      p.musculature * 0.34 +
+      surface.adipose * 0.32) *
       (totalHeight / 1.75),
     0.55,
-    2.4,
+    2.5,
   );
 
   const capabilities: LocomotionCapabilities = {
-    bipedal: legNodeIds.length >= 2,
+    bodyPlan,
+    bipedal: bodyPlan === 'biped' && legNodeIds.length >= 2,
     legChainCount: legNodeIds.length,
     armChainCount: armNodeIds.length,
     legLength: rawLegH,
@@ -785,12 +1135,16 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     massIndex,
     headMassRatio: clamp(baseHeadH / totalHeight, 0.1, 0.45),
     hasTail: tailNodeIds.length > 0,
+    hasSerpentTail: serpentBoneIds.length > 0,
     hasCape,
+    hasSkirtDrape,
+    hasWings,
     hasHorns: hornNodes.length > 0,
-    digitigrade: s.legStyle === 'digitigrade',
+    digitigrade: s.legStyle === 'digitigrade' || bodyPlan === 'centaur',
     armNodeIds,
     legNodeIds,
     tailNodeIds,
+    serpentBoneIds,
   };
 
   return {
@@ -890,6 +1244,117 @@ export function toggleHornPair(nodes: AnatomyNode[], enable: boolean): AnatomyNo
 export function toggleTailNode(nodes: AnatomyNode[], enable: boolean): AnatomyNode[] {
   const without = nodes.filter((n) => n.family !== 'tail');
   return enable ? [...without, createTailNode()] : without;
+}
+
+export function createBodyPlanLegNodes(plan: BodyPlanId): AnatomyNode[] {
+  if (plan === 'serpentine') return [];
+  if (plan === 'biped') {
+    return [
+      {
+        id: 'leg_l',
+        family: 'leg',
+        label: 'Perna Esquerda',
+        side: 'left',
+        parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:hip_l' },
+        mirrorPartnerId: 'leg_r',
+        seedNamespace: 'leg_l',
+        parameters: { lengthScale: 1.0, thicknessScale: 1.0 },
+      },
+      {
+        id: 'leg_r',
+        family: 'leg',
+        label: 'Perna Direita',
+        side: 'right',
+        parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:hip_r' },
+        mirrorPartnerId: 'leg_l',
+        seedNamespace: 'leg_r',
+        parameters: { lengthScale: 1.0, thicknessScale: 1.0 },
+      },
+    ];
+  }
+  if (plan === 'centaur') {
+    return [
+      {
+        id: 'leg_l',
+        family: 'leg',
+        label: 'Pata Dianteira Esq.',
+        side: 'left',
+        parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:hip_l' },
+        mirrorPartnerId: 'leg_r',
+        seedNamespace: 'leg_l',
+        parameters: { lengthScale: 1.0, thicknessScale: 0.92, pairIndex: 0 },
+      },
+      {
+        id: 'leg_r',
+        family: 'leg',
+        label: 'Pata Dianteira Dir.',
+        side: 'right',
+        parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:hip_r' },
+        mirrorPartnerId: 'leg_l',
+        seedNamespace: 'leg_r',
+        parameters: { lengthScale: 1.0, thicknessScale: 0.92, pairIndex: 0 },
+      },
+      {
+        id: 'leg_hind_l',
+        family: 'leg',
+        label: 'Pata Traseira Esq.',
+        side: 'left',
+        parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:hind_hip_l' },
+        mirrorPartnerId: 'leg_hind_r',
+        seedNamespace: 'leg_hind_l',
+        parameters: { lengthScale: 1.0, thicknessScale: 1.02, pairIndex: 1 },
+      },
+      {
+        id: 'leg_hind_r',
+        family: 'leg',
+        label: 'Pata Traseira Dir.',
+        side: 'right',
+        parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:hind_hip_r' },
+        mirrorPartnerId: 'leg_hind_l',
+        seedNamespace: 'leg_hind_r',
+        parameters: { lengthScale: 1.0, thicknessScale: 1.02, pairIndex: 1 },
+      },
+    ];
+  }
+  // Arachnid (8 articulated chitinous legs across 4 mirrored pairs)
+  const nodes: AnatomyNode[] = [];
+  for (let i = 0; i < 4; i++) {
+    nodes.push(
+      {
+        id: `leg_s${i}_l`,
+        family: 'leg',
+        label: `Pata Aracnídea ${i + 1} Esq.`,
+        side: 'left',
+        parentConnection: { nodeId: 'torso_main', socketId: `torso_main:arachnid_hip_${i}_l` },
+        mirrorPartnerId: `leg_s${i}_r`,
+        seedNamespace: `leg_s${i}_l`,
+        parameters: { lengthScale: 1.0, thicknessScale: 0.86, pairIndex: i },
+      },
+      {
+        id: `leg_s${i}_r`,
+        family: 'leg',
+        label: `Pata Aracnídea ${i + 1} Dir.`,
+        side: 'right',
+        parentConnection: { nodeId: 'torso_main', socketId: `torso_main:arachnid_hip_${i}_r` },
+        mirrorPartnerId: `leg_s${i}_l`,
+        seedNamespace: `leg_s${i}_r`,
+        parameters: { lengthScale: 1.0, thicknessScale: 0.86, pairIndex: i },
+      },
+    );
+  }
+  return nodes;
+}
+
+export function applyBodyPlan(def: CharacterDefinition, plan: BodyPlanId): void {
+  def.proportions.bodyPlan = plan;
+  const nonLegs = def.nodes.filter((n) => n.family !== 'leg');
+  def.nodes = [...nonLegs, ...createBodyPlanLegNodes(plan)];
+  if (plan === 'centaur' && !hasTailNode(def.nodes)) {
+    def.nodes = toggleTailNode(def.nodes, true);
+  }
+  if (plan === 'serpentine' && hasTailNode(def.nodes)) {
+    def.nodes = toggleTailNode(def.nodes, false);
+  }
 }
 
 export function getArmChainNodes(nodes: AnatomyNode[]): AnatomyNode[] {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { buildThreeCharacter } from '../adapters/three/characterSceneBuilder';
+import { parseAndValidateRecipeJson } from '../domain/recipeValidation';
 import type { BuiltCharacterAsset, CharacterDefinition } from '../domain/types';
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -24,28 +25,71 @@ function safeSlug(asset: BuiltCharacterAsset): string {
   return `${base || 'retrocraft'}-${asset.definition.seed.toLowerCase()}`;
 }
 
-/**
- * Exports a game-ready binary .glb containing SkinnedMesh, Skeleton,
- * embedded procedural PNG texture atlas, baked AnimationClips, and named Socket nodes (ADR-07).
- */
-export async function exportCharacterGlb(asset: BuiltCharacterAsset): Promise<string> {
-  const built = buildThreeCharacter(asset, '#e8edf2', true);
-  // Remove diagnostic overlays from export root
-  built.rootGroup.remove(built.wireframeMesh);
-  built.rootGroup.remove(built.skeletonHelper);
-  built.rootGroup.remove(built.socketGroup);
+export type GlbMaterialMode = 'standard' | 'unlit';
 
-  // Use clean MeshStandardMaterial without custom GLSL hooks for maximum engine portability
-  const exportMat = new THREE.MeshStandardMaterial({
-    name: 'RetroCraftAtlasMaterial',
-    map: built.texture,
-    roughness: 0.82,
-    metalness: 0.08,
-    flatShading: asset.definition.visual.shader.enabled && asset.definition.visual.shader.flatShading,
-    side: THREE.DoubleSide,
-    alphaTest: asset.atlas.hasAlphaCutout ? 0.5 : 0,
-    transparent: false,
-  });
+export interface GlbExportOptions {
+  materialMode?: GlbMaterialMode;
+  /** Embeds procedural PNG texture atlas via CanvasTexture (defaults to true in browser environments). */
+  embedTexture?: boolean;
+}
+
+/**
+ * Builds a game-ready binary .glb ArrayBuffer containing SkinnedMesh, Skeleton,
+ * vertex colors, optional embedded PNG texture atlas, baked AnimationClips,
+ * bone-parented named Socket empties (R3), and RetroCraft extras metadata (ADR-07 / R11).
+ */
+export async function buildGlbArrayBuffer(
+  asset: BuiltCharacterAsset,
+  options: GlbExportOptions = {},
+): Promise<ArrayBuffer> {
+  const materialMode: GlbMaterialMode = options.materialMode ?? 'standard';
+  const hasDom = typeof document !== 'undefined';
+  const embedTexture = options.embedTexture ?? hasDom;
+
+  const built = buildThreeCharacter(asset, '#e8edf2', embedTexture && hasDom);
+  // Remove diagnostic overlays while preserving bone-parented socket empties (R3)
+  built.removeDiagnosticOverlays();
+
+  // Embed structured RetroCraft metadata into glTF root node extras
+  built.rootGroup.userData = {
+    retrocraft: {
+      schemaVersion: '1.0.0',
+      seed: asset.definition.seed,
+      presetId: asset.definition.presetId,
+      profileId: asset.profile.id,
+      modelingTierId: asset.modelingTier.id,
+      geometryHash: asset.geometryHash,
+      atlasHash: asset.atlas.hash,
+      materialMode,
+      socketCount: asset.morphology.sockets.length,
+    },
+  };
+
+  const mapTex = embedTexture ? built.texture : null;
+  const flatShading = asset.definition.visual.shader.enabled && asset.definition.visual.shader.flatShading;
+
+  // Use portable glTF 2.0 materials (Standard PBR or KHR_materials_unlit) with vertexColors AO preserved
+  const exportMat: THREE.Material =
+    materialMode === 'unlit'
+      ? new THREE.MeshBasicMaterial({
+          name: 'RetroCraftUnlitAtlasMaterial',
+          map: mapTex,
+          vertexColors: true,
+          side: THREE.DoubleSide,
+          alphaTest: asset.atlas.hasAlphaCutout ? 0.5 : 0,
+          transparent: false,
+        })
+      : new THREE.MeshStandardMaterial({
+          name: 'RetroCraftAtlasMaterial',
+          map: mapTex,
+          vertexColors: true,
+          roughness: 0.86,
+          metalness: 0.06,
+          flatShading,
+          side: THREE.DoubleSide,
+          alphaTest: asset.atlas.hasAlphaCutout ? 0.5 : 0,
+          transparent: false,
+        });
   built.skinnedMesh.material = exportMat;
 
   const animations = [
@@ -56,10 +100,9 @@ export async function exportCharacterGlb(asset: BuiltCharacterAsset): Promise<st
   ];
 
   const exporter = new GLTFExporter();
-  const filename = `${safeSlug(asset)}.glb`;
 
   try {
-    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+    return await new Promise<ArrayBuffer>((resolve, reject) => {
       exporter.parse(
         built.rootGroup,
         (result) => {
@@ -77,13 +120,25 @@ export async function exportCharacterGlb(asset: BuiltCharacterAsset): Promise<st
         },
       );
     });
-
-    triggerBlobDownload(new Blob([buffer], { type: 'model/gltf-binary' }), filename);
-    return filename;
   } finally {
     exportMat.dispose();
     built.dispose();
   }
+}
+
+/**
+ * Exports a game-ready binary .glb containing SkinnedMesh, Skeleton,
+ * embedded procedural PNG texture atlas, baked AnimationClips, and named Socket nodes (ADR-07).
+ */
+export async function exportCharacterGlb(
+  asset: BuiltCharacterAsset,
+  options: GlbExportOptions = {},
+): Promise<string> {
+  const modeSuffix = options.materialMode === 'unlit' ? '-unlit' : '';
+  const filename = `${safeSlug(asset)}${modeSuffix}.glb`;
+  const buffer = await buildGlbArrayBuffer(asset, options);
+  triggerBlobDownload(new Blob([buffer], { type: 'model/gltf-binary' }), filename);
+  return filename;
 }
 
 /**
@@ -197,13 +252,23 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
       alphaCutoff: asset.atlas.hasAlphaCutout ? 0.5 : 0,
       regions: asset.atlas.regions,
     },
-    sockets: asset.morphology.sockets.map((s) => ({
-      id: s.id,
-      role: s.role,
-      ownerNodeId: s.ownerNodeId,
-      position: s.position,
-      outward: s.outward,
-    })),
+    sockets: asset.morphology.sockets.map((s) => {
+      const boneIdx = asset.skeleton.idToIndex[s.boneId];
+      const bone = boneIdx !== undefined ? asset.skeleton.bones[boneIdx] : asset.skeleton.bones[0];
+      return {
+        id: s.id,
+        role: s.role,
+        ownerNodeId: s.ownerNodeId,
+        boneId: s.boneId,
+        position: s.position,
+        localPosition: [
+          Number((s.position[0] - bone.head[0]).toFixed(5)),
+          Number((s.position[1] - bone.head[1]).toFixed(5)),
+          Number((s.position[2] - bone.head[2]).toFixed(5)),
+        ],
+        outward: s.outward,
+      };
+    }),
     animations: Object.values(asset.clips).map((c) => ({
       id: c.id,
       duration: c.duration,
@@ -230,20 +295,8 @@ export function downloadDataUrlPng(dataUrl: string, asset: BuiltCharacterAsset):
 }
 
 /**
- * Safely parses an imported CharacterDefinition JSON recipe.
+ * Safely parses and deeply validates an imported CharacterDefinition JSON recipe (R12).
  */
 export function parseImportedRecipeJson(rawText: string): CharacterDefinition {
-  const parsed = JSON.parse(rawText) as Partial<CharacterDefinition>;
-  if (
-    !parsed ||
-    parsed.schemaVersion !== '1.0.0' ||
-    !Array.isArray(parsed.nodes) ||
-    !parsed.proportions ||
-    !parsed.facial ||
-    !parsed.style ||
-    !parsed.visual
-  ) {
-    throw new Error('Arquivo JSON incompatível com o esquema RetroCraft v1.0.0.');
-  }
-  return parsed as CharacterDefinition;
+  return parseAndValidateRecipeJson(rawText);
 }

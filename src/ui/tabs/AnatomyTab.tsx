@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { GitBranch, Minus, Plus } from 'lucide-react';
 import type { BuiltCharacterAsset, CharacterDefinition, LegStyle } from '../../domain/types';
+import { BODY_COMPOSITION_PRESETS } from '../../morphology/anatomicalSurface';
 import {
   hasExtraArmPair,
   hasHornPair,
@@ -195,8 +196,43 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           )}
       </SectionGroup>
 
-      {/* General Proportions */}
+      {/* General Proportions & Independent Body Composition (R7) */}
       <SectionGroup title="Dimensões e Silhueta" defaultOpen={true}>
+        <div className="mb-2.5">
+          <div className="text-[11px] font-medium text-[#4f6275] dark:text-[#9aa9bc] mb-1.5">
+            Composição corporal
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {BODY_COMPOSITION_PRESETS.map((preset) => {
+              const isMatch =
+                Math.abs((p.adiposeVolume ?? 0.2) - (preset.patch.adiposeVolume ?? 0.2)) < 0.05 &&
+                Math.abs((p.abdomenProjection ?? 0.15) - (preset.patch.abdomenProjection ?? 0.15)) < 0.06 &&
+                Math.abs(p.musculature - (preset.patch.musculature ?? p.musculature)) < 0.08;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={preset.shortDesc}
+                  aria-pressed={isMatch}
+                  onClick={() =>
+                    onUpdateDefinition((draft) => {
+                      Object.assign(draft.proportions, preset.patch);
+                    }, `Composição: ${preset.label}`)
+                  }
+                  className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                    isMatch
+                      ? 'border-[#0f6858] dark:border-[#14967f] bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf]'
+                      : 'border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#1b2230] text-[#2c3b4a] dark:text-[#cbd5e1] hover:border-[#94a3b8]'
+                  }`}
+                >
+                  <span className="block text-[11px] font-semibold leading-tight">
+                    {preset.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <SliderControl
           label="Altura total"
           value={p.height}
@@ -234,6 +270,30 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           locked={lockedKeys.has('proportions.musculature')}
           onToggleLock={onToggleLock}
           onChange={(v) => updateProp('musculature', v)}
+        />
+        <SliderControl
+          label="Volume adiposo"
+          value={p.adiposeVolume ?? 0.2}
+          min={0}
+          max={1}
+          step={0.05}
+          defaultValue={0.2}
+          lockKey="proportions.adiposeVolume"
+          locked={lockedKeys.has('proportions.adiposeVolume')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => updateProp('adiposeVolume', v)}
+        />
+        <SliderControl
+          label="Projeção abdominal"
+          value={p.abdomenProjection ?? 0.15}
+          min={0}
+          max={1.5}
+          step={0.05}
+          defaultValue={0.15}
+          lockKey="proportions.abdomenProjection"
+          locked={lockedKeys.has('proportions.abdomenProjection')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => updateProp('abdomenProjection', v)}
         />
         <SliderControl
           label="Inclinação postural"

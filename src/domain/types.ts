@@ -17,6 +17,9 @@ export type SocketRole =
   | 'shoulder'
   | 'shoulder_aux'
   | 'hip'
+  | 'hind_hip'
+  | 'arachnid_hip'
+  | 'serpent_mount'
   | 'hand'
   | 'horn_mount'
   | 'tail_mount'
@@ -47,6 +50,7 @@ export interface AnatomyNode {
 export interface SocketDefinition {
   id: string;
   ownerNodeId: string;
+  boneId: string;
   role: SocketRole;
   side: NodeSide;
   position: Vec3;
@@ -72,6 +76,8 @@ export type HeadFamily =
   | 'mechanical';
 
 export type LegStyle = 'plantigrade' | 'digitigrade';
+
+export type BodyPlanId = 'biped' | 'centaur' | 'arachnid' | 'serpentine';
 
 export type EyeShape =
   | 'almond'
@@ -434,6 +440,9 @@ export interface ProportionsConfig {
   legThickness: number; // 0.65..1.6
   footScale: number; // 0.75..1.4
   musculature: number; // 0..1
+  adiposeVolume?: number; // 0..1 (independent body fat volume)
+  abdomenProjection?: number; // 0..1.5 (independent anterior belly projection)
+  bodyPlan?: BodyPlanId; // 'biped' | 'centaur' | 'arachnid' | 'serpentine' (R13)
   postureLean: number; // -0.25..0.35
 }
 
@@ -598,7 +607,15 @@ export type BoneRole =
   | 'tail_tip'
   | 'cape_top'
   | 'cape_mid'
-  | 'cape_hem';
+  | 'cape_hem'
+  | 'skirt_front'
+  | 'skirt_back'
+  | 'skirt_left'
+  | 'skirt_right'
+  | 'wing_l'
+  | 'wing_r'
+  | 'hind_pelvis'
+  | 'serpent_seg';
 
 export interface BoneSpec {
   id: string;
@@ -632,6 +649,7 @@ export interface CapsuleCollider {
 }
 
 export interface LocomotionCapabilities {
+  bodyPlan: BodyPlanId;
   bipedal: boolean;
   legChainCount: number;
   armChainCount: number;
@@ -640,12 +658,16 @@ export interface LocomotionCapabilities {
   massIndex: number;
   headMassRatio: number;
   hasTail: boolean;
+  hasSerpentTail: boolean;
   hasCape: boolean;
+  hasSkirtDrape: boolean;
+  hasWings: boolean;
   hasHorns: boolean;
   digitigrade: boolean;
   armNodeIds: string[];
   legNodeIds: string[];
   tailNodeIds: string[];
+  serpentBoneIds: string[];
 }
 
 export interface OccupancyDiagnostic {
@@ -747,8 +769,27 @@ export interface BakedAnimationClip {
 export interface ValidationIssue {
   id: string;
   severity: 'pass' | 'info' | 'warning' | 'error';
-  category: 'geometry' | 'rig' | 'skinning' | 'budget' | 'occupancy' | 'determinism';
+  category: 'geometry' | 'rig' | 'skinning' | 'budget' | 'occupancy' | 'collision' | 'determinism';
   message: string;
+}
+
+export interface PoseCollisionWitness {
+  clipId: AnimationClipId;
+  phase01: number;
+  partId: string;
+  colliderId: string;
+  penetrationMeters: number;
+  vertexIndex: number;
+}
+
+export interface PoseCollisionReport {
+  evaluatedClips: AnimationClipId[];
+  sampledFrames: number;
+  maxPenetrationMeters: number;
+  severeConflictCount: number;
+  warningConflictCount: number;
+  passed: boolean;
+  witnesses: PoseCollisionWitness[];
 }
 
 export interface ValidationReport {
@@ -767,6 +808,7 @@ export interface ValidationReport {
   maxBoneInfluences: number;
   degenerateTriangles: number;
   nonFiniteValues: number;
+  poseCollision?: PoseCollisionReport;
   issues: ValidationIssue[];
 }
 

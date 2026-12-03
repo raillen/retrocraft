@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateBlinkWeight, evaluateSingleBlinkCurve, SINGLE_BLINK_DURATION_SEC } from './animation/blink';
 import { evaluateProceduralPose } from './animation/locomotion';
+import { evaluatePoseCollisions, resolveCapsuleBoneIndex } from './collision/poseCollision';
+import { buildGlbArrayBuffer } from './export/exporters';
 import {
   enforceHeadgearConstraints,
   getHeadgearRimFraction,
@@ -12,6 +14,7 @@ import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './do
 import { createSeededStream } from './domain/prng';
 import { MODELING_TIERS } from './domain/profiles';
 import { randomizeCharacter } from './domain/randomize';
+import { MAX_ANATOMY_NODES, parseAndValidateRecipeJson } from './domain/recipeValidation';
 import type {
   BackpackStyle,
   BottomGarment,
@@ -28,8 +31,9 @@ import type {
   PupilStyle,
   TopGarment,
 } from './domain/types';
-import { hasExtraArmPair, toggleExtraArmPair, toggleHornPair } from './morphology/graph';
-import { buildCharacter } from './pipeline/buildCharacter';
+import { BODY_COMPOSITION_PRESETS } from './morphology/anatomicalSurface';
+import { hasExtraArmPair, toggleExtraArmPair, toggleHornPair, toggleTailNode } from './morphology/graph';
+import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
 import { SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
 
 test('PRNG streams are strictly deterministic and namespace-isolated', () => {
@@ -990,6 +994,647 @@ test('Hollow PS1 skeleton uses alpha-cutout bone atlas with fringe-free transpar
   assert.equal(knightAsset.validation.degenerateTriangles, 0);
   assert.equal(knightAsset.atlas.hasAlphaCutout, true);
 });
+
+test('R2/R7: Independent body composition presets span slim to very-corpulent monotonically with clean clothing & belt fit', () => {
+  const maxFrontZByPreset: Record<string, number> = {};
+
+  for (const preset of BODY_COMPOSITION_PRESETS) {
+    const def = getPresetById('humanoid-ps1').create();
+    def.visual.atlasResolution = 64;
+    Object.assign(def.proportions, preset.patch);
+    const asset = buildCharacter(def);
+
+    assert.equal(
+      asset.validation.errorCount,
+      0,
+      `Body composition ${preset.id} had errors: ${JSON.stringify(asset.validation.issues)}`,
+    );
+    assert.equal(asset.validation.nonFiniteValues, 0);
+    assert.equal(asset.validation.degenerateTriangles, 0);
+
+    const torsoPart = asset.mesh.parts.find((p) => p.id === 'body_torso');
+    const topPart = asset.mesh.parts.find((p) => p.id.startsWith('garment_top_'));
+    const beltPart = asset.mesh.parts.find((p) => p.id.startsWith('accessory_belt_'));
+    assert.ok(torsoPart && topPart && beltPart, `Expected torso, top, belt for ${preset.id}`);
+    if (!torsoPart || !topPart || !beltPart) continue;
+
+    const pelvisY = asset.morphology.metrics.pelvisY;
+    const torsoH = asset.morphology.metrics.torsoTopY - pelvisY;
+    const bellyY = pelvisY + torsoH * 0.24;
+
+    const maxFrontZNear = (part: typeof torsoPart): number => {
+      let maxZ = -Infinity;
+      for (let v = part.vertexStart; v < part.vertexStart + part.vertexCount; v++) {
+        const y = asset.mesh.positions[v * 3 + 1];
+        if (Math.abs(y - bellyY) < 0.05) {
+          const z = asset.mesh.positions[v * 3 + 2];
+          if (z > maxZ) maxZ = z;
+        }
+      }
+      return maxZ;
+    };
+
+    const bodyFrontZ = maxFrontZNear(torsoPart);
+    const topFrontZ = maxFrontZNear(topPart);
+    const beltFrontZ = maxFrontZNear(beltPart);
+
+    assert.ok(
+      topFrontZ > bodyFrontZ + 0.004,
+      `${preset.id}: top front Z (${topFrontZ.toFixed(4)}) must clear body belly Z (${bodyFrontZ.toFixed(4)})`,
+    );
+    assert.ok(
+      beltFrontZ > topFrontZ + 0.004,
+      `${preset.id}: belt front Z (${beltFrontZ.toFixed(4)}) must clear top garment Z (${topFrontZ.toFixed(4)})`,
+    );
+    maxFrontZByPreset[preset.id] = bodyFrontZ;
+  }
+
+  assert.ok(
+    maxFrontZByPreset['very-corpulent'] > maxFrontZByPreset['average'] + 0.04,
+    `Very corpulent belly (${maxFrontZByPreset['very-corpulent'].toFixed(4)}) must exceed average (${maxFrontZByPreset['average'].toFixed(4)}) by >4cm`,
+  );
+  assert.ok(
+    maxFrontZByPreset['very-slim'] < maxFrontZByPreset['average'] - 0.012,
+    `Very slim belly (${maxFrontZByPreset['very-slim'].toFixed(4)}) must be narrower than average (${maxFrontZByPreset['average'].toFixed(4)})`,
+  );
+});
+
+test('R3: Every resolved socket declares a valid boneId in the compiled skeleton across all presets and extra appendages', () => {
+  for (const preset of CHARACTER_PRESETS) {
+    const def = preset.create();
+    def.visual.atlasResolution = 64;
+    const asset = buildCharacter(def);
+    assert.ok(asset.morphology.sockets.length > 0);
+    for (const sock of asset.morphology.sockets) {
+      assert.ok(
+        sock.boneId in asset.skeleton.idToIndex,
+        `${preset.id}: socket ${sock.id} references missing boneId ${sock.boneId}`,
+      );
+    }
+  }
+
+  // Also test dynamic 4-arm + horns + tail creature graph
+  const mut = getPresetById('humanoid-ps1').create();
+  mut.visual.atlasResolution = 64;
+  mut.nodes = toggleExtraArmPair(mut.nodes, true);
+  mut.nodes = toggleHornPair(mut.nodes, true);
+  mut.nodes = toggleTailNode(mut.nodes, true);
+  const mutAsset = buildCharacter(mut);
+  for (const sock of mutAsset.morphology.sockets) {
+    assert.ok(
+      sock.boneId in mutAsset.skeleton.idToIndex,
+      `4-arm+horns+tail: socket ${sock.id} references missing boneId ${sock.boneId}`,
+    );
+  }
+});
+
+test('R5: Skirts, dresses, robes, and trench coats emit 4 animated auxiliary drape bones and bind lower hem vertices to them', () => {
+  const cases: Array<{ label: string; mutate: (d: ReturnType<typeof getPresetById>['create'] extends () => infer T ? T : never) => void }> = [
+    { label: 'valkyrie-skirt', mutate: () => {} },
+    {
+      label: 'dress-long',
+      mutate: (d) => {
+        d.style.top = 'dress_long';
+        d.style.bottom = 'none';
+      },
+    },
+    {
+      label: 'robe',
+      mutate: (d) => {
+        d.style.top = 'robe';
+        d.style.bottom = 'pants';
+      },
+    },
+    {
+      label: 'trench-coat',
+      mutate: (d) => {
+        d.style.top = 'trench_coat';
+        d.style.bottom = 'pants';
+      },
+    },
+  ];
+
+  const expectedBones = [
+    'garment_skirt/front',
+    'garment_skirt/back',
+    'garment_skirt/left',
+    'garment_skirt/right',
+  ];
+
+  for (const tc of cases) {
+    const def = getPresetById('valkyrie-jrpg').create();
+    def.visual.atlasResolution = 64;
+    tc.mutate(def);
+    const asset = buildCharacter(def);
+
+    assert.equal(asset.morphology.capabilities.hasSkirtDrape, true, `${tc.label}: hasSkirtDrape must be true`);
+    const skirtIndices = new Set<number>();
+    for (const boneId of expectedBones) {
+      assert.ok(boneId in asset.skeleton.idToIndex, `${tc.label}: missing drape bone ${boneId}`);
+      skirtIndices.add(asset.skeleton.idToIndex[boneId]);
+    }
+
+    // Verify at least one mesh vertex carries non-zero weight on each auxiliary skirt drape bone
+    const touchedBones = new Set<number>();
+    for (let v = 0; v < asset.mesh.vertexCount; v++) {
+      for (let k = 0; k < 4; k++) {
+        const bi = asset.mesh.skinIndices[v * 4 + k];
+        const w = asset.mesh.skinWeights[v * 4 + k];
+        if (w > 0.05 && skirtIndices.has(bi)) touchedBones.add(bi);
+      }
+    }
+    assert.equal(touchedBones.size, 4, `${tc.label}: all 4 skirt drape bones must influence lower hem vertices`);
+
+    // Verify run animation actively swings the front and back drape bones
+    const runPose = evaluateProceduralPose('run', 0.25, asset.skeleton, asset.morphology.capabilities);
+    const frontQuat = runPose.boneRotations['garment_skirt/front'];
+    const backQuat = runPose.boneRotations['garment_skirt/back'];
+    assert.ok(frontQuat && Math.abs(frontQuat[0]) > 0.12, `${tc.label}: skirt_front must swing during run`);
+    assert.ok(backQuat && Math.abs(backQuat[0]) > 0.12, `${tc.label}: skirt_back must swing during run`);
+  }
+});
+
+test('R1: Headless pose collision validator evaluates rest/walk/run/jump cleanly and detects injected garment penetration', () => {
+  const def = getPresetById('valkyrie-jrpg').create();
+  def.visual.atlasResolution = 64;
+  const asset = buildCharacter(def);
+
+  const report = asset.validation.poseCollision;
+  assert.ok(report, 'ValidationReport must include poseCollision');
+  assert.ok(report.evaluatedClips.includes('rest'));
+  assert.ok(report.evaluatedClips.includes('walk'));
+  assert.ok(report.evaluatedClips.includes('run'));
+  assert.ok(report.evaluatedClips.includes('jump'));
+  assert.ok(report.sampledFrames >= 7);
+  assert.equal(
+    report.passed,
+    true,
+    `valkyrie-jrpg posed collision failed: max=${report.maxPenetrationMeters}m witnesses=${JSON.stringify(report.witnesses)}`,
+  );
+
+  // Negative/defect detection test: push a skirt vertex straight into the thigh capsule center
+  const sabotagedPositions = new Float32Array(asset.mesh.positions);
+  const skirtPart = asset.mesh.parts.find((p) => p.id.startsWith('garment_bottom_'));
+  const thighCap = asset.morphology.capsules.find((c) => c.id.endsWith('_thigh'));
+  assert.ok(skirtPart && thighCap);
+  if (skirtPart && thighCap) {
+    const midX = (thighCap.a[0] + thighCap.b[0]) * 0.5;
+    const midY = (thighCap.a[1] + thighCap.b[1]) * 0.5;
+    const midZ = (thighCap.a[2] + thighCap.b[2]) * 0.5;
+    const targetV = skirtPart.vertexStart + skirtPart.vertexCount - 1;
+    sabotagedPositions[targetV * 3] = midX;
+    sabotagedPositions[targetV * 3 + 1] = midY;
+    sabotagedPositions[targetV * 3 + 2] = midZ;
+
+    const sabotagedMesh = { ...asset.mesh, positions: sabotagedPositions };
+    const defectReport = evaluatePoseCollisions(
+      sabotagedMesh,
+      asset.morphology,
+      asset.skeleton,
+      asset.clips,
+    );
+    assert.equal(defectReport.passed, false, 'Injected deep thigh penetration must fail pose collision check');
+    assert.ok(defectReport.severeConflictCount >= 1);
+    assert.ok(defectReport.maxPenetrationMeters >= 0.03);
+    assert.ok(defectReport.witnesses.length >= 1);
+  }
+});
+
+test('R9: Incremental buildCharacter cache reuses structural mesh/skeleton/clips on palette & shader edits', () => {
+  clearBuildCharacterCache();
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 128;
+  const a1 = buildCharacter(base);
+
+  // Pure palette/pattern edit -> must reuse exact structural references while repainting atlas
+  const recolored = cloneCharacterDefinition(base);
+  recolored.visual.palette.primaryCloth = '#e11d48';
+  recolored.visual.clothPattern = 'plaid';
+  const a2 = buildCharacter(recolored);
+
+  assert.strictEqual(a2.mesh, a1.mesh, 'Palette edit must reuse cached mesh reference');
+  assert.strictEqual(a2.skeleton, a1.skeleton, 'Palette edit must reuse cached skeleton reference');
+  assert.strictEqual(a2.clips, a1.clips, 'Palette edit must reuse cached clips reference');
+  assert.notEqual(a2.atlas.hash, a1.atlas.hash, 'Palette edit must repaint atlas');
+
+  // Pure shader edit -> must reuse BOTH structural and atlas references
+  const shaderTweaked = cloneCharacterDefinition(recolored);
+  shaderTweaked.visual.shader.vertexSnap = !shaderTweaked.visual.shader.vertexSnap;
+  shaderTweaked.visual.shader.bayerDither = !shaderTweaked.visual.shader.bayerDither;
+  const a3 = buildCharacter(shaderTweaked);
+
+  assert.strictEqual(a3.mesh, a2.mesh, 'Shader-only edit must reuse cached mesh');
+  assert.strictEqual(a3.atlas, a2.atlas, 'Shader-only edit must reuse cached atlas');
+
+  // Structural proportion edit -> must invalidate structural cache and produce new mesh
+  const resized = cloneCharacterDefinition(base);
+  resized.proportions.shoulderWidth = 1.38;
+  const a4 = buildCharacter(resized);
+  assert.notStrictEqual(a4.mesh, a1.mesh, 'Proportion edit must rebuild mesh');
+  assert.notEqual(a4.geometryHash, a1.geometryHash);
+});
+
+test('R12: Deep recipe validator round-trips valid definitions and rejects malicious/corrupt payloads', () => {
+  const valid = getPresetById('arcane-mage').create();
+  const roundTripped = parseAndValidateRecipeJson(JSON.stringify(valid));
+  assert.equal(roundTripped.seed, valid.seed);
+  assert.equal(roundTripped.presetId, valid.presetId);
+
+  // Reject prototype pollution
+  const protoPayload = `{"__proto__":{"polluted":true},"schemaVersion":"1.0.0"}`;
+  assert.throws(() => parseAndValidateRecipeJson(protoPayload), /insegura/i);
+
+  // Reject wrong schemaVersion
+  const badVer = cloneCharacterDefinition(valid) as unknown as Record<string, unknown>;
+  badVer.schemaVersion = '2.0.0';
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badVer)), /esquema/i);
+
+  // Reject oversized >2 MiB payload
+  const huge = ' '.repeat(2 * 1024 * 1024 + 64);
+  assert.throws(() => parseAndValidateRecipeJson(huge), /2 MiB/i);
+
+  // Reject > MAX_ANATOMY_NODES
+  const tooMany = cloneCharacterDefinition(valid);
+  for (let i = 0; i <= MAX_ANATOMY_NODES; i++) {
+    tooMany.nodes.push({
+      id: `extra_${i}`,
+      family: 'horn',
+      label: `Extra ${i}`,
+      side: 'center',
+      parentConnection: { nodeId: 'torso_main', socketId: 'torso_main:neck' },
+      seedNamespace: `extra_${i}`,
+      parameters: {},
+    });
+  }
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(tooMany)), /limite máximo/i);
+
+  // Reject orphan parent reference
+  const orphan = cloneCharacterDefinition(valid);
+  orphan.nodes[1].parentConnection = { nodeId: 'non_existent_node', socketId: 'bad:socket' };
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(orphan)), /inexistente/i);
+
+  // Reject cyclic parent graph
+  const cyclic = cloneCharacterDefinition(valid);
+  const head = cyclic.nodes.find((n) => n.id === 'head_primary');
+  const arm = cyclic.nodes.find((n) => n.family === 'arm');
+  assert.ok(head && arm, 'Preset must contain head and arm nodes for cycle test');
+  head.parentConnection = { nodeId: arm.id, socketId: `${arm.id}:hand` };
+  arm.parentConnection = { nodeId: head.id, socketId: `${head.id}:helmet` };
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(cyclic)), /Ciclo/i);
+});
+
+test('R6: Dorsal wings emit dedicated chest-parented wing bones, receive mesh skin weights, and flap during animation', () => {
+  const valkyrie = getPresetById('valkyrie-jrpg')!;
+  for (const wingStyle of ['wings_angel', 'wings_bat'] as const) {
+    const def = cloneCharacterDefinition(valkyrie.create());
+    def.style.backpack = wingStyle;
+    const asset = buildCharacter(def);
+    const presetId = wingStyle;
+
+    assert.equal(asset.morphology.capabilities.hasWings, true, `${presetId}: capabilities.hasWings must be true`);
+    const chestIdx = asset.skeleton.idToIndex['torso_main/chest'];
+    const wingLIdx = asset.skeleton.idToIndex['garment_wings/wing_l'];
+    const wingRIdx = asset.skeleton.idToIndex['garment_wings/wing_r'];
+    assert.notEqual(chestIdx, undefined, `${presetId}: chest bone missing`);
+    assert.notEqual(wingLIdx, undefined, `${presetId}: garment_wings/wing_l bone missing`);
+    assert.notEqual(wingRIdx, undefined, `${presetId}: garment_wings/wing_r bone missing`);
+    assert.equal(asset.skeleton.bones[wingLIdx].parentIndex, chestIdx, `${presetId}: wing_l must be parented to chest`);
+    assert.equal(asset.skeleton.bones[wingRIdx].parentIndex, chestIdx, `${presetId}: wing_r must be parented to chest`);
+
+    // Verify wing vertices are actually weighted to wing_l and wing_r
+    let wingLVerts = 0;
+    let wingRVerts = 0;
+    for (let v = 0; v < asset.mesh.vertexCount; v++) {
+      for (let k = 0; k < 4; k++) {
+        const bIdx = asset.mesh.skinIndices[v * 4 + k];
+        const w = asset.mesh.skinWeights[v * 4 + k];
+        if (w > 0.05 && bIdx === wingLIdx) wingLVerts++;
+        if (w > 0.05 && bIdx === wingRIdx) wingRVerts++;
+      }
+    }
+    assert.ok(wingLVerts >= 20, `${presetId}: expected >=20 vertices weighted to wing_l, got ${wingLVerts}`);
+    assert.ok(wingRVerts >= 20, `${presetId}: expected >=20 vertices weighted to wing_r, got ${wingRVerts}`);
+
+    // Verify procedural animation drives mirrored non-identity rotations in jump and differs from idle
+    const jumpPose = evaluateProceduralPose(
+      'jump',
+      0.35,
+      asset.skeleton,
+      asset.morphology.capabilities,
+    );
+    const idlePose = evaluateProceduralPose(
+      'idle',
+      0.35,
+      asset.skeleton,
+      asset.morphology.capabilities,
+    );
+    const jL = jumpPose.boneRotations['garment_wings/wing_l'];
+    const jR = jumpPose.boneRotations['garment_wings/wing_r'];
+    const iL = idlePose.boneRotations['garment_wings/wing_l'];
+    assert.ok(jL && jR && iL, `${presetId}: wing bone rotations must be present in pose samples`);
+    assert.ok(
+      Math.abs(jL[1]) > 0.05 || Math.abs(jL[2]) > 0.05,
+      `${presetId}: wing_l should rotate noticeably during jump`,
+    );
+    assert.ok(
+      Math.abs(jL[1] + jR[1]) < 1e-4 && Math.abs(jL[2] + jR[2]) < 1e-4,
+      `${presetId}: wing_l and wing_r Y/Z flap rotations must mirror symmetrically`,
+    );
+    assert.ok(
+      Math.abs(jL[2] - iL[2]) > 0.08 || Math.abs(jL[1] - iL[1]) > 0.08,
+      `${presetId}: jump wing flap must differ distinctly from idle pose`,
+    );
+  }
+
+  // Wingless preset must not emit wing bones
+  const scout = getPresetById('tactical-scout')!;
+  const scoutAsset = buildCharacter(scout.create());
+  assert.equal(scoutAsset.morphology.capabilities.hasWings, false);
+  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_l'], undefined);
+  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_r'], undefined);
+});
+
+test('R10: Every morphological collision capsule resolves to a valid skeleton bone across all presets', () => {
+  for (const preset of CHARACTER_PRESETS) {
+    const asset = buildCharacter(preset.create());
+    assert.ok(asset.morphology.capsules.length > 0, `${preset.id}: expected at least 1 collision capsule`);
+    for (const cap of asset.morphology.capsules) {
+      const idx = resolveCapsuleBoneIndex(cap, asset.skeleton);
+      assert.ok(
+        Number.isInteger(idx) && idx >= 0 && idx < asset.skeleton.bones.length,
+        `${preset.id}: capsule ${cap.id} resolved to invalid bone index ${idx}`,
+      );
+    }
+  }
+});
+
+test('R11: Portable binary GLB export preserves vertex AO, skinning, animations, sockets, extras, and supports Standard & Unlit modes', async () => {
+  const prevFileReader = (globalThis as unknown as { FileReader?: unknown }).FileReader;
+  if (typeof prevFileReader === 'undefined') {
+    class NodeFileReader {
+      result: ArrayBuffer | null = null;
+      onloadend: (() => void) | null = null;
+      readAsArrayBuffer(blob: Blob): void {
+        blob.arrayBuffer().then((buf) => {
+          this.result = buf;
+          this.onloadend?.();
+        });
+      }
+    }
+    (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReader;
+  }
+
+  try {
+    const preset = getPresetById('valkyrie-jrpg')!;
+    const asset = buildCharacter(preset.create());
+
+    const parseGlbJson = (buffer: ArrayBuffer): Record<string, unknown> => {
+      const view = new DataView(buffer);
+      assert.ok(buffer.byteLength > 28, 'GLB buffer must be larger than header');
+      assert.equal(view.getUint32(0, true), 0x46546c67, 'GLB magic must be glTF');
+      assert.equal(view.getUint32(4, true), 2, 'GLB version must be 2');
+      assert.equal(view.getUint32(8, true), buffer.byteLength, 'GLB declared total length must match buffer');
+      const jsonChunkLength = view.getUint32(12, true);
+      const jsonChunkType = view.getUint32(16, true);
+      assert.equal(jsonChunkType, 0x4e4f534a, 'First GLB chunk must be JSON');
+      const jsonBytes = new Uint8Array(buffer, 20, jsonChunkLength);
+      return JSON.parse(new TextDecoder().decode(jsonBytes)) as Record<string, unknown>;
+    };
+
+    const stdBuffer = await buildGlbArrayBuffer(asset, { materialMode: 'standard', embedTexture: false });
+    const stdGltf = parseGlbJson(stdBuffer) as {
+      extensionsUsed?: string[];
+      meshes?: Array<{ primitives: Array<{ attributes: Record<string, number> }> }>;
+      skins?: unknown[];
+      animations?: Array<{ name?: string }>;
+      nodes?: Array<{ name?: string; extras?: { retrocraft?: Record<string, unknown> } }>;
+    };
+
+    assert.equal(stdGltf.skins?.length, 1, 'Standard GLB must contain 1 skin');
+    assert.equal(stdGltf.animations?.length, 4, 'Standard GLB must contain 4 baked animations');
+    const stdAttrs = stdGltf.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
+    assert.notEqual(stdAttrs.POSITION, undefined, 'Mesh must have POSITION');
+    assert.notEqual(stdAttrs.NORMAL, undefined, 'Mesh must have NORMAL');
+    assert.notEqual(stdAttrs.TEXCOORD_0, undefined, 'Mesh must have TEXCOORD_0');
+    assert.notEqual(stdAttrs.COLOR_0, undefined, 'Mesh must preserve baked COLOR_0 vertex AO');
+    assert.notEqual(stdAttrs.JOINTS_0, undefined, 'Mesh must have JOINTS_0');
+    assert.notEqual(stdAttrs.WEIGHTS_0, undefined, 'Mesh must have WEIGHTS_0');
+    assert.ok(
+      !(stdGltf.extensionsUsed ?? []).includes('KHR_materials_unlit'),
+      'Standard PBR GLB must not declare KHR_materials_unlit',
+    );
+
+    const nodes = stdGltf.nodes ?? [];
+    const socketNodes = nodes.filter((n) => (n.name ?? '').startsWith('socket_'));
+    assert.ok(socketNodes.length >= 4, `Expected >=4 socket_* nodes in GLB, got ${socketNodes.length}`);
+    const diagNodes = nodes.filter(
+      (n) =>
+        n.name === 'WireframeOverlay' ||
+        n.name === 'SkeletonOverlay' ||
+        (n.name ?? '').startsWith('collider_gizmo_'),
+    );
+    assert.equal(diagNodes.length, 0, 'Diagnostic overlays must be stripped from exported GLB');
+
+    const rootWithExtras = nodes.find((n) => n.extras?.retrocraft !== undefined);
+    assert.ok(rootWithExtras, 'Root node must embed extras.retrocraft metadata');
+    assert.equal(rootWithExtras!.extras!.retrocraft!.seed, asset.definition.seed);
+    assert.equal(rootWithExtras!.extras!.retrocraft!.materialMode, 'standard');
+    assert.equal(rootWithExtras!.extras!.retrocraft!.geometryHash, asset.geometryHash);
+
+    const unlitBuffer = await buildGlbArrayBuffer(asset, { materialMode: 'unlit', embedTexture: false });
+    const unlitGltf = parseGlbJson(unlitBuffer) as {
+      extensionsUsed?: string[];
+      nodes?: Array<{ extras?: { retrocraft?: Record<string, unknown> } }>;
+    };
+    assert.ok(
+      (unlitGltf.extensionsUsed ?? []).includes('KHR_materials_unlit'),
+      'Unlit GLB must declare KHR_materials_unlit in extensionsUsed',
+    );
+    const unlitRoot = (unlitGltf.nodes ?? []).find((n) => n.extras?.retrocraft !== undefined);
+    assert.equal(unlitRoot?.extras?.retrocraft?.materialMode, 'unlit');
+  } finally {
+    if (typeof prevFileReader === 'undefined') {
+      delete (globalThis as unknown as { FileReader?: unknown }).FileReader;
+    }
+  }
+});
+
+test('R6: Dorsal wings emit dedicated chest-parented wing bones, receive mesh skin weights, and flap during animation', () => {
+  const valkyrie = getPresetById('valkyrie-jrpg')!;
+  for (const wingStyle of ['wings_angel', 'wings_bat'] as const) {
+    const def = cloneCharacterDefinition(valkyrie.create());
+    def.style.backpack = wingStyle;
+    const asset = buildCharacter(def);
+    const presetId = wingStyle;
+
+    assert.equal(asset.morphology.capabilities.hasWings, true, `${presetId}: capabilities.hasWings must be true`);
+    const chestIdx = asset.skeleton.idToIndex['torso_main/chest'];
+    const wingLIdx = asset.skeleton.idToIndex['garment_wings/wing_l'];
+    const wingRIdx = asset.skeleton.idToIndex['garment_wings/wing_r'];
+    assert.notEqual(chestIdx, undefined, `${presetId}: chest bone missing`);
+    assert.notEqual(wingLIdx, undefined, `${presetId}: garment_wings/wing_l bone missing`);
+    assert.notEqual(wingRIdx, undefined, `${presetId}: garment_wings/wing_r bone missing`);
+    assert.equal(asset.skeleton.bones[wingLIdx].parentIndex, chestIdx, `${presetId}: wing_l must be parented to chest`);
+    assert.equal(asset.skeleton.bones[wingRIdx].parentIndex, chestIdx, `${presetId}: wing_r must be parented to chest`);
+
+    // Verify wing vertices are actually weighted to wing_l and wing_r
+    let wingLVerts = 0;
+    let wingRVerts = 0;
+    for (let v = 0; v < asset.mesh.vertexCount; v++) {
+      for (let k = 0; k < 4; k++) {
+        const bIdx = asset.mesh.skinIndices[v * 4 + k];
+        const w = asset.mesh.skinWeights[v * 4 + k];
+        if (w > 0.05 && bIdx === wingLIdx) wingLVerts++;
+        if (w > 0.05 && bIdx === wingRIdx) wingRVerts++;
+      }
+    }
+    assert.ok(wingLVerts >= 20, `${presetId}: expected >=20 vertices weighted to wing_l, got ${wingLVerts}`);
+    assert.ok(wingRVerts >= 20, `${presetId}: expected >=20 vertices weighted to wing_r, got ${wingRVerts}`);
+
+    // Verify procedural animation drives mirrored non-identity rotations in jump and differs from idle
+    const jumpPose = evaluateProceduralPose(
+      'jump',
+      0.35,
+      asset.skeleton,
+      asset.morphology.capabilities,
+    );
+    const idlePose = evaluateProceduralPose(
+      'idle',
+      0.35,
+      asset.skeleton,
+      asset.morphology.capabilities,
+    );
+    const jL = jumpPose.boneRotations['garment_wings/wing_l'];
+    const jR = jumpPose.boneRotations['garment_wings/wing_r'];
+    const iL = idlePose.boneRotations['garment_wings/wing_l'];
+    assert.ok(jL && jR && iL, `${presetId}: wing bone rotations must be present in pose samples`);
+    assert.ok(
+      Math.abs(jL[1]) > 0.05 || Math.abs(jL[2]) > 0.05,
+      `${presetId}: wing_l should rotate noticeably during jump`,
+    );
+    assert.ok(
+      Math.abs(jL[1] + jR[1]) < 1e-4 && Math.abs(jL[2] + jR[2]) < 1e-4,
+      `${presetId}: wing_l and wing_r Y/Z flap rotations must mirror symmetrically`,
+    );
+    assert.ok(
+      Math.abs(jL[2] - iL[2]) > 0.08 || Math.abs(jL[1] - iL[1]) > 0.08,
+      `${presetId}: jump wing flap must differ distinctly from idle pose`,
+    );
+  }
+
+  // Wingless preset must not emit wing bones
+  const scout = getPresetById('tactical-scout')!;
+  const scoutAsset = buildCharacter(scout.create());
+  assert.equal(scoutAsset.morphology.capabilities.hasWings, false);
+  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_l'], undefined);
+  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_r'], undefined);
+});
+
+test('R10: Every morphological collision capsule resolves to a valid skeleton bone across all presets', () => {
+  for (const preset of CHARACTER_PRESETS) {
+    const asset = buildCharacter(preset.create());
+    assert.ok(asset.morphology.capsules.length > 0, `${preset.id}: expected at least 1 collision capsule`);
+    for (const cap of asset.morphology.capsules) {
+      const idx = resolveCapsuleBoneIndex(cap, asset.skeleton);
+      assert.ok(
+        Number.isInteger(idx) && idx >= 0 && idx < asset.skeleton.bones.length,
+        `${preset.id}: capsule ${cap.id} resolved to invalid bone index ${idx}`,
+      );
+    }
+  }
+});
+
+test('R11: Portable binary GLB export preserves vertex AO, skinning, animations, sockets, extras, and supports Standard & Unlit modes', async () => {
+  const prevFileReader = (globalThis as unknown as { FileReader?: unknown }).FileReader;
+  if (typeof prevFileReader === 'undefined') {
+    class NodeFileReader {
+      result: ArrayBuffer | null = null;
+      onloadend: (() => void) | null = null;
+      readAsArrayBuffer(blob: Blob): void {
+        blob.arrayBuffer().then((buf) => {
+          this.result = buf;
+          this.onloadend?.();
+        });
+      }
+    }
+    (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReader;
+  }
+
+  try {
+    const preset = getPresetById('valkyrie-jrpg')!;
+    const asset = buildCharacter(preset.create());
+
+    const parseGlbJson = (buffer: ArrayBuffer): Record<string, unknown> => {
+      const view = new DataView(buffer);
+      assert.ok(buffer.byteLength > 28, 'GLB buffer must be larger than header');
+      assert.equal(view.getUint32(0, true), 0x46546c67, 'GLB magic must be glTF');
+      assert.equal(view.getUint32(4, true), 2, 'GLB version must be 2');
+      assert.equal(view.getUint32(8, true), buffer.byteLength, 'GLB declared total length must match buffer');
+      const jsonChunkLength = view.getUint32(12, true);
+      const jsonChunkType = view.getUint32(16, true);
+      assert.equal(jsonChunkType, 0x4e4f534a, 'First GLB chunk must be JSON');
+      const jsonBytes = new Uint8Array(buffer, 20, jsonChunkLength);
+      return JSON.parse(new TextDecoder().decode(jsonBytes)) as Record<string, unknown>;
+    };
+
+    const stdBuffer = await buildGlbArrayBuffer(asset, { materialMode: 'standard', embedTexture: false });
+    const stdGltf = parseGlbJson(stdBuffer) as {
+      extensionsUsed?: string[];
+      meshes?: Array<{ primitives: Array<{ attributes: Record<string, number> }> }>;
+      skins?: unknown[];
+      animations?: Array<{ name?: string }>;
+      nodes?: Array<{ name?: string; extras?: { retrocraft?: Record<string, unknown> } }>;
+    };
+
+    assert.equal(stdGltf.skins?.length, 1, 'Standard GLB must contain 1 skin');
+    assert.equal(stdGltf.animations?.length, 4, 'Standard GLB must contain 4 baked animations');
+    const stdAttrs = stdGltf.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
+    assert.notEqual(stdAttrs.POSITION, undefined, 'Mesh must have POSITION');
+    assert.notEqual(stdAttrs.NORMAL, undefined, 'Mesh must have NORMAL');
+    assert.notEqual(stdAttrs.TEXCOORD_0, undefined, 'Mesh must have TEXCOORD_0');
+    assert.notEqual(stdAttrs.COLOR_0, undefined, 'Mesh must preserve baked COLOR_0 vertex AO');
+    assert.notEqual(stdAttrs.JOINTS_0, undefined, 'Mesh must have JOINTS_0');
+    assert.notEqual(stdAttrs.WEIGHTS_0, undefined, 'Mesh must have WEIGHTS_0');
+    assert.ok(
+      !(stdGltf.extensionsUsed ?? []).includes('KHR_materials_unlit'),
+      'Standard PBR GLB must not declare KHR_materials_unlit',
+    );
+
+    const nodes = stdGltf.nodes ?? [];
+    const socketNodes = nodes.filter((n) => (n.name ?? '').startsWith('socket_'));
+    assert.ok(socketNodes.length >= 4, `Expected >=4 socket_* nodes in GLB, got ${socketNodes.length}`);
+    const diagNodes = nodes.filter(
+      (n) =>
+        n.name === 'WireframeOverlay' ||
+        n.name === 'SkeletonOverlay' ||
+        (n.name ?? '').startsWith('collider_gizmo_'),
+    );
+    assert.equal(diagNodes.length, 0, 'Diagnostic overlays must be stripped from exported GLB');
+
+    const rootWithExtras = nodes.find((n) => n.extras?.retrocraft !== undefined);
+    assert.ok(rootWithExtras, 'Root node must embed extras.retrocraft metadata');
+    assert.equal(rootWithExtras!.extras!.retrocraft!.seed, asset.definition.seed);
+    assert.equal(rootWithExtras!.extras!.retrocraft!.materialMode, 'standard');
+    assert.equal(rootWithExtras!.extras!.retrocraft!.geometryHash, asset.geometryHash);
+
+    const unlitBuffer = await buildGlbArrayBuffer(asset, { materialMode: 'unlit', embedTexture: false });
+    const unlitGltf = parseGlbJson(unlitBuffer) as {
+      extensionsUsed?: string[];
+      nodes?: Array<{ extras?: { retrocraft?: Record<string, unknown> } }>;
+    };
+    assert.ok(
+      (unlitGltf.extensionsUsed ?? []).includes('KHR_materials_unlit'),
+      'Unlit GLB must declare KHR_materials_unlit in extensionsUsed',
+    );
+    const unlitRoot = (unlitGltf.nodes ?? []).find((n) => n.extras?.retrocraft !== undefined);
+    assert.equal(unlitRoot?.extras?.retrocraft?.materialMode, 'unlit');
+  } finally {
+    if (typeof prevFileReader === 'undefined') {
+      delete (globalThis as unknown as { FileReader?: unknown }).FileReader;
+    }
+  }
+});
+
 
 
 

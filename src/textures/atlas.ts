@@ -372,6 +372,9 @@ function sampleClothPattern(
       const scaleTint = mixRgb255(base, trim, smoothstep(0.32, 0.48, d) * 0.25);
       return shadeRgb255(scaleTint, grad + fold * 0.5 + edgeShadow + centerSpec + (fine - 0.5) * 0.03);
     }
+
+    default:
+      return shadeRgb255(base, grad + fold * 0.75 + (fine - 0.5) * 0.05);
   }
 }
 

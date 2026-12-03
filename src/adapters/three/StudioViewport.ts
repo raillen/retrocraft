@@ -22,6 +22,7 @@ export interface ViewportOptions {
   showWireframe: boolean;
   showSkeleton: boolean;
   showSockets: boolean;
+  showColliders?: boolean;
   autoRotate: boolean;
   clipId: AnimationClipId;
   isPlaying: boolean;
@@ -293,6 +294,37 @@ export class StudioViewport {
   public setCharacter(asset: BuiltCharacterAsset, reframe = false): void {
     if (this.disposed) return;
 
+    const fogHex = THEME_BG[this.options.theme];
+    const prevAsset = this.currentAsset;
+
+    // R9 Incremental GPU Fast-Path: when geometryHash & alpha-cutout mode are unchanged,
+    // keep the live SkinnedMesh, Skeleton, AnimationMixer, and current animation phase intact!
+    if (
+      this.character &&
+      prevAsset &&
+      prevAsset.geometryHash === asset.geometryHash &&
+      prevAsset.atlas.hasAlphaCutout === asset.atlas.hasAlphaCutout
+    ) {
+      this.currentAsset = asset;
+      this.blinkSeedOffset = fnv1a32(asset.definition.seed) & 0xffff;
+      if (prevAsset.atlas.hash !== asset.atlas.hash) {
+        const nearest =
+          asset.definition.visual.shader.enabled && asset.definition.visual.shader.nearestFilter;
+        this.character.updateAtlasTextures(asset.atlas, nearest);
+      }
+      this.character.materialBundle.updateSettings(asset.definition.visual.shader, fogHex);
+      if (this.blinkOverride !== null) {
+        this.character.materialBundle.setBlinkAmount(this.blinkOverride);
+      }
+      if (reframe) {
+        this.setCameraPreset('three_quarter');
+      } else {
+        this.requestRender();
+      }
+      this.syncLoopState();
+      return;
+    }
+
     const prevTime = this.activeAction ? this.activeAction.time : 0;
 
     if (this.character) {
@@ -308,11 +340,11 @@ export class StudioViewport {
 
     this.currentAsset = asset;
     this.blinkSeedOffset = fnv1a32(asset.definition.seed) & 0xffff;
-    const fogHex = THEME_BG[this.options.theme];
     const built = buildThreeCharacter(asset, fogHex, false);
     built.wireframeMesh.visible = this.options.showWireframe;
     built.skeletonHelper.visible = this.options.showSkeleton;
-    built.socketGroup.visible = this.options.showSockets;
+    built.setSocketsVisible(this.options.showSockets);
+    built.setCollidersVisible(Boolean(this.options.showColliders));
     if (this.blinkOverride !== null) {
       built.materialBundle.setBlinkAmount(this.blinkOverride);
     }
@@ -388,7 +420,10 @@ export class StudioViewport {
         this.character.skeletonHelper.visible = patch.showSkeleton;
       }
       if (patch.showSockets !== undefined) {
-        this.character.socketGroup.visible = patch.showSockets;
+        this.character.setSocketsVisible(patch.showSockets);
+      }
+      if (patch.showColliders !== undefined) {
+        this.character.setCollidersVisible(patch.showColliders);
       }
     }
     if (patch.autoRotate !== undefined) {

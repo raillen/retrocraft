@@ -2,9 +2,16 @@
 
 [README do projeto](../README.md) · [AGENTS.md](../AGENTS.md) · [Mapa da pesquisa](00-mapa.md)
 
-Pesquisa documental sobre geração procedural de personagens e criaturas 3D com estética de hardware retrô, incluindo auditoria estática do CharsCraft. **Fase de pesquisa: não há código de aplicação neste repositório.** Abra [index.html](index.html) em um navegador para ler o site autocontido; não é necessário servidor. Links externos exigem internet.
+Pesquisa documental e especificação técnica normativa sobre geração procedural de personagens e criaturas 3D com estética de hardware retrô, acompanhando a aplicação web em `src/`. Abra [index.html](index.html) em um navegador para ler o site histórico da revisão de 30/11/2026; não é necessário servidor. Links externos exigem internet.
 
-Comece por [00-mapa](00-mapa.md): ele fixa a recomendação provisória, a ordem de investigação, o gate crítico e os rótulos de evidência **V / P / H / E**. Este arquivo não repete essas definições; ele apenas navega.
+Comece por [00-mapa](00-mapa.md) para a visão original e por [especificacao/RetroCraft_Especificacao_Tecnica_Completa.md](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) para o roadmap de refatorações P0–P3. Este arquivo não repete definições; ele apenas navega.
+
+## Especificação Técnica Normativa
+
+| Documento | Conteúdo |
+| --- | --- |
+| [Especificação Técnica Completa](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) | Auditoria do estado atual, contratos de colisão em pose, superfície anatômica canônica, vestuário, composição corporal, cabelo, materiais, cache incremental e roadmap R0–R21 |
+| [Referências Visuais e Técnicas](especificacao/11-referencias-visuais-e-tecnicas.md) | Bibliografia visual, anatômica, de fitting/rigging, shaders PS1 e fontes verificáveis por domínio |
 
 ## Capítulos
 
@@ -32,7 +39,7 @@ Comece por [00-mapa](00-mapa.md): ele fixa a recomendação provisória, a ordem
 
 | Tarefa | Leia antes | Evidência esperada |
 | --- | --- | --- |
-| Entender o escopo e o gate crítico | [00-mapa](00-mapa.md), [14-roadmap](14-roadmap.md) | nenhuma; leitura |
+| Entender o escopo e o gate crítico | [00-mapa](00-mapa.md), [14-roadmap](14-roadmap.md), [Especificação](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) | nenhuma; leitura |
 | Implementar geometria ou topologia | [04-geometry](04-geometry.md), [12-quality](12-quality.md), [ADR-02](decisoes/adr-02-topologia-parametrica.md) | prova numérica ou teste de invariante |
 | Implementar anatomia, membros ou sockets | [03-morphology](03-morphology.md), [ADR-01](decisoes/adr-01-grafo-tipado.md) | caso adicionar/remover membro sem efeito colateral |
 | Implementar roupa, cabelo ou acessórios | [06-clothing](06-clothing.md), [05-face-hair](05-face-hair.md), [ADR-05](decisoes/adr-05-fitting-antes-de-xpbd.md) | medida de penetração, não screenshot |
@@ -42,13 +49,14 @@ Comece por [00-mapa](00-mapa.md): ele fixa a recomendação provisória, a ordem
 | Implementar UI, inspector ou exportação | [11-export-ui](11-export-ui.md), [ADR-07](decisoes/adr-07-pacote-exportacao.md) | round-trip GLB em engine externa |
 | Escolher stack, backend ou biblioteca | [10-architecture](10-architecture.md), [13-libraries](13-libraries.md), [ADR-06](decisoes/adr-06-ts-three-primeira-fatia.md) | benchmark do mesmo caso, licença conferida |
 | Saber o que falta ou o que foi descartado | [15-coverage](15-coverage.md) | nenhuma; leitura |
-| Citar uma fonte | [16-bibliografia](16-bibliografia.md) | URL verificável |
+| Citar uma fonte | [16-bibliografia](16-bibliografia.md), [Referências Visuais e Técnicas](especificacao/11-referencias-visuais-e-tecnicas.md) | URL verificável |
 
 ## Pastas
 
 | Pasta | Papel | Regra |
 | --- | --- | --- |
 | `docs/` (raiz) | Síntese: capítulos 00–16, diagramas e site publicado | Fonte da síntese. Editar um capítulo é alterar o documento canônico. |
+| `docs/especificacao/` | [Especificação Técnica Completa](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) e [Referências](especificacao/11-referencias-visuais-e-tecnicas.md) | Contratos normativos de refatoração, fitting, colisão em pose e arquitetura incremental. |
 | [decisoes/](decisoes/README.md) | ADRs: motivo, status e condição de revisão | Um arquivo por decisão durável; nunca reescrever um ADR publicado. |
 | [pesquisa/](pesquisa/README.md) | Corpus bruto: requisitos originais, pesquisa externa, relatório v1.0, exportações | Evidência e histórico. Não reescrever; correção factual leva nota datada. |
 | [provas/](provas/README.md) | Provas numéricas executáveis e seus resultados | Resultado é saída do script; nunca editar o JSON à mão. |

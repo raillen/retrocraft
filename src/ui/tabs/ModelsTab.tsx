@@ -216,6 +216,24 @@ export const ModelsTab: React.FC<ModelsTabProps> = ({
             </div>
           </div>
 
+          {v.poseCollision && (
+            <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border border-[#dce4ec] dark:border-[#2a3548] bg-[#f8fafc] dark:bg-[#121822] text-[11px]">
+              <span className="text-[#4f6275] dark:text-[#9aa9bc]">
+                Colisão em pose ({v.poseCollision.evaluatedClips.length} clipes)
+              </span>
+              <span
+                className={`font-mono-tabular font-semibold ${
+                  v.poseCollision.passed
+                    ? 'text-[#0f6858] dark:text-[#2dd4bf]'
+                    : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {(v.poseCollision.maxPenetrationMeters * 1000).toFixed(1)} mm ·{' '}
+                {v.poseCollision.passed ? 'OK' : `${v.poseCollision.severeConflictCount} conflito(s)`}
+              </span>
+            </div>
+          )}
+
           <ul className="space-y-1.5 pt-1">
             {v.issues.map((issue) => (
               <li

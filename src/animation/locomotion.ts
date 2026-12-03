@@ -139,6 +139,18 @@ function computeBoneQuaternion(
         return quatFromEulerXYZ(0.07 + breath * 0.03, 0, Math.sin(theta) * 0.02);
       case 'cape_hem':
         return quatFromEulerXYZ(0.08 + Math.sin(theta - 0.6) * 0.05, 0, 0);
+      case 'skirt_front':
+        return quatFromEulerXYZ(-0.02 - breath * 0.015, 0, 0);
+      case 'skirt_back':
+        return quatFromEulerXYZ(0.02 + breath * 0.015, 0, 0);
+      case 'skirt_left':
+        return quatFromEulerXYZ(0, 0, 0.015 + breath * 0.01);
+      case 'skirt_right':
+        return quatFromEulerXYZ(0, 0, -0.015 - breath * 0.01);
+      case 'wing_l':
+        return quatFromEulerXYZ(0.03 * breath, 0.08 + breath * 0.09, 0.05 + breath * 0.06);
+      case 'wing_r':
+        return quatFromEulerXYZ(0.03 * breath, -(0.08 + breath * 0.09), -(0.05 + breath * 0.06));
       default:
         return [0, 0, 0, 1];
     }
@@ -194,6 +206,40 @@ function computeBoneQuaternion(
         return quatFromEulerXYZ((isRun ? 0.48 : 0.2) + Math.sin(theta * 2) * 0.08, 0, 0);
       case 'cape_hem':
         return quatFromEulerXYZ((isRun ? 0.36 : 0.16) + Math.sin(theta * 2 - 0.7) * 0.12, 0, 0);
+      case 'skirt_front': {
+        // Swing front panel forward (-X) ahead of whichever thigh is striding forward
+        const maxFwd = Math.abs(Math.sin(theta));
+        const lift = maxFwd * stride * (isRun ? 0.98 : 0.85) + (isRun ? 0.18 : 0.06);
+        return quatFromEulerXYZ(-lift, 0, 0);
+      }
+      case 'skirt_back': {
+        // Swing back panel backward (+X) behind trailing leg & bent shin
+        const maxBack = Math.abs(Math.sin(theta));
+        const lift = maxBack * stride * (isRun ? 0.92 : 0.8) + (isRun ? 0.24 : 0.08);
+        return quatFromEulerXYZ(lift, 0, 0);
+      }
+      case 'skirt_left': {
+        const leftSwing = Math.sin(theta);
+        const flareOut = Math.abs(leftSwing) * (isRun ? 0.24 : 0.12) + (isRun ? 0.08 : 0.03);
+        return quatFromEulerXYZ(-leftSwing * stride * 0.42, 0, flareOut);
+      }
+      case 'skirt_right': {
+        const rightSwing = Math.sin(theta + Math.PI);
+        const flareOut = Math.abs(rightSwing) * (isRun ? 0.24 : 0.12) + (isRun ? 0.08 : 0.03);
+        return quatFromEulerXYZ(-rightSwing * stride * 0.42, 0, -flareOut);
+      }
+      case 'wing_l': {
+        const beat = Math.sin(theta * 2);
+        const foldY = (isRun ? 0.3 : 0.12) + beat * (isRun ? 0.16 : 0.07);
+        const liftZ = (isRun ? 0.14 : 0.06) + Math.cos(theta * 2) * (isRun ? 0.12 : 0.05);
+        return quatFromEulerXYZ(isRun ? 0.08 : 0.03, foldY, liftZ);
+      }
+      case 'wing_r': {
+        const beat = Math.sin(theta * 2);
+        const foldY = (isRun ? 0.3 : 0.12) + beat * (isRun ? 0.16 : 0.07);
+        const liftZ = (isRun ? 0.14 : 0.06) + Math.cos(theta * 2) * (isRun ? 0.12 : 0.05);
+        return quatFromEulerXYZ(isRun ? 0.08 : 0.03, -foldY, -liftZ);
+      }
       default:
         return [0, 0, 0, 1];
     }
@@ -237,6 +283,25 @@ function computeBoneQuaternion(
       return quatFromEulerXYZ(0.1 + air * 0.45, 0, 0);
     case 'tail_base':
       return quatFromEulerXYZ(-air * 0.35 + crouch * 0.2, 0, 0);
+    case 'skirt_front':
+      return quatFromEulerXYZ(-(crouch * 0.76 + air * 0.62), 0, 0);
+    case 'skirt_back':
+      return quatFromEulerXYZ(crouch * 0.48 + air * 0.56, 0, 0);
+    case 'skirt_left':
+      return quatFromEulerXYZ(-(crouch * 0.25 + air * 0.2), 0, crouch * 0.18 + air * 0.26);
+    case 'skirt_right':
+      return quatFromEulerXYZ(-(crouch * 0.25 + air * 0.2), 0, -(crouch * 0.18 + air * 0.26));
+    case 'wing_l': {
+      // Anticipation raise -> strong airborne downstroke flap -> landing spread
+      const flapZ = crouch * 0.42 - air * 0.34;
+      const sweepY = -crouch * 0.18 + air * 0.32;
+      return quatFromEulerXYZ(air * 0.12, sweepY, flapZ);
+    }
+    case 'wing_r': {
+      const flapZ = crouch * 0.42 - air * 0.34;
+      const sweepY = -crouch * 0.18 + air * 0.32;
+      return quatFromEulerXYZ(air * 0.12, -sweepY, -flapZ);
+    }
     default:
       return [0, 0, 0, 1];
   }

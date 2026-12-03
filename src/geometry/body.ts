@@ -6,6 +6,7 @@ import type {
   TopologyDetailLevel,
   Vec3,
 } from '../domain/types';
+import { resolveAnatomicalSurfaceFromMorphology } from '../morphology/anatomicalSurface';
 import { chainSkinWeights } from '../rigging/skeleton';
 import { ATLAS_REGIONS } from '../textures/atlasLayout';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
@@ -99,27 +100,28 @@ export function buildBodyGeometry(
   const chestBone = boneIdx(skel, 'torso_main/chest', spineBone);
   const neckBone = boneIdx(skel, 'head_primary/neck', chestBone);
 
-  const pelvisY = morph.metrics.pelvisY;
-  const torsoTopY = morph.metrics.torsoTopY;
-  const torsoH = torsoTopY - pelvisY;
-  const leanZ = p.postureLean * torsoH * 0.38;
+  const surface = resolveAnatomicalSurfaceFromMorphology(def, morph);
+  const pelvisY = surface.pelvisY;
+  const torsoTopY = surface.torsoTopY;
+  const torsoH = surface.torsoH;
+  const leanZ = surface.leanZ;
 
-  const chestW = clamp(0.165 * scaleH * p.shoulderWidth, 0.09, 0.42);
-  const chestD = clamp(0.108 * scaleH * p.chestDepth, 0.07, 0.28);
-  const waistW = clamp(0.122 * scaleH * p.waistWidth, 0.075, 0.32);
-  const waistD = clamp(0.088 * scaleH * (0.75 + p.chestDepth * 0.25), 0.06, 0.24);
-  const hipW = clamp(0.135 * scaleH * p.hipWidth, 0.08, 0.34);
-  const hipD = clamp(0.098 * scaleH * (0.8 + p.chestDepth * 0.2), 0.065, 0.25);
-  const neckThick = clamp(p.neckThickness ?? 1.0, 0.7, 1.45);
-  const neckR = clamp(
-    Math.min(chestW * 0.35, morph.metrics.headRadiusX * 0.5) * neckThick,
-    0.034,
-    0.13,
-  );
-  const musc = p.musculature;
-  const bust = clamp(p.chestBust ?? 0.15, 0, 1);
+  const chestW = surface.chestW;
+  const chestD = surface.chestD;
+  const hipW = surface.hipW;
+  const hipD = surface.hipD;
+  const neckR = surface.neckR;
+  const musc = surface.musculature;
+  const bust = surface.bust;
 
-  // --- 1. CONTINUOUS SCULPTED TORSO & NECK (10 anatomical stations) ---
+  const sec03 = surface.sampleTorsoSection(0.03);
+  const sec19 = surface.sampleTorsoSection(0.19);
+  const sec36 = surface.sampleTorsoSection(0.36);
+  const sec56 = surface.sampleTorsoSection(0.56);
+  const sec74 = surface.sampleTorsoSection(0.74);
+  const sec90 = surface.sampleTorsoSection(0.9);
+
+  // --- 1. CONTINUOUS SCULPTED TORSO & NECK (10 anatomical stations from shared AnatomicalSurface) ---
   builder.beginPart('body_torso', 'Tronco', 'torso_main', 'body');
   const torsoChain = [pelvisBone, spineBone, chestBone, neckBone];
   const torsoStops = [0.26, 0.6, 0.9];
@@ -137,9 +139,9 @@ export function buildBodyGeometry(
     },
     // Glute & hip fullness (sculpted rear curve + lateral hip contour)
     {
-      center: [0, pelvisY + torsoH * 0.03, -0.004 * scaleH],
-      rx: hipW * 1.02,
-      rz: hipD * 1.04,
+      center: [0, sec03.y, sec03.centerZ],
+      rx: sec03.rx,
+      rz: sec03.rz,
       exponent: 0.92,
       twist: Math.PI,
       vCoord: 0.12,
@@ -147,45 +149,50 @@ export function buildBodyGeometry(
       profileMod: (theta) => {
         const back = Math.max(0, -Math.cos(theta));
         const gluteSplit = Math.pow(Math.sin(theta), 2);
-        return 1 + back * (0.1 + 0.08 * gluteSplit) - (1 - gluteSplit) * back * 0.04;
+        return (
+          1 +
+          back * (0.1 + 0.08 * gluteSplit) -
+          (1 - gluteSplit) * back * 0.04 +
+          surface.abdomenProfileBoost(0.03, theta)
+        );
       },
       influences: chainSkinWeights(0.1, torsoChain, torsoStops, 0.12),
     },
     // Iliac crest / lower abdomen
     {
-      center: [0, pelvisY + torsoH * 0.19, leanZ * 0.16 + 0.004 * scaleH],
-      rx: lerp(hipW, waistW, 0.62),
-      rz: lerp(hipD, waistD, 0.6),
+      center: [0, sec19.y, sec19.centerZ],
+      rx: sec19.rx,
+      rz: sec19.rz,
       exponent: 0.94,
       twist: Math.PI,
       vCoord: 0.25,
       profileMod: (theta) => {
         const front = Math.max(0, Math.cos(theta));
         const back = Math.max(0, -Math.cos(theta));
-        return 1 + front * 0.03 - back * 0.04;
+        return 1 + front * 0.03 - back * 0.04 + surface.abdomenProfileBoost(0.19, theta);
       },
       influences: chainSkinWeights(0.24, torsoChain, torsoStops, 0.14),
     },
-    // Narrowed anatomical waist with lumbar inward dip
+    // Anatomical waist with lumbar inward dip + independent anterior belly projection
     {
-      center: [0, pelvisY + torsoH * 0.36, leanZ * 0.36 + 0.006 * scaleH],
-      rx: waistW * (1.0 - musc * 0.05),
-      rz: waistD * 0.94,
+      center: [0, sec36.y, sec36.centerZ],
+      rx: sec36.rx,
+      rz: sec36.rz,
       exponent: 0.94,
       twist: Math.PI,
       vCoord: 0.4,
       profileMod: (theta) => {
         const backCenter = Math.pow(Math.max(0, -Math.cos(theta)), 3);
         const abs = Math.pow(Math.max(0, Math.cos(theta)), 2);
-        return 1 - backCenter * 0.08 + abs * musc * 0.06;
+        return 1 - backCenter * 0.08 + abs * musc * 0.06 + surface.abdomenProfileBoost(0.36, theta);
       },
       influences: chainSkinWeights(0.4, torsoChain, torsoStops, 0.14),
     },
     // Lower ribcage / lats expansion
     {
-      center: [0, pelvisY + torsoH * 0.56, leanZ * 0.58 + 0.009 * scaleH],
-      rx: lerp(waistW, chestW, 0.62) * (1 + musc * 0.08),
-      rz: lerp(waistD, chestD, 0.68),
+      center: [0, sec56.y, sec56.centerZ],
+      rx: sec56.rx,
+      rz: sec56.rz,
       exponent: 0.9,
       twist: Math.PI,
       vCoord: 0.56,
@@ -193,15 +200,20 @@ export function buildBodyGeometry(
         const front = Math.max(0, Math.cos(theta));
         const pecPair = Math.sin(theta * 2) * Math.sin(theta * 2);
         const lat = Math.pow(Math.abs(Math.sin(theta)), 2);
-        return 1 + front * (0.04 + bust * 0.12 * pecPair + musc * 0.06) + lat * musc * 0.06;
+        return (
+          1 +
+          front * (0.04 + bust * 0.12 * pecPair + musc * 0.06) +
+          lat * musc * 0.06 +
+          surface.abdomenProfileBoost(0.56, theta)
+        );
       },
       influences: chainSkinWeights(0.58, torsoChain, torsoStops, 0.14),
     },
     // Pectoral / Bust apex & scapula fullness
     {
-      center: [0, pelvisY + torsoH * 0.74, leanZ * 0.76 + 0.01 * scaleH],
-      rx: chestW * (0.96 + musc * 0.07),
-      rz: chestD * (1.0 + bust * 0.14 + musc * 0.08),
+      center: [0, sec74.y, sec74.centerZ],
+      rx: sec74.rx,
+      rz: sec74.rz,
       exponent: 0.86,
       twist: Math.PI,
       vCoord: 0.71,
@@ -217,9 +229,9 @@ export function buildBodyGeometry(
     },
     // Clavicle & shoulder girdle (broad upper plane tapering cleanly into deltoids)
     {
-      center: [0, pelvisY + torsoH * 0.9, leanZ * 0.9 + 0.005 * scaleH],
-      rx: chestW * (1.03 + musc * 0.06),
-      rz: chestD * 0.84,
+      center: [0, sec90.y, sec90.centerZ],
+      rx: sec90.rx,
+      rz: sec90.rz,
       exponent: 0.84,
       twist: Math.PI,
       vCoord: 0.82,
@@ -233,8 +245,8 @@ export function buildBodyGeometry(
     // Trapezius slope into neck base
     {
       center: [0, torsoTopY + 0.005 * scaleH, leanZ],
-      rx: lerp(chestW * 0.42, neckR * 1.24, 0.65),
-      rz: neckR * 1.18,
+      rx: surface.neckBaseRx,
+      rz: surface.neckBaseRz,
       exponent: 0.94,
       twist: Math.PI,
       vCoord: 0.9,
@@ -317,11 +329,12 @@ function buildArmLimb(
   const handBone = skel.bones[boneIdx(skel, `${node.id}/hand`)];
   if (!upperBone || !foreBone || !handBone) return;
 
+  const surface = resolveAnatomicalSurfaceFromMorphology(def, morph);
   const sign = node.side === 'left' ? 1 : -1;
-  const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.armThickness;
+  const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.armThickness * surface.armAdiposeMult;
   const handScale = clamp(def.proportions.handScale ?? 1.0, 0.75, 1.4);
   const musc = def.proportions.musculature;
-  const baseR = clamp(0.044 * scaleH * thick, 0.024, 0.115);
+  const baseR = clamp(0.044 * scaleH * thick, 0.024, 0.125);
 
   // Subgraph-scoped bone chain ONLY for this arm node (ADR-04: zero cross-arm weight bleed!)
   const chain = [upperBone.index, foreBone.index, handBone.index];
@@ -519,10 +532,11 @@ function buildLegLimb(
   const footBone = skel.bones[boneIdx(skel, `${node.id}/foot`)];
   if (!thighBone || !shinBone || !footBone) return;
 
-  const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.legThickness;
+  const surface = resolveAnatomicalSurfaceFromMorphology(def, morph);
+  const thick = (node.parameters.thicknessScale ?? 1.0) * def.proportions.legThickness * surface.legAdiposeMult;
   const footScale = clamp(def.proportions.footScale ?? 1.0, 0.75, 1.4);
   const musc = def.proportions.musculature;
-  const baseR = clamp(0.068 * scaleH * thick, 0.036, 0.15);
+  const baseR = clamp(0.068 * scaleH * thick, 0.036, 0.165);
   const isHoof = def.style.footwear === 'hooves';
 
   const chain = [thighBone.index, shinBone.index, footBone.index];

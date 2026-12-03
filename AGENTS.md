@@ -1,6 +1,6 @@
 # RetroCraft
 
-Gerador procedural de personagens e criaturas 3D com estética de hardware retrô. O repositório está em **fase de pesquisa**: a documentação é o produto e não existe código de aplicação.
+Gerador procedural de personagens e criaturas 3D com estética de hardware retrô. O repositório combina o **corpus documental e especificação normativa** (`docs/`, `docs/especificacao/`) com a **aplicação funcional** em TypeScript + Three.js + React (`src/`).
 
 ## Antes de implementar
 
@@ -31,14 +31,16 @@ Prossiga com decisões locais e reversíveis. Consulte o mantenedor quando a dú
 ## Organização
 
 ```text
-docs/             capítulos 00–16 (síntese canônica), diagramas, index.html derivado
-docs/decisoes/    ADR por decisão durável: motivo, status, condição de revisão
-docs/pesquisa/    corpus bruto: requisitos originais, pesquisa externa, relatório v1.0
-docs/provas/      provas numéricas executáveis; o JSON é saída do script
-scripts/          verificar-docs.py, o gate de integridade da documentação
+src/                 aplicação RetroCraft Studio (domain, morphology, geometry, collision, rigging, animation, textures, validation, pipeline, adapters/three, export, ui)
+docs/                capítulos 00–16 (síntese canônica), diagramas, index.html derivado
+docs/especificacao/  especificação técnica normativa completa e referências visuais/técnicas
+docs/decisoes/       ADR por decisão durável: motivo, status, condição de revisão
+docs/pesquisa/       corpus bruto: requisitos originais, pesquisa externa, relatório v1.0
+docs/provas/         provas numéricas executáveis; o JSON é saída do script
+scripts/             verificar-docs.py, o gate de integridade da documentação
 ```
 
-Quando a implementação começar, as fronteiras de pasta são as de [docs/10-architecture.md](docs/10-architecture.md): `domain`, `morphology`, `geometry`, `rigging`, `animation`, `garments`, `attachments`, `textures`, `validation`, `pipeline`, `adapters/three`, `export`, `ui` — dependência unidirecional, UI emitindo intenção, nenhuma regra de domínio no adaptador. Código e identificadores em inglês; documentação em português.
+As fronteiras de pasta de `src/` seguem [docs/10-architecture.md](docs/10-architecture.md): `domain`, `morphology`, `geometry`, `collision`, `rigging`, `animation`, `textures`, `validation`, `pipeline`, `adapters/three`, `export`, `ui` — dependência unidirecional, UI emitindo intenção, nenhuma regra de domínio no adaptador Three.js. Código e identificadores em inglês; documentação em português.
 
 ## Recursos do host
 
@@ -50,12 +52,15 @@ Quando a implementação começar, as fronteiras de pasta são as de [docs/10-ar
 ## Comandos
 
 ```bash
+npm run lint                            # typecheck TypeScript (tsc --noEmit)
+npm test                                # testes determinísticos (tsx --test src/core.test.ts)
+npm run build                           # build de produção Vite
 python3 scripts/verificar-docs.py       # links relativos, capítulo órfão, índice de ADR
 python3 docs/provas/numeric_proofs.py   # provas numéricas; regrava numeric-results.json
 git status --short && git diff --stat   # o que mudou de fato
 ```
 
-Use status explícito na verificação: `pass`, `fail`, `not run`, `blocked`. Não existe `npm test`, lint ou build de aplicação neste repositório — **não invente comando**. Ao criar a aplicação, registre aqui o comando real de typecheck, teste e build.
+Use status explícito na verificação: `pass`, `fail`, `not run`, `blocked`.
 
 ## Skills
 

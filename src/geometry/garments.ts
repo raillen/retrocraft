@@ -7,6 +7,7 @@ import type {
   TopGarment,
   Vec3,
 } from '../domain/types';
+import { resolveAnatomicalSurfaceFromMorphology } from '../morphology/anatomicalSurface';
 import { chainSkinWeights, type SkinInfluence } from '../rigging/skeleton';
 import { ATLAS_REGIONS } from '../textures/atlasLayout';
 import { getDetailSegments } from './body';
@@ -65,28 +66,61 @@ export function buildGarmentsAndAccessories(
   const chestBone = boneIdx(skel, 'torso_main/chest', spineBone);
   const neckBone = boneIdx(skel, 'head_primary/neck', chestBone);
   const headBone = boneIdx(skel, 'head_primary/head', neckBone);
+  const skirtFrontBone = boneIdx(skel, 'garment_skirt/front', pelvisBone);
+  const skirtBackBone = boneIdx(skel, 'garment_skirt/back', pelvisBone);
+  const skirtLeftBone = boneIdx(skel, 'garment_skirt/left', pelvisBone);
+  const skirtRightBone = boneIdx(skel, 'garment_skirt/right', pelvisBone);
+  const hasSkirtRig =
+    'garment_skirt/front' in skel.idToIndex &&
+    'garment_skirt/back' in skel.idToIndex &&
+    'garment_skirt/left' in skel.idToIndex &&
+    'garment_skirt/right' in skel.idToIndex;
 
-  const pelvisY = morph.metrics.pelvisY;
-  const torsoTopY = morph.metrics.torsoTopY;
-  const torsoH = torsoTopY - pelvisY;
-  const leanZ = p.postureLean * torsoH * 0.38;
+  // R5: Per-azimuth auxiliary drape weights (at most 3 bones per vertex, C1-continuous)
+  const makeSkirtDrapeWeights = (
+    drapeAmount: number,
+    topToBottom: boolean,
+  ): ((theta: number) => SkinInfluence[]) | undefined => {
+    if (!hasSkirtRig || drapeAmount <= 0) return undefined;
+    const d = clamp(drapeAmount, 0, 1);
+    return (theta: number) => {
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+      const front = Math.max(0, cosT);
+      const back = Math.max(0, -cosT);
+      // top-to-bottom lofts invert tangent T = -Y so binormal B = -X (sinT > 0 is right side)
+      const sideLeft = topToBottom ? -sinT : sinT;
+      const left = Math.max(0, sideLeft);
+      const right = Math.max(0, -sideLeft);
 
-  const chestW = clamp(0.165 * scaleH * p.shoulderWidth, 0.09, 0.42);
-  const chestD = clamp(0.108 * scaleH * p.chestDepth, 0.07, 0.28);
-  const waistW = clamp(0.122 * scaleH * p.waistWidth, 0.075, 0.32);
-  const waistD = clamp(0.088 * scaleH * (0.75 + p.chestDepth * 0.25), 0.06, 0.24);
-  const hipW = clamp(0.135 * scaleH * p.hipWidth, 0.08, 0.34);
-  const hipD = clamp(0.098 * scaleH * (0.8 + p.chestDepth * 0.2), 0.065, 0.25);
+      const inf: SkinInfluence[] = [];
+      if (1 - d > 1e-4) inf.push({ boneIndex: pelvisBone, weight: 1 - d });
+      if (front > 1e-4) inf.push({ boneIndex: skirtFrontBone, weight: d * front * front });
+      if (back > 1e-4) inf.push({ boneIndex: skirtBackBone, weight: d * back * back });
+      if (left > 1e-4) inf.push({ boneIndex: skirtLeftBone, weight: d * left * left });
+      if (right > 1e-4) inf.push({ boneIndex: skirtRightBone, weight: d * right * right });
+      return inf;
+    };
+  };
+
+  // R2: Canonical AnatomicalSurface single source of truth shared with graph.ts & body.ts
+  const surface = resolveAnatomicalSurfaceFromMorphology(def, morph);
+  const pelvisY = surface.pelvisY;
+  const torsoTopY = surface.torsoTopY;
+  const torsoH = surface.torsoH;
+  const leanZ = surface.leanZ;
+
+  const chestW = surface.chestW;
+  const chestD = surface.chestD;
+  const waistW = surface.waistW;
+  const waistD = surface.waistD;
+  const hipW = surface.hipW;
+  const hipD = surface.hipD;
 
   // Exact anatomical neck dimensions matching body.ts so collars, necklines, neckwear & cape yokes fit flush
-  const neckThick = clamp(p.neckThickness ?? 1.0, 0.7, 1.45);
-  const neckR = clamp(
-    Math.min(chestW * 0.35, morph.metrics.headRadiusX * 0.5) * neckThick,
-    0.034,
-    0.13,
-  );
-  const neckBaseRx = lerp(chestW * 0.42, neckR * 1.24, 0.65);
-  const neckBaseRz = neckR * 1.18;
+  const neckR = surface.neckR;
+  const neckBaseRx = surface.neckBaseRx;
+  const neckBaseRz = surface.neckBaseRz;
 
   const torsoCapsules = morph.capsules.filter((c) => c.nodeId === 'torso_main');
   const armNodes = morph.nodes.filter((n) => n.family === 'arm');
@@ -101,30 +135,16 @@ export function buildGarmentsAndAccessories(
     return chainSkinWeights(t, fullTorsoChain, bodyTorsoStops, 0.13);
   };
 
-  // Shared anatomical body center-Z and radii across hip -> waist band (yFrac 0.03..0.36)
-  const bodyCenterZAt = (yFrac: number): number => {
-    if (yFrac <= 0.03) return -0.004 * scaleH;
-    if (yFrac <= 0.19) {
-      const t = clamp((yFrac - 0.03) / 0.16, 0, 1);
-      return lerp(-0.004 * scaleH, leanZ * 0.16 + 0.004 * scaleH, t);
-    }
-    const t = clamp((yFrac - 0.19) / 0.17, 0, 1);
-    return lerp(leanZ * 0.16 + 0.004 * scaleH, leanZ * 0.36 + 0.006 * scaleH, t);
-  };
+  // Shared anatomical body center-Z, radii, and anterior abdomen envelope (R2/R7)
+  const bodyCenterZAt = (yFrac: number): number => surface.sampleTorsoSection(yFrac).centerZ;
 
   const bodyTorsoRadiusAt = (yFrac: number): { rx: number; rz: number } => {
-    const rx03 = hipW * 1.02;
-    const rz03 = hipD * 1.08;
-    const rx19 = lerp(hipW, waistW, 0.62);
-    const rz19 = lerp(hipD, waistD, 0.6) * 1.03;
-    const rx36 = waistW * (1.0 - p.musculature * 0.05);
-    const rz36 = waistD * 0.96;
-    if (yFrac <= 0.19) {
-      const t = clamp((yFrac - 0.03) / 0.16, 0, 1);
-      return { rx: lerp(rx03, rx19, t), rz: lerp(rz03, rz19, t) };
-    }
-    const t = clamp((yFrac - 0.19) / 0.17, 0, 1);
-    return { rx: lerp(rx19, rx36, t), rz: lerp(rz19, rz36, t) };
+    const sec = surface.sampleTorsoSection(yFrac);
+    return { rx: sec.rx, rz: sec.rz };
+  };
+
+  const abdomenModAt = (yFrac: number): ((theta: number) => number) => {
+    return (theta: number) => 1 + surface.abdomenProfileBoost(yFrac, theta);
   };
 
   // Shared garment metadata used by Top, Bottom, Belt, Neckwear, and Cape for strict radial layering
@@ -282,7 +302,7 @@ export function buildGarmentsAndAccessories(
         const tb = skel.bones[boneIdx(skel, `${legNode.id}/thigh`)];
         if (!tb) continue;
         const lThick = (legNode.parameters.thicknessScale ?? 1.0) * p.legThickness;
-        const lR = clamp(0.068 * scaleH * lThick, 0.036, 0.15);
+        const lR = clamp(0.068 * scaleH * lThick * surface.legAdiposeMult, 0.036, 0.165);
         const ox = Math.abs(tb.head[0]) + lR * 1.12 * bottomWidthMult + bottomEase;
         const oz = Math.abs(tb.head[2]) + lR * 1.14 * bottomWidthMult + bottomEase;
         if (ox > legHipOuterX) legHipOuterX = ox;
@@ -294,6 +314,7 @@ export function buildGarmentsAndAccessories(
     const topRings: LoftRing[] = [];
     if (!isCrop) {
       if ((!hasSkirtBottom && !isTuckedTop) || isRobe || isCoat || isDress) {
+        const isLongDrapeTop = isRobe || isCoat || isDress;
         const hemRx =
           s.bottom !== 'none'
             ? Math.max(hipW * hemFlare + ease, legHipOuterX + 0.018 * scaleH)
@@ -322,8 +343,9 @@ export function buildGarmentsAndAccessories(
               ? (theta) => 1 + 0.03 * Math.cos(theta * 8)
               : undefined,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          vertexInfluences: isLongDrapeTop ? makeSkirtDrapeWeights(0.95, false) : undefined,
         });
-        if (isRobe || isCoat || isDress) {
+        if (isLongDrapeTop) {
           topRings.push({
             center: [0, lerp(hemY, pelvisY + torsoH * 0.04, 0.5), 0.002 * scaleH],
             rx: Math.max(hipW * lerp(hemFlare, 1.18, 0.52) + ease, legHipOuterX + 0.014 * scaleH),
@@ -333,6 +355,7 @@ export function buildGarmentsAndAccessories(
             vCoord: 0.14,
             skipConform: true,
             influences: [{ boneIndex: pelvisBone, weight: 1 }],
+            vertexInfluences: makeSkirtDrapeWeights(0.62, false),
           });
         }
         if (hemY < pelvisY + torsoH * 0.05) {
@@ -350,6 +373,7 @@ export function buildGarmentsAndAccessories(
             twist: Math.PI,
             vCoord: 0.22,
             skipConform: true,
+            profileMod: abdomenModAt(0.04),
             influences: torsoSkinAt(0.04),
           });
         }
@@ -368,6 +392,7 @@ export function buildGarmentsAndAccessories(
           twist: Math.PI,
           vCoord: 0.28,
           skipConform: true,
+          profileMod: abdomenModAt(beltBotFrac),
           influences: torsoSkinAt(beltBotFrac),
         },
         {
@@ -378,6 +403,7 @@ export function buildGarmentsAndAccessories(
           twist: Math.PI,
           vCoord: 0.34,
           skipConform: true,
+          profileMod: abdomenModAt(beltFrac),
           influences: torsoSkinAt(beltFrac),
         },
       );
@@ -390,6 +416,7 @@ export function buildGarmentsAndAccessories(
           twist: Math.PI,
           vCoord: 0.4,
           skipConform: true,
+          profileMod: abdomenModAt(beltTopFrac),
           influences: torsoSkinAt(beltTopFrac),
         });
       }
@@ -408,25 +435,28 @@ export function buildGarmentsAndAccessories(
     const neckRimRz = neckR * (neckOpenScale - 0.01) + neckEase;
     const neckRimInf = torsoSkinAt(0.94, true);
 
+    const sec38 = surface.sampleTorsoSection(0.38);
+    const sec62 = surface.sampleTorsoSection(0.62);
     topRings.push(
       {
-        center: [0, pelvisY + torsoH * 0.38, leanZ * 0.38 + 0.005 * scaleH],
-        rx: waistW * (isArmor ? 1.12 : isHoodie ? 1.14 : 1.07) + ease,
-        rz: waistD * (isArmor ? 1.14 : isHoodie ? 1.16 : 1.09) + ease,
+        center: [0, sec38.y, sec38.centerZ],
+        rx: sec38.rx * (isArmor ? 1.12 : isHoodie ? 1.14 : 1.08) + ease,
+        rz: sec38.rz * (isArmor ? 1.14 : isHoodie ? 1.16 : 1.12) + ease,
         exponent: exp,
         twist: Math.PI,
         vCoord: isCrop ? 0.0 : 0.48,
         skipConform: true,
+        profileMod: abdomenModAt(0.38),
         influences: torsoSkinAt(0.38),
       },
       {
-        center: [0, pelvisY + torsoH * 0.62, leanZ * 0.62 + 0.007 * scaleH],
-        rx: lerp(waistW, chestW, 0.62) * 1.07 + ease,
-        rz: lerp(waistD, chestD, 0.62) * 1.11 + ease,
+        center: [0, sec62.y, sec62.centerZ],
+        rx: Math.max(sec62.rx, lerp(waistW, chestW, 0.62)) * 1.08 + ease,
+        rz: Math.max(sec62.rz, lerp(waistD, chestD, 0.62)) * 1.12 + ease,
         exponent: exp,
         twist: Math.PI,
         vCoord: 0.66,
-        profileMod: chestMod,
+        profileMod: (theta) => chestMod(theta) + surface.abdomenProfileBoost(0.62, theta),
         influences: torsoSkinAt(0.62),
       },
       {
@@ -521,16 +551,17 @@ export function buildGarmentsAndAccessories(
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.25,
+          profileMod: abdomenModAt(0.28),
           influences: torsoSkinAt(0.28),
         },
         {
-          center: [0, pelvisY + torsoH * 0.62, leanZ * 0.62 + 0.009 * scaleH],
+          center: [0, sec62.y, sec62.centerZ + 0.002 * scaleH],
           rx: lerp(waistW, chestW, 0.62) * 0.74,
           rz: lerp(waistD, chestD, 0.62) * 1.12 + ease * 0.65,
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.62,
-          profileMod: chestMod,
+          profileMod: (theta) => chestMod(theta) + surface.abdomenProfileBoost(0.62, theta),
           influences: torsoSkinAt(0.62),
         },
         {
@@ -769,7 +800,7 @@ export function buildGarmentsAndAccessories(
 
         const sign = armNode.side === 'left' ? 1 : -1;
         const thick = (armNode.parameters.thicknessScale ?? 1.0) * p.armThickness;
-        const armR = clamp(0.044 * scaleH * thick, 0.024, 0.11);
+        const armR = clamp(0.044 * scaleH * thick * surface.armAdiposeMult, 0.024, 0.125);
         const sEase = ease * 0.85;
 
         // Yoke anchor slightly inside the torso shoulder so zero gap ever appears at the deltoid!
@@ -923,6 +954,7 @@ export function buildGarmentsAndAccessories(
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.24,
+          profileMod: abdomenModAt(0.04),
           influences: torsoSkinAt(0.04),
         },
         {
@@ -932,6 +964,7 @@ export function buildGarmentsAndAccessories(
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.3,
+          profileMod: abdomenModAt(beltBotFrac),
           influences: torsoSkinAt(beltBotFrac),
         },
         {
@@ -941,6 +974,7 @@ export function buildGarmentsAndAccessories(
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.36,
+          profileMod: abdomenModAt(beltFrac),
           influences: torsoSkinAt(beltFrac),
         },
       ];
@@ -966,7 +1000,7 @@ export function buildGarmentsAndAccessories(
 
         const sign = legNode.side === 'left' ? 1 : -1;
         const thick = (legNode.parameters.thicknessScale ?? 1.0) * p.legThickness;
-        const legR = clamp(0.068 * scaleH * thick, 0.036, 0.15);
+        const legR = clamp(0.068 * scaleH * thick * surface.legAdiposeMult, 0.036, 0.165);
         const legCaps = morph.capsules.filter((c) => c.nodeId === legNode.id);
 
         const rings: LoftRing[] = [
@@ -1151,6 +1185,7 @@ export function buildGarmentsAndAccessories(
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.0,
+          profileMod: abdomenModAt(beltFrac),
           influences: torsoSkinAt(beltFrac),
         },
         {
@@ -1160,6 +1195,7 @@ export function buildGarmentsAndAccessories(
           exponent: 0.88,
           twist: Math.PI,
           vCoord: 0.1,
+          profileMod: abdomenModAt(beltBotFrac),
           influences: torsoSkinAt(beltBotFrac),
         },
         {
@@ -1169,6 +1205,7 @@ export function buildGarmentsAndAccessories(
           exponent: 0.86,
           twist: Math.PI,
           vCoord: 0.22,
+          profileMod: abdomenModAt(0.03),
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
         },
         {
@@ -1180,6 +1217,7 @@ export function buildGarmentsAndAccessories(
           vCoord: 0.48,
           profileMod: pleatFn,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          vertexInfluences: makeSkirtDrapeWeights(0.55, true),
         },
         {
           center: [0, pelvisY - drop * 0.72, 0],
@@ -1190,6 +1228,7 @@ export function buildGarmentsAndAccessories(
           vCoord: 0.78,
           profileMod: pleatFn,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          vertexInfluences: makeSkirtDrapeWeights(0.88, true),
         },
         {
           center: [0, pelvisY - drop, 0],
@@ -1200,6 +1239,7 @@ export function buildGarmentsAndAccessories(
           vCoord: 1.0,
           profileMod: pleatFn,
           influences: [{ boneIndex: pelvisBone, weight: 1 }],
+          vertexInfluences: makeSkirtDrapeWeights(1.0, true),
         },
       ];
       builder.addLoft({
@@ -1233,7 +1273,7 @@ export function buildGarmentsAndAccessories(
       if (!shinBone || !footBone) continue;
 
       const thick = (legNode.parameters.thicknessScale ?? 1.0) * p.legThickness;
-      const legR = clamp(0.068 * scaleH * thick, 0.036, 0.15);
+      const legR = clamp(0.068 * scaleH * thick * surface.legAdiposeMult, 0.036, 0.165);
 
       if (isBoot) {
         const startT = isTall ? 0.18 : 0.48;
@@ -1384,7 +1424,7 @@ export function buildGarmentsAndAccessories(
       if (!foreBone || !handBone) continue;
 
       const thick = (armNode.parameters.thicknessScale ?? 1.0) * p.armThickness;
-      const armR = clamp(0.044 * scaleH * thick, 0.024, 0.11);
+      const armR = clamp(0.044 * scaleH * thick * surface.armAdiposeMult, 0.024, 0.125);
       const startT = isGauntlet || isBracer ? 0.34 : 0.76;
 
       const rings: LoftRing[] = [
@@ -1494,6 +1534,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 0.0,
+              profileMod: abdomenModAt(beltBotFrac),
               influences: beltBotInf,
             },
             {
@@ -1503,6 +1544,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 0.5,
+              profileMod: abdomenModAt(beltFrac),
               influences: beltMidInf,
             },
             {
@@ -1512,6 +1554,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 1.0,
+              profileMod: abdomenModAt(beltTopFrac),
               influences: beltTopInf,
             },
           ]
@@ -1523,6 +1566,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 0.0,
+              profileMod: abdomenModAt(beltBotFrac),
               influences: beltBotInf,
             },
             {
@@ -1532,6 +1576,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 0.2,
+              profileMod: abdomenModAt(beltBotFrac),
               influences: beltBotInf,
             },
             {
@@ -1541,6 +1586,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 0.5,
+              profileMod: abdomenModAt(beltFrac),
               influences: beltMidInf,
             },
             {
@@ -1550,6 +1596,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 0.8,
+              profileMod: abdomenModAt(beltTopFrac),
               influences: beltTopInf,
             },
             {
@@ -1559,6 +1606,7 @@ export function buildGarmentsAndAccessories(
               exponent: beltExp,
               twist: Math.PI,
               vCoord: 1.0,
+              profileMod: abdomenModAt(beltTopFrac),
               influences: beltTopInf,
             },
           ];
@@ -1572,15 +1620,22 @@ export function buildGarmentsAndAccessories(
       fallbackBoneIndex: pelvisBone,
     });
 
-    const beltFrontZ = envMid.z + envMid.rz + outerPad + 0.003 * scaleH;
+    const beltFrontZBot =
+      envBot.z + (envBot.rz + outerPad) * (1 + surface.abdomenProfileBoost(beltBotFrac, 0));
+    const beltFrontZMid =
+      envMid.z + (envMid.rz + outerPad + 0.003 * scaleH) * (1 + surface.abdomenProfileBoost(beltFrac, 0));
+    const beltFrontZTop =
+      envTop.z + (envTop.rz + outerPad) * (1 + surface.abdomenProfileBoost(beltTopFrac, 0));
+    const beltFrontZ = Math.max(beltFrontZBot, beltFrontZMid, beltFrontZTop);
     const beltSideX = Math.max(envBot.rx, envMid.rx) + outerPad;
 
-    // Sculpted buckle (skin-locked to beltBotInf / beltTopInf so it NEVER shears into clothing during run/walk!)
+    // Sculpted buckle (skin-locked to beltBotInf / beltTopInf and contoured to belly slope so it never sinks in!)
     if (!isSash) {
-      const bZ = beltFrontZ + 0.008 * scaleH;
+      const bZBot = Math.max(beltFrontZBot, beltFrontZMid) + 0.009 * scaleH;
+      const bZTop = Math.max(beltFrontZTop, beltFrontZMid) + 0.009 * scaleH;
       const bRings: LoftRing[] = [
         {
-          center: [0, beltY - beltH * 1.02, bZ],
+          center: [0, beltY - beltH * 1.02, bZBot],
           rx: 0.032 * scaleH,
           rz: 0.011 * scaleH,
           exponent: 0.65,
@@ -1588,7 +1643,7 @@ export function buildGarmentsAndAccessories(
           influences: beltBotInf,
         },
         {
-          center: [0, beltY + beltH * 1.02, bZ],
+          center: [0, beltY + beltH * 1.02, bZTop],
           rx: 0.032 * scaleH,
           rz: 0.011 * scaleH,
           exponent: 0.65,
@@ -3048,22 +3103,36 @@ export function buildGarmentsAndAccessories(
         const wingSpan = clamp(0.66 * scaleH, 0.42, 0.92);
 
         for (const sign of [-1, 1] as const) {
+          const wingBone = boneIdx(
+            skel,
+            sign > 0 ? 'garment_wings/wing_l' : 'garment_wings/wing_r',
+            chestBone,
+          );
+          const rootInf: SkinInfluence[] =
+            wingBone !== chestBone
+              ? [
+                  { boneIndex: chestBone, weight: 0.28 },
+                  { boneIndex: wingBone, weight: 0.72 },
+                ]
+              : packInf;
+          const wingFullInf: SkinInfluence[] = [{ boneIndex: wingBone, weight: 1.0 }];
+
           const root: Vec3 = [basePos[0] + sign * chestW * 0.34, basePos[1] + torsoH * 0.2, basePos[2] - 0.02 * scaleH];
           const elbow: Vec3 = [root[0] + sign * wingSpan * 0.52, root[1] + wingSpan * (isAngel ? 0.38 : 0.44), root[2] - wingSpan * 0.24];
           const tip: Vec3 = [root[0] + sign * wingSpan * 1.1, root[1] + wingSpan * (isAngel ? 0.16 : 0.32), root[2] - wingSpan * 0.42];
 
           builder.addLoft({
             rings: [
-              { center: root, rx: 0.032 * scaleH, rz: 0.026 * scaleH, vCoord: 0.0, influences: packInf },
-              { center: elbow, rx: 0.026 * scaleH, rz: 0.02 * scaleH, vCoord: 0.5, influences: packInf },
-              { center: tip, rx: 0.01 * scaleH, rz: 0.009 * scaleH, vCoord: 1.0, influences: packInf },
+              { center: root, rx: 0.032 * scaleH, rz: 0.026 * scaleH, vCoord: 0.0, influences: rootInf },
+              { center: elbow, rx: 0.026 * scaleH, rz: 0.02 * scaleH, vCoord: 0.5, influences: wingFullInf },
+              { center: tip, rx: 0.01 * scaleH, rz: 0.009 * scaleH, vCoord: 1.0, influences: wingFullInf },
             ],
             radialSegments: 6,
             uvRect: uvBack,
             capStart: true,
             capEnd: true,
             hintNormal: [0, 0, -1],
-            fallbackBoneIndex: chestBone,
+            fallbackBoneIndex: wingBone,
           });
 
           const vaneCount = isAngel ? 8 : 5;
@@ -3075,19 +3144,26 @@ export function buildGarmentsAndAccessories(
             const dropY = -fLen * (isAngel ? 0.9 - t * 0.28 : 0.8 - t * 0.22);
             const sweptZ = -fLen * 0.26;
             const featherTip: Vec3 = [anchor[0] + spreadX, anchor[1] + dropY, anchor[2] + sweptZ];
+            const vaneAnchorInf: SkinInfluence[] =
+              t < 0.2 && wingBone !== chestBone
+                ? [
+                    { boneIndex: chestBone, weight: 0.15 },
+                    { boneIndex: wingBone, weight: 0.85 },
+                  ]
+                : wingFullInf;
 
             builder.addLoft({
               rings: [
-                { center: anchor, rx: (isAngel ? 0.056 : 0.068) * scaleH, rz: 0.011 * scaleH, vCoord: 0.0, influences: packInf },
-                { center: lerp3(anchor, featherTip, 0.52), rx: (isAngel ? 0.064 : 0.082) * scaleH, rz: 0.009 * scaleH, vCoord: 0.55, influences: packInf },
-                { center: featherTip, rx: 0.008 * scaleH, rz: 0.005 * scaleH, vCoord: 1.0, influences: packInf },
+                { center: anchor, rx: (isAngel ? 0.056 : 0.068) * scaleH, rz: 0.011 * scaleH, vCoord: 0.0, influences: vaneAnchorInf },
+                { center: lerp3(anchor, featherTip, 0.52), rx: (isAngel ? 0.064 : 0.082) * scaleH, rz: 0.009 * scaleH, vCoord: 0.55, influences: wingFullInf },
+                { center: featherTip, rx: 0.008 * scaleH, rz: 0.005 * scaleH, vCoord: 1.0, influences: wingFullInf },
               ],
               radialSegments: 5,
               uvRect: uvBack,
               capStart: true,
               capEnd: true,
               hintNormal: [0, 0, -1],
-              fallbackBoneIndex: chestBone,
+              fallbackBoneIndex: wingBone,
             });
           }
         }

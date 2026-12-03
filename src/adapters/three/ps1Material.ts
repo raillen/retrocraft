@@ -23,6 +23,7 @@ export interface RetroMaterialBundle {
   material: THREE.MeshStandardMaterial;
   uniforms: RetroMaterialUniforms;
   updateSettings: (settings: RetroShaderSettings, fogHex: string) => void;
+  updateMaps: (nextMap: THREE.Texture, nextBlinkMap: THREE.Texture) => void;
   setBlinkAmount: (amount: number) => void;
 }
 
@@ -304,17 +305,24 @@ export function createRetroCharacterMaterial(
         material.map.minFilter = nextMin;
         material.map.needsUpdate = true;
       }
-      if (blinkMap.magFilter !== nextMag) {
-        blinkMap.magFilter = nextMag;
-        blinkMap.minFilter = nextMag;
-        blinkMap.needsUpdate = true;
+      const activeBlink = uniforms.uBlinkMap.value;
+      if (activeBlink && activeBlink.magFilter !== nextMag) {
+        activeBlink.magFilter = nextMag;
+        activeBlink.minFilter = nextMag;
+        activeBlink.needsUpdate = true;
       }
     }
+  };
+
+  const updateMaps = (nextMap: THREE.Texture, nextBlinkMap: THREE.Texture) => {
+    material.map = nextMap;
+    uniforms.uBlinkMap.value = nextBlinkMap;
+    material.needsUpdate = true;
   };
 
   const setBlinkAmount = (amount: number) => {
     uniforms.uBlinkAmount.value = Math.max(0, Math.min(1, amount));
   };
 
-  return { material, uniforms, updateSettings, setBlinkAmount };
+  return { material, uniforms, updateSettings, updateMaps, setBlinkAmount };
 }

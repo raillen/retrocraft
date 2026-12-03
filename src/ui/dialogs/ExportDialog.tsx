@@ -18,6 +18,7 @@ import {
   exportRecipeJson,
   exportShaderManifestJson,
   parseImportedRecipeJson,
+  type GlbMaterialMode,
 } from '../../export/exporters';
 
 interface ExportDialogProps {
@@ -36,6 +37,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   onNotify,
 }) => {
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
+  const [glbMaterialMode, setGlbMaterialMode] = useState<GlbMaterialMode>('standard');
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -53,8 +55,9 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   const handleGlb = async () => {
     setBusyFormat('glb');
     try {
-      const filename = await exportCharacterGlb(asset);
-      onNotify(`Exportado ${filename} (malha, rig, atlas, animações e sockets).`);
+      const filename = await exportCharacterGlb(asset, { materialMode: glbMaterialMode });
+      const modeLabel = glbMaterialMode === 'unlit' ? 'KHR_materials_unlit' : 'PBR Padrão';
+      onNotify(`Exportado ${filename} (${modeLabel}, rig, atlas, animações e sockets).`);
     } catch (err) {
       onNotify(`Falha na exportação GLB: ${err instanceof Error ? err.message : 'erro desconhecido'}`);
     } finally {
@@ -134,6 +137,43 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
 
         {/* Export Options */}
         <div className="p-5 space-y-2.5">
+          {/* Portable glTF Material Mode Selector (ADR-07 / R11) */}
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[#dce4ec] dark:border-[#2a3548] bg-[#f8fafc] dark:bg-[#131924]">
+            <span className="text-[11px] font-medium text-[#475569] dark:text-[#94a3b8]">
+              Material glTF (.GLB)
+            </span>
+            <div
+              role="group"
+              aria-label="Modo de material para exportação GLB"
+              className="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-[#e2e8f0] dark:bg-[#1e2636]"
+            >
+              <button
+                type="button"
+                aria-pressed={glbMaterialMode === 'standard'}
+                onClick={() => setGlbMaterialMode('standard')}
+                className={`h-7 px-2.5 rounded text-[11px] font-semibold transition-colors ${
+                  glbMaterialMode === 'standard'
+                    ? 'bg-white dark:bg-[#0f172a] text-[#0f6858] dark:text-[#2dd4bf] shadow-xs'
+                    : 'text-[#4f6275] dark:text-[#9aa9bc]'
+                }`}
+              >
+                PBR Padrão
+              </button>
+              <button
+                type="button"
+                aria-pressed={glbMaterialMode === 'unlit'}
+                onClick={() => setGlbMaterialMode('unlit')}
+                className={`h-7 px-2.5 rounded text-[11px] font-semibold transition-colors ${
+                  glbMaterialMode === 'unlit'
+                    ? 'bg-white dark:bg-[#0f172a] text-[#0f6858] dark:text-[#2dd4bf] shadow-xs'
+                    : 'text-[#4f6275] dark:text-[#9aa9bc]'
+                }`}
+              >
+                Unlit Retrô
+              </button>
+            </div>
+          </div>
+
           {/* Primary Game-Ready GLB */}
           <button
             type="button"
@@ -150,8 +190,8 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                   Exportar GLB Completo (Game-Ready)
                 </div>
                 <div className="text-[11px] text-[#4f6275] dark:text-[#9aa9bc] mt-0.5">
-                  SkinnedMesh + {asset.skeleton.bones.length} ossos + atlas {asset.atlas.width}² + 4
-                  animações + {asset.morphology.sockets.length} sockets nomeados.
+                  SkinnedMesh + AO + {asset.skeleton.bones.length} ossos + atlas {asset.atlas.width}² + 4
+                  animações + {asset.morphology.sockets.length} sockets.
                 </div>
               </div>
             </div>

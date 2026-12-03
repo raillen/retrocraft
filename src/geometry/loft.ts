@@ -30,6 +30,8 @@ export interface LoftRing {
   color?: [number, number, number];
   /** Optional directional profile deformation (angle -> radial multiplier) */
   profileMod?: (theta: number) => number;
+  /** Optional per-azimuth skin weights (theta -> bone influences) for multi-panel drapes */
+  vertexInfluences?: (theta: number) => SkinInfluence[];
   /** Optional axial tilt (oblique anatomical cut per docs/04-geometry.md) */
   tiltZ?: number;
   tiltX?: number;
@@ -308,17 +310,20 @@ export class ProceduralMeshBuilder {
       const v = uvRect.v0 + (uvRect.v1 - uvRect.v0) * ring.vCoord;
       const idxRow: number[] = [];
 
+      const twist = ring.twist ?? 0;
       for (let c = 0; c < cols; c++) {
         const uFrac = c / radialSegments;
         const u = uvRect.u0 + (uvRect.u1 - uvRect.u0) * uFrac;
+        const theta = uFrac * Math.PI * 2 + twist;
         const pos = gridPos[r][c];
         const radial = normalize3(sub3(pos, ring.center), frames[r].N);
+        const influences = ring.vertexInfluences ? ring.vertexInfluences(theta) : ring.influences;
         const idx = this.addVertex(
           pos,
           radial,
           u,
           v,
-          ring.influences,
+          influences,
           fallbackBoneIndex,
           ring.color ?? [1, 1, 1],
         );
