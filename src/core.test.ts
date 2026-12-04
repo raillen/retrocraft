@@ -19,7 +19,7 @@ import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './do
 import { createSeededStream } from './domain/prng';
 import { MODELING_TIERS } from './domain/profiles';
 import { randomizeCharacter } from './domain/randomize';
-import { MAX_ANATOMY_NODES, parseAndValidateRecipeJson } from './domain/recipeValidation';
+import { MAX_ANATOMY_NODES, parseAndValidateRecipeJson, parseAndValidateRecipeJsonDetailed } from './domain/recipeValidation';
 import type {
   BackpackStyle,
   BottomGarment,
@@ -46,7 +46,9 @@ import {
   toggleTailNode,
 } from './morphology/graph';
 import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
+import { LBS_WEIGHT_SUM_TOLERANCE } from './rigging/skeleton';
 import { SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
+import { validateBuiltAsset } from './validation/validator';
 
 test('PRNG streams are strictly deterministic and namespace-isolated', () => {
   const a1 = createSeededStream('RC-A7K4M2', 'geometry', 'arm_upper_l', 'profile');
@@ -70,7 +72,7 @@ test('All 10 curated presets build cleanly with zero errors, valid normals, acyc
     assert.equal(v.degenerateTriangles, 0, `${preset.id}: degenerate triangles found`);
     assert.equal(v.errorCount, 0, `${preset.id}: validation errors: ${JSON.stringify(v.issues)}`);
     assert.ok(v.passed, `${preset.id}: validation must pass`);
-    assert.ok(v.maxSkinWeightError < 1e-4, `${preset.id}: skin weights must sum to 1 ± 1e-4`);
+    assert.ok(v.maxSkinWeightError < LBS_WEIGHT_SUM_TOLERANCE, `${preset.id}: skin weights must sum to 1 ± ${LBS_WEIGHT_SUM_TOLERANCE}`);
     assert.ok(v.maxBoneInfluences <= 4, `${preset.id}: max 4 bone influences per vertex`);
     assert.ok(asset.mesh.triangleCount > 300, `${preset.id}: mesh should have sculpted geometry`);
     assert.ok(asset.skeleton.bones.length >= 12, `${preset.id}: skeleton should have full bone hierarchy`);
@@ -1359,11 +1361,11 @@ test('R6: Dorsal wings emit dedicated chest-parented wing bones, receive mesh sk
   }
 
   // Wingless preset must not emit wing bones
-  const scout = getPresetById('tactical-scout')!;
-  const scoutAsset = buildCharacter(scout.create());
-  assert.equal(scoutAsset.morphology.capabilities.hasWings, false);
-  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_l'], undefined);
-  assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_r'], undefined);
+  const wingless = getPresetById('humanoid-ps1')!;
+  const winglessAsset = buildCharacter(wingless.create());
+  assert.equal(winglessAsset.morphology.capabilities.hasWings, false);
+  assert.equal(winglessAsset.skeleton.idToIndex['garment_wings/wing_l'], undefined);
+  assert.equal(winglessAsset.skeleton.idToIndex['garment_wings/wing_r'], undefined);
 });
 
 test('R10: Every morphological collision capsule resolves to a valid skeleton bone across all presets', () => {
@@ -1423,7 +1425,12 @@ test('R11: Portable binary GLB export preserves vertex AO, skinning, animations,
     };
 
     assert.equal(stdGltf.skins?.length, 1, 'Standard GLB must contain 1 skin');
-    assert.equal(stdGltf.animations?.length, 4, 'Standard GLB must contain 4 baked animations');
+    assert.equal(stdGltf.animations?.length, 5, 'Standard GLB must contain 5 baked animations');
+    assert.deepEqual(
+      (stdGltf.animations ?? []).map((a) => a.name).sort(),
+      ['idle', 'jump', 'rest', 'run', 'walk'],
+      'Standard GLB animations must include the rest clip, matching the shader manifest',
+    );
     const stdAttrs = stdGltf.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
     assert.notEqual(stdAttrs.POSITION, undefined, 'Mesh must have POSITION');
     assert.notEqual(stdAttrs.NORMAL, undefined, 'Mesh must have NORMAL');
@@ -1473,7 +1480,7 @@ test('R11: Portable binary GLB export preserves vertex AO, skinning, animations,
 
 test('R13: Non-biped body plans (centaur, arachnid, serpentine) build valid anatomy, adapted garments, and distinct gaits', () => {
   // 1. Round-trip switching via applyBodyPlan on a dressed humanoid
-  const baseDef = cloneCharacterDefinition(getPresetById('adventurer-ps1')!.create());
+  const baseDef = cloneCharacterDefinition(getPresetById('humanoid-ps1')!.create());
   baseDef.style.top = 'tunic';
   baseDef.style.bottom = 'pants';
   baseDef.style.footwear = 'boots';
@@ -1489,7 +1496,7 @@ test('R13: Non-biped body plans (centaur, arachnid, serpentine) build valid anat
     assert.equal(asset.validation.errorCount, 0, `${plan}: validation errorCount non-zero`);
     assert.equal(asset.validation.nonFiniteValues, 0, `${plan}: non-finite values found`);
     assert.equal(asset.validation.degenerateTriangles, 0, `${plan}: degenerate triangles found`);
-    assert.ok(asset.validation.maxSkinWeightError < 1e-4, `${plan}: excessive skin weight error (${asset.validation.maxSkinWeightError})`);
+    assert.ok(asset.validation.maxSkinWeightError < LBS_WEIGHT_SUM_TOLERANCE, `${plan}: excessive skin weight error (${asset.validation.maxSkinWeightError})`);
     assert.ok(asset.validation.maxBoneInfluences <= 4, `${plan}: exceeded 4 bone influences`);
 
     if (plan === 'biped') {
@@ -1805,7 +1812,7 @@ test('Walk and run animations advance lifted legs forward (+Z) and push planted 
   };
 
   // 1. Biped (Minotaur with cloven hooves) + Humanoid with beast paws + Centaur
-  for (const presetId of ['minotaur-guardian', 'centaur-warden'] as const) {
+  for (const presetId of ['minotaur-guardian', 'centaur-ranger'] as const) {
     const def = getPresetById(presetId).create();
     def.visual.atlasResolution = 64;
     const asset = buildCharacter(def);
@@ -1865,3 +1872,126 @@ test('Walk and run animations advance lifted legs forward (+Z) and push planted 
 });
 
 
+
+// ---------------------------------------------------------------------------
+// P0 fixes (fix/retrocraft-p0-corrections): regression tests for the audit's
+// top findings D2 (silent preset fallback), D5 (recipe validator), D7/D13
+// (LBS tolerance / budget justification) and D8 (GLB vs manifest clips).
+// ---------------------------------------------------------------------------
+
+test('P0-1: getPresetById fails on unknown ids instead of silently returning the first preset', () => {
+  // Every catalogue id resolves to itself.
+  for (const preset of CHARACTER_PRESETS) {
+    assert.equal(getPresetById(preset.id), preset);
+  }
+  // The old silent fallback made the centaur gait test pass while building a
+  // biped; an unknown id must now throw.
+  assert.throws(() => getPresetById('centaur-warden'), /Preset desconhecido/);
+  assert.throws(() => getPresetById('tactical-scout'), /Preset desconhecido/);
+  assert.throws(() => getPresetById('adventurer-ps1'), /Preset desconhecido/);
+  assert.throws(() => getPresetById(''), /Preset desconhecido/);
+  // And the real centaur preset is a centaur, so the gait test now exercises one.
+  const centaur = getPresetById('centaur-ranger').create();
+  assert.equal(centaur.proportions.bodyPlan, 'centaur');
+});
+
+test('P0-2: recipe validator warns on out-of-range values and unknown enums without rewriting the recipe', () => {
+  const base = getPresetById('humanoid-ps1').create();
+
+  // A clean preset recipe has zero warnings.
+  const clean = parseAndValidateRecipeJsonDetailed(JSON.stringify(base));
+  assert.equal(clean.warnings.length, 0, `Expected no warnings, got ${JSON.stringify(clean.warnings)}`);
+
+  // Out-of-range numerics + unknown enums + unknown key: warnings, values kept as-is.
+  const dirty = cloneCharacterDefinition(base) as unknown as Record<string, unknown>;
+  (dirty.proportions as Record<string, unknown>).height = 9;
+  (dirty.proportions as Record<string, unknown>).musculature = -0.5;
+  (dirty.facial as Record<string, unknown>).eyeShape = 'triangular';
+  (dirty.facial as Record<string, unknown>).eyeCount = 7;
+  (dirty.style as Record<string, unknown>).top = 'spacesuit';
+  (dirty.visual as Record<string, unknown>).clothPattern = 'tartan_neon';
+  (dirty as Record<string, unknown>).mysterySection = { nope: true };
+  const result = parseAndValidateRecipeJsonDetailed(JSON.stringify(dirty));
+  const messages = result.warnings.map((w) => w.message).join('\n');
+  for (const fragment of [
+    'proportions.height',
+    'proportions.musculature',
+    'facial.eyeShape',
+    'facial.eyeCount',
+    'style.top',
+    'visual.clothPattern',
+    'mysterySection',
+  ]) {
+    assert.ok(messages.includes(fragment), `Expected a warning mentioning "${fragment}", got:\n${messages}`);
+  }
+  assert.equal(result.definition.proportions.height, 9, 'Out-of-range height must be kept, not clamped');
+  assert.equal(result.definition.facial.eyeShape, 'triangular', 'Unknown eyeShape must be kept, not replaced');
+  assert.equal(result.definition.style.top, 'spacesuit', 'Unknown top must be kept, not replaced');
+  assert.equal(
+    result.warnings.every((w) => w.severity === 'warning'),
+    true,
+    'All new findings must be warnings, not errors',
+  );
+});
+
+test('P0-2: recipe validator no longer silently forces bovine mask/hair/bangs to none', () => {
+  const def = getPresetById('minotaur-guardian').create();
+  def.style.faceMask = 'urban_mask';
+  def.facial.hairStyle = 'long_wavy';
+  def.facial.bangsStyle = 'full';
+  const result = parseAndValidateRecipeJsonDetailed(JSON.stringify(def));
+  assert.equal(result.definition.style.faceMask, 'urban_mask', 'Bovine faceMask must be kept as supplied');
+  assert.equal(result.definition.facial.hairStyle, 'long_wavy', 'Bovine hairStyle must be kept as supplied');
+  assert.equal(result.definition.facial.bangsStyle, 'full', 'Bovine bangsStyle must be kept as supplied');
+  const messages = result.warnings.map((w) => w.message).join('\n');
+  assert.ok(messages.includes('bovina'), `Expected bovine conflict warnings, got:\n${messages}`);
+});
+
+test('P0-2: recipe validator rejects an unknown preset id at import', () => {
+  const def = getPresetById('humanoid-ps1').create();
+  const bad = cloneCharacterDefinition(def) as unknown as Record<string, unknown>;
+  bad.presetId = 'no-such-preset';
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(bad)), /Preset desconhecido/);
+});
+
+test('P0-3: a single LBS tolerance (1e-5, docs/12-quality.md) governs skin weights', () => {
+  assert.equal(LBS_WEIGHT_SUM_TOLERANCE, 1e-5, 'The single LBS tolerance must be the documented 1e-5');
+  const asset = buildCharacter(getPresetById('humanoid-ps1').create());
+  assert.ok(
+    asset.validation.maxSkinWeightError < LBS_WEIGHT_SUM_TOLERANCE,
+    `Skin weight error ${asset.validation.maxSkinWeightError} must be within the single tolerance`,
+  );
+});
+
+test('P0-3: triangle budget excess is recorded with its justification status instead of passing silently', () => {
+  const asset = buildCharacter(getPresetById('humanoid-ps1').create());
+  const tinyTier = { ...MODELING_TIERS['ps1-authentic'], triangleBudgetMax: 1 };
+
+  const unjustified = validateBuiltAsset(
+    asset.mesh,
+    asset.skeleton,
+    asset.morphology,
+    asset.profile,
+    tinyTier,
+    asset.clips,
+  );
+  const overIssue = unjustified.issues.find((i) => i.id === 'budget-over');
+  assert.ok(overIssue, 'An over-budget mesh must still raise a budget issue');
+  assert.equal(overIssue.severity, 'warning');
+  assert.match(overIssue.message, /sem justificativa registrada/);
+  assert.equal(unjustified.budgetJustification, undefined);
+
+  const justified = validateBuiltAsset(
+    asset.mesh,
+    asset.skeleton,
+    asset.morphology,
+    asset.profile,
+    tinyTier,
+    asset.clips,
+    { budgetJustification: 'Boss de fim de fase; excede o teto PS1 por design.' },
+  );
+  const justifiedIssue = justified.issues.find((i) => i.id === 'budget-over-justified');
+  assert.ok(justifiedIssue, 'A justified excess must be recorded as its own issue');
+  assert.match(justifiedIssue.message, /Boss de fim de fase/);
+  assert.equal(justified.budgetJustification, 'Boss de fim de fase; excede o teto PS1 por design.');
+});

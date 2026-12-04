@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { buildThreeCharacter } from '../adapters/three/characterSceneBuilder';
-import { parseAndValidateRecipeJson } from '../domain/recipeValidation';
+import { parseAndValidateRecipeJson, parseAndValidateRecipeJsonDetailed } from '../domain/recipeValidation';
 import type { BuiltCharacterAsset, CharacterDefinition } from '../domain/types';
+import type { RecipeValidationResult } from '../domain/recipeValidation';
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -92,7 +93,11 @@ export async function buildGlbArrayBuffer(
         });
   built.skinnedMesh.material = exportMat;
 
+  // P0-4: export all 5 baked clips, including 'rest'. It used to be baked but
+  // excluded here while the shader manifest listed all 5, so GLB and manifest
+  // disagreed about the animation set.
   const animations = [
+    built.clips.rest,
     built.clips.idle,
     built.clips.walk,
     built.clips.run,
@@ -299,4 +304,13 @@ export function downloadDataUrlPng(dataUrl: string, asset: BuiltCharacterAsset):
  */
 export function parseImportedRecipeJson(rawText: string): CharacterDefinition {
   return parseAndValidateRecipeJson(rawText);
+}
+
+/**
+ * Same as parseImportedRecipeJson, but also returns the non-fatal validation
+ * warnings (P0-2: out-of-range values, unknown enums/keys, conflicts) so the
+ * UI can show them instead of silently accepting or rewriting the recipe.
+ */
+export function parseImportedRecipeJsonDetailed(rawText: string): RecipeValidationResult {
+  return parseAndValidateRecipeJsonDetailed(rawText);
 }

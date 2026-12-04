@@ -2,6 +2,19 @@ import type { BoneSpec, CompiledBone, CompiledSkeleton, Vec3 } from '../domain/t
 import { dist3, sub3 } from '../geometry/math';
 
 /**
+ * Single LBS skin-weight sum tolerance for the whole project (P0-3, docs/12-quality.md).
+ *
+ * Three values used to disagree about the same invariant: the docs say 1e-5,
+ * the asset validator accepted 1e-4 and this module's comment claimed 1e-6.
+ * The documented 1e-5 wins. It is safe by construction: packSkinInfluences()
+ * corrects the strongest weight so the float64 sum is exactly 1, and float32
+ * storage adds at most ~1e-6 of rounding, leaving an order of magnitude of
+ * headroom. (The 1e-6 / 1e-8 cutoffs inside packSkinInfluences are zero
+ * cutoffs for negligible influences, not this sum tolerance.)
+ */
+export const LBS_WEIGHT_SUM_TOLERANCE = 1e-5;
+
+/**
  * Compiles dynamic BoneSpecs (ADR-04: nodeId/jointRole) into an indexed hierarchy.
  * Guarantees topological parent-before-child ordering and zero hardcoded bone slots.
  */
@@ -61,7 +74,8 @@ export interface SkinInfluence {
 }
 
 /**
- * Normalizes up to 4 skin influences per vertex (ADR-04: max 4 influences, sum = 1 ± 1e-6).
+ * Normalizes up to 4 skin influences per vertex (ADR-04: max 4 influences,
+ * sum = 1 ± LBS_WEIGHT_SUM_TOLERANCE).
  * Merges duplicate bone indices automatically.
  */
 export function packSkinInfluences(

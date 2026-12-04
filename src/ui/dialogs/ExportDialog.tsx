@@ -17,7 +17,7 @@ import {
   exportCharacterObj,
   exportRecipeJson,
   exportShaderManifestJson,
-  parseImportedRecipeJson,
+  parseImportedRecipeJsonDetailed,
   type GlbMaterialMode,
 } from '../../export/exporters';
 
@@ -72,9 +72,16 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const def = parseImportedRecipeJson(String(reader.result ?? ''));
+        const { definition: def, warnings } = parseImportedRecipeJsonDetailed(String(reader.result ?? ''));
         onImportRecipe(def);
-        onNotify(`Receita "${def.name}" (${def.seed}) importada com sucesso.`);
+        // P0-2: non-fatal findings (out-of-range values, unknown enums/keys,
+        // conflicts) no longer pass silently — the values are kept as-is and
+        // the user is told what to review.
+        const warningNote =
+          warnings.length > 0
+            ? ` (${warnings.length} aviso(s): ${warnings[0].message}${warnings.length > 1 ? ' …' : ''})`
+            : '';
+        onNotify(`Receita "${def.name}" (${def.seed}) importada com sucesso.${warningNote}`);
         onClose();
       } catch (err) {
         setImportError(err instanceof Error ? err.message : 'JSON inválido.');

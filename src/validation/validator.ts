@@ -1,4 +1,5 @@
 import { evaluatePoseCollisions } from '../collision/poseCollision';
+import { LBS_WEIGHT_SUM_TOLERANCE } from '../rigging/skeleton';
 import type {
   AnimationClipId,
   BakedAnimationClip,
@@ -11,6 +12,18 @@ import type {
   ValidationReport,
 } from '../domain/types';
 
+export interface ValidateBuiltAssetOptions {
+  /**
+   * Justification for exceeding the tier triangle budget, recorded in the
+   * report when the mesh is over budget (P0-3, docs/12-quality.md:
+   * "respeitar perfil ou justificar excesso"). An over-budget asset without
+   * a justification stays a warning — not an error — so existing recipes
+   * keep building; the report now says explicitly that no justification was
+   * recorded instead of passing silently.
+   */
+  budgetJustification?: string;
+}
+
 /**
  * Automated geometry, rig, skinning, budget, and occupancy validator (docs/12-quality.md).
  */
@@ -21,6 +34,7 @@ export function validateBuiltAsset(
   profile: RenderProfileDefinition,
   modelingTier?: ModelingTierDefinition,
   clips?: Partial<Record<AnimationClipId, BakedAnimationClip>>,
+  options: ValidateBuiltAssetOptions = {},
 ): ValidationReport {
   const issues: ValidationIssue[] = [];
   let nonFiniteValues = 0;
@@ -111,7 +125,7 @@ export function validateBuiltAsset(
     });
   }
 
-  // 4. Check LBS skin weights (ADR-04: max 4 influences, sum = 1 ± 1e-5)
+  // 4. Check LBS skin weights (ADR-04: max 4 influences, sum = 1 ± LBS_WEIGHT_SUM_TOLERANCE)
   const boneCount = skeleton.bones.length;
   for (let v = 0; v < mesh.vertexCount; v++) {
     const base = v * 4;
@@ -131,7 +145,7 @@ export function validateBuiltAsset(
     if (nonZero > maxBoneInfluences) maxBoneInfluences = nonZero;
   }
 
-  if (maxSkinWeightError > 1e-4 || invalidBoneIndexCount > 0) {
+  if (maxSkinWeightError > LBS_WEIGHT_SUM_TOLERANCE || invalidBoneIndexCount > 0) {
     issues.push({
       id: 'skin-err',
       severity: 'error',
@@ -147,17 +161,27 @@ export function validateBuiltAsset(
     });
   }
 
-  // 5. Check triangle budget vs active Modeling Tier
+  // 5. Check triangle budget vs active Modeling Tier (P0-3: an excess must be
+  // justified and recorded, per docs/12-quality.md — it no longer passes silently).
   const budgetMax = modelingTier ? modelingTier.triangleBudgetMax : profile.triangleBudgetMax;
   const tierLabel = modelingTier ? modelingTier.shortLabel : profile.shortLabel;
   const tierId = modelingTier ? modelingTier.id : profile.defaultModelingTier;
   if (mesh.triangleCount > budgetMax) {
-    issues.push({
-      id: 'budget-over',
-      severity: 'warning',
-      category: 'budget',
-      message: `Malha com ${mesh.triangleCount} tris excede o teto da categoria ${tierLabel} (${budgetMax} tris).`,
-    });
+    if (options.budgetJustification) {
+      issues.push({
+        id: 'budget-over-justified',
+        severity: 'warning',
+        category: 'budget',
+        message: `Malha com ${mesh.triangleCount} tris excede o teto da categoria ${tierLabel} (${budgetMax} tris). Excesso justificado: ${options.budgetJustification}`,
+      });
+    } else {
+      issues.push({
+        id: 'budget-over',
+        severity: 'warning',
+        category: 'budget',
+        message: `Malha com ${mesh.triangleCount} tris excede o teto da categoria ${tierLabel} (${budgetMax} tris). Excesso sem justificativa registrada (docs/12-quality.md: respeitar perfil ou justificar excesso).`,
+      });
+    }
   } else {
     issues.push({
       id: 'budget-ok',
@@ -219,6 +243,7 @@ export function validateBuiltAsset(
     warningCount,
     triangleCount: mesh.triangleCount,
     triangleBudgetMax: budgetMax,
+    budgetJustification: options.budgetJustification,
     modelingTierId: tierId,
     modelingTierLabel: tierLabel,
     vertexCount: mesh.vertexCount,

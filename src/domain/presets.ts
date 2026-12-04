@@ -1527,8 +1527,23 @@ export const CHARACTER_PRESETS: CharacterPresetMeta[] = [
   },
 ];
 
+/**
+ * Returns the preset with the given id.
+ *
+ * Throws on an unknown id instead of silently falling back to the first
+ * preset (P0-1): the silent fallback made the centaur gait test pass while
+ * actually building a biped (the requested 'centaur-warden' did not exist).
+ * Callers that resolve user-supplied ids must handle the throw; ids coming
+ * from the preset catalogue or from a validated recipe are always valid.
+ */
 export function getPresetById(id: string): CharacterPresetMeta {
-  return CHARACTER_PRESETS.find((p) => p.id === id) ?? CHARACTER_PRESETS[0];
+  const preset = CHARACTER_PRESETS.find((p) => p.id === id);
+  if (!preset) {
+    throw new Error(
+      `Preset desconhecido: "${id}". Presets válidos: ${CHARACTER_PRESETS.map((p) => p.id).join(', ')}.`,
+    );
+  }
+  return preset;
 }
 
 export function cloneCharacterDefinition(def: CharacterDefinition): CharacterDefinition {

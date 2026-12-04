@@ -784,7 +784,7 @@ export interface BakedAnimationClip {
 export interface ValidationIssue {
   id: string;
   severity: 'pass' | 'info' | 'warning' | 'error';
-  category: 'geometry' | 'rig' | 'skinning' | 'budget' | 'occupancy' | 'collision' | 'determinism';
+  category: 'geometry' | 'rig' | 'skinning' | 'budget' | 'occupancy' | 'collision' | 'determinism' | 'recipe';
   message: string;
 }
 
@@ -813,6 +813,12 @@ export interface ValidationReport {
   warningCount: number;
   triangleCount: number;
   triangleBudgetMax: number;
+  /**
+   * Justification recorded when the mesh exceeds the tier triangle budget
+   * (P0-3, docs/12-quality.md: "respeitar perfil ou justificar excesso").
+   * Undefined when the budget is respected or no justification was supplied.
+   */
+  budgetJustification?: string;
   modelingTierId: ModelingTierId;
   modelingTierLabel: string;
   vertexCount: number;

@@ -62,6 +62,14 @@ export function clearBuildCharacterCache(): void {
   atlasCache.clear();
 }
 
+export interface BuildCharacterOptions {
+  /**
+   * Justification recorded in the validation report when the mesh exceeds the
+   * tier triangle budget (P0-3, docs/12-quality.md).
+   */
+  budgetJustification?: string;
+}
+
 function computeStructuralKey(def: CharacterDefinition): string {
   const f = def.facial;
   return JSON.stringify({
@@ -132,7 +140,10 @@ function computeAtlasKey(def: CharacterDefinition): string {
  * Pure palette/pattern/material edits reuse cached structural geometry/skeleton/clips;
  * pure shader edits reuse both structural and atlas caches.
  */
-export function buildCharacter(definition: CharacterDefinition): BuiltCharacterAsset {
+export function buildCharacter(
+  definition: CharacterDefinition,
+  options: BuildCharacterOptions = {},
+): BuiltCharacterAsset {
   const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const profile = RENDER_PROFILES[definition.profileId] ?? RENDER_PROFILES['ps1-authentic'];
   const modelingTier =
@@ -173,6 +184,7 @@ export function buildCharacter(definition: CharacterDefinition): BuiltCharacterA
       profile,
       modelingTier,
       clips,
+      { budgetJustification: options.budgetJustification },
     );
 
     const partHashes: Record<string, string> = {};
