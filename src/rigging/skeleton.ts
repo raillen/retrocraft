@@ -60,8 +60,11 @@ export interface SkinInfluence {
   weight: number;
 }
 
+/** Canonical ADR-04 LBS skin weight sum tolerance (sum = 1 ± 1e-5, max 4 influences). */
+export const LBS_WEIGHT_TOLERANCE = 1e-5;
+
 /**
- * Normalizes up to 4 skin influences per vertex (ADR-04: max 4 influences, sum = 1 ± 1e-6).
+ * Normalizes up to 4 skin influences per vertex (ADR-04: max 4 influences, sum = 1 ± 1e-5).
  * Merges duplicate bone indices automatically.
  */
 export function packSkinInfluences(

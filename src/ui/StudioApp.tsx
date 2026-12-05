@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Blend,
+  BookmarkPlus,
   Bone,
   Boxes,
   Camera,
@@ -20,6 +21,7 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Search,
   Shield,
   Shirt,
   Shuffle,
@@ -35,9 +37,17 @@ import {
 import {
   StudioViewport,
   type CameraPresetId,
+  type LodPreviewLevel,
+  type ViewportViewMode,
 } from '../adapters/three/StudioViewport';
 import {
+  applyEraStyleToDraft,
+  ERA_STYLE_PRESETS,
+} from '../domain/eraStyles';
+import {
+  CHARACTER_PRESETS,
   cloneCharacterDefinition,
+  findPresetById,
   getPresetById,
 } from '../domain/presets';
 import {
@@ -47,13 +57,14 @@ import {
   RENDER_PROFILES,
 } from '../domain/profiles';
 import { randomizeCharacter } from '../domain/randomize';
-import type {
-  AnimationClipId,
-  BuiltCharacterAsset,
-  CharacterDefinition,
-  LightingPresetId,
-  ModelingTierId,
-  RenderProfileId,
+import {
+  encodeOotFaceExpression,
+  type AnimationClipId,
+  type BuiltCharacterAsset,
+  type CharacterDefinition,
+  type LightingPresetId,
+  type ModelingTierId,
+  type RenderProfileId,
 } from '../domain/types';
 import { downloadDataUrlPng } from '../export/exporters';
 import { buildCharacter } from '../pipeline/buildCharacter';
@@ -93,6 +104,20 @@ const CLIPS: Array<{ id: AnimationClipId; label: string }> = [
 
 const FPS_OPTIONS: Array<12 | 15 | 30 | 60> = [12, 15, 30, 60];
 
+const VIEW_MODE_OPTIONS: Array<{ id: ViewportViewMode; key: string; label: string; title: string }> = [
+  { id: 'textured', key: '1', label: '1·Tex', title: '1: Texturizado / Iluminado' },
+  { id: 'solid', key: '2', label: '2·Sol', title: '2: Sólido (Sem Textura)' },
+  { id: 'wireframe', key: '3', label: '3·Wire', title: '3: Apenas Wireframe' },
+  { id: 'wireframe_shaded', key: '4', label: '4·W+S', title: '4: Wireframe sobre Sólido' },
+  { id: 'unlit', key: '5', label: '5·Flat', title: '5: Unlit / Sem Luz' },
+];
+
+interface ComparisonSnapshot {
+  id: string;
+  slotLabel: string;
+  definition: CharacterDefinition;
+}
+
 declare global {
   interface Window {
     __RETROCRAFT__?: {
@@ -114,6 +139,9 @@ declare global {
       faceMask: string;
       earrings: string;
       customMaterialSlots: string[];
+      viewMode?: ViewportViewMode;
+      lodPreview?: LodPreviewLevel;
+      ootFaceCodeHex?: string;
       setBlinkOverride?: (amount: number | null) => void;
     };
   }
@@ -139,12 +167,19 @@ export const StudioApp: React.FC = () => {
   const [showSkeleton, setShowSkeleton] = useState(false);
   const [showSockets, setShowSockets] = useState(false);
   const [showColliders, setShowColliders] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewportViewMode>('textured');
+  const [lodPreview, setLodPreview] = useState<LodPreviewLevel>('auto');
   const [autoRotate, setAutoRotate] = useState(false);
   const [lightingPreset, setLightingPreset] = useState<LightingPresetId>('studio');
   const [transparentBg, setTransparentBg] = useState(false);
   const [clipId, setClipId] = useState<AnimationClipId>('idle');
   const [isPlaying, setIsPlaying] = useState(true);
   const [playbackFps, setPlaybackFps] = useState<12 | 15 | 30 | 60>(30);
+
+  // A/B Comparison Snapshots & Quick Search (§25.2 / §25.4)
+  const [snapshots, setSnapshots] = useState<ComparisonSnapshot[]>([]);
+  const [quickSearch, setQuickSearch] = useState('');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Dialogs & responsive inspector drawer
   const [exportOpen, setExportOpen] = useState(false);
@@ -159,6 +194,10 @@ export const StudioApp: React.FC = () => {
 
   // Deterministic character build
   const asset: BuiltCharacterAsset = useMemo(() => buildCharacter(definition), [definition]);
+  const ootFaceSpec = useMemo(
+    () => encodeOotFaceExpression(asset.definition.facial),
+    [asset.definition.facial],
+  );
 
   // Sync read-only runtime summary for QA inspection
   useEffect(() => {
@@ -181,9 +220,12 @@ export const StudioApp: React.FC = () => {
       faceMask: asset.definition.style.faceMask ?? 'none',
       earrings: asset.definition.style.earrings ?? 'none',
       customMaterialSlots: Object.keys(asset.definition.visual.materials ?? {}),
+      viewMode,
+      lodPreview,
+      ootFaceCodeHex: ootFaceSpec.hex,
       setBlinkOverride: (amount: number | null) => viewportRef.current?.setBlinkOverride(amount),
     };
-  }, [asset]);
+  }, [asset, viewMode, lodPreview, ootFaceSpec.hex]);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -268,7 +310,7 @@ export const StudioApp: React.FC = () => {
   );
 
   const handleResetPreset = useCallback(() => {
-    const fresh = getPresetById(definition.presetId).create();
+    const fresh = (findPresetById(definition.presetId) ?? CHARACTER_PRESETS[0]).create();
     commitDefinition(fresh);
     viewportRef.current?.setCameraPreset('three_quarter');
     notify('Parâmetros restaurados para o padrão do modelo.');
@@ -281,6 +323,25 @@ export const StudioApp: React.FC = () => {
     commitDefinition(nextDef);
     notify(`Semente ${nextDef.seed} gerada${lockedKeys.size > 0 ? ` (${lockedKeys.size} trava(s))` : ''}.`);
   }, [definition, randCounter, lockedKeys, commitDefinition, notify]);
+
+  const handleCaptureSnapshot = useCallback(() => {
+    const slotLetters = ['A', 'B', 'C', 'D'];
+    setSnapshots((prev) => {
+      const nextIdx = prev.length < 4 ? prev.length : 3;
+      const slotLabel = slotLetters[nextIdx] ?? 'A';
+      const entry: ComparisonSnapshot = {
+        id: `${definition.seed}-${Date.now()}`,
+        slotLabel,
+        definition: cloneCharacterDefinition(definition),
+      };
+      const updated = prev.length < 4 ? [...prev, entry] : [...prev.slice(1), entry].map((s, i) => ({
+        ...s,
+        slotLabel: slotLetters[i] ?? 'A',
+      }));
+      return updated;
+    });
+    notify(`Snapshot salvo (${definition.seed}) para comparação A/B.`);
+  }, [definition, notify]);
 
   const canUndo = historyIndex > 0;
   const canRedo = historyIndex < history.length - 1;
@@ -317,6 +378,8 @@ export const StudioApp: React.FC = () => {
       showSkeleton,
       showSockets,
       showColliders,
+      viewMode,
+      lodPreview,
       autoRotate,
       clipId,
       isPlaying,
@@ -350,6 +413,8 @@ export const StudioApp: React.FC = () => {
       showSkeleton,
       showSockets,
       showColliders,
+      viewMode,
+      lodPreview,
       autoRotate,
       clipId,
       isPlaying,
@@ -364,6 +429,8 @@ export const StudioApp: React.FC = () => {
     showSkeleton,
     showSockets,
     showColliders,
+    viewMode,
+    lodPreview,
     autoRotate,
     clipId,
     isPlaying,
@@ -372,7 +439,7 @@ export const StudioApp: React.FC = () => {
     transparentBg,
   ]);
 
-  // Global keyboard shortcuts & accessible viewport camera controls
+  // Global keyboard shortcuts & accessible viewport camera controls (Dossier §25.4)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -381,6 +448,18 @@ export const StudioApp: React.FC = () => {
         (target.tagName === 'INPUT' ||
           target.tagName === 'SELECT' ||
           target.tagName === 'TEXTAREA');
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        handleRandomize();
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
@@ -399,10 +478,28 @@ export const StudioApp: React.FC = () => {
       if (inInput || exportOpen || aboutOpen) return;
 
       const vp = viewportRef.current;
-      if (e.key === 'f' || e.key === 'F') {
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === '1') {
+        setViewMode('textured');
+        setShowWireframe(false);
+      } else if (e.key === '2') {
+        setViewMode('solid');
+        setShowWireframe(false);
+      } else if (e.key === '3') {
+        setViewMode('wireframe');
+        setShowWireframe(true);
+      } else if (e.key === '4') {
+        setViewMode('wireframe_shaded');
+        setShowWireframe(true);
+      } else if (e.key === '5') {
+        setViewMode('unlit');
+        setShowWireframe(false);
+      } else if (e.key === 'f' || e.key === 'F' || e.key === 'Home' || e.key === '0') {
         vp?.setCameraPreset('three_quarter');
-      } else if (e.key === 'r' || e.key === 'R') {
-        handleRandomize();
+      } else if (e.key === 'g' || e.key === 'G') {
+        setShowGrid((g) => !g);
       } else if (e.key === ' ') {
         e.preventDefault();
         setIsPlaying((p) => !p);
@@ -442,11 +539,11 @@ export const StudioApp: React.FC = () => {
     }
   };
 
-  const handleScreenshot = () => {
+  const handleScreenshot = (opts?: { width?: number; height?: number; suffix?: string }) => {
     const vp = viewportRef.current;
     if (!vp) return;
-    const dataUrl = vp.capturePngDataUrl();
-    const filename = downloadDataUrlPng(dataUrl, asset);
+    const dataUrl = vp.capturePngDataUrl({ width: opts?.width, height: opts?.height });
+    const filename = downloadDataUrlPng(dataUrl, asset, opts?.suffix ?? 'studio');
     notify(`Captura PNG salva: ${filename}`);
   };
 
@@ -519,7 +616,11 @@ export const StudioApp: React.FC = () => {
                       : 'text-[#17212b] dark:text-white'
                   }
                 >
-                  {asset.mesh.triangleCount}
+                  {lodPreview === 1
+                    ? (asset.geometryLods?.lod1.triangleCount ?? asset.mesh.triangleCount)
+                    : lodPreview === 2
+                      ? (asset.geometryLods?.lod2.triangleCount ?? asset.mesh.triangleCount)
+                      : asset.mesh.triangleCount}
                 </strong>
                 <span className="text-[#64748b] dark:text-[#94a3b8]">
                   /{asset.modelingTier.triangleBudgetMax}
@@ -527,22 +628,53 @@ export const StudioApp: React.FC = () => {
                 tris
               </span>
               <span className="hidden 2xl:inline px-2 whitespace-nowrap">
-                <strong className="text-[#17212b] dark:text-white">{definition.nodes.length}</strong>{' '}
-                nós
-              </span>
-              <span className="hidden 2xl:inline px-2 whitespace-nowrap">
                 <strong className="text-[#17212b] dark:text-white">
                   {asset.skeleton.bones.length}
                 </strong>{' '}
                 ossos
+              </span>
+              <span className="hidden xl:inline px-2 whitespace-nowrap" title="Código facial 1-byte OoT (olho<<4 | boca)">
+                Face <strong className="text-[#0f6858] dark:text-[#2dd4bf]">{ootFaceSpec.hex}</strong>
               </span>
               <span className="hidden 2xl:inline pl-2 whitespace-nowrap">
                 <strong className="text-[#17212b] dark:text-white">{meshKb}</strong> KB
               </span>
             </div>
 
-            {/* Lighting Preset Selector (CharsCraft Studio Style) */}
+            {/* LOD Preview Selector (§23.2 / §25.1 / R15) */}
             <div className="pointer-events-auto hidden xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-1 shrink-0">
+              <label htmlFor="viewport-lod-select" className="text-[10px] font-bold uppercase tracking-wider text-[#64748b] dark:text-[#94a3b8]">
+                LOD
+              </label>
+              <select
+                id="viewport-lod-select"
+                value={String(lodPreview)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const nextLod: LodPreviewLevel =
+                    val === '0' ? 0 : val === '1' ? 1 : val === '2' ? 2 : 'auto';
+                  setLodPreview(nextLod);
+                }}
+                title="Previsualização da cadeia de LOD geométrico compartilhando esqueleto e UV (R15 / §23.2)"
+                className="h-8 bg-transparent font-mono-tabular text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1] focus:outline-none"
+              >
+                <option value="auto" className="bg-white dark:bg-[#171d28]">
+                  Auto ({asset.mesh.triangleCount}t)
+                </option>
+                <option value="0" className="bg-white dark:bg-[#171d28]">
+                  LOD 0 ({asset.geometryLods?.lod0.triangleCount ?? asset.mesh.triangleCount}t)
+                </option>
+                <option value="1" className="bg-white dark:bg-[#171d28]">
+                  LOD 1 ({asset.geometryLods?.lod1.triangleCount ?? asset.mesh.triangleCount}t)
+                </option>
+                <option value="2" className="bg-white dark:bg-[#171d28]">
+                  LOD 2 ({asset.geometryLods?.lod2.triangleCount ?? asset.mesh.triangleCount}t)
+                </option>
+              </select>
+            </div>
+
+            {/* Lighting Preset Selector (CharsCraft Studio Style) */}
+            <div className="pointer-events-auto hidden 2xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-1 shrink-0">
               <SunMedium className="w-3.5 h-3.5 text-[#0f6858] dark:text-[#2dd4bf] shrink-0" />
               <label htmlFor="viewport-lighting-select" className="sr-only">
                 Iluminação do estúdio
@@ -654,7 +786,7 @@ export const StudioApp: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={handleScreenshot}
+                onClick={() => handleScreenshot()}
                 title="Salvar captura PNG do estúdio"
                 aria-label="Salvar captura PNG"
                 className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
@@ -712,7 +844,7 @@ export const StudioApp: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleCameraPreset('three_quarter')}
-                title="Enquadrar personagem (F)"
+                title="Enquadrar personagem (F / Home / 0)"
                 aria-label="Enquadrar personagem"
                 className="w-8 h-8 rounded-md flex items-center justify-center text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
               >
@@ -737,7 +869,7 @@ export const StudioApp: React.FC = () => {
                 type="button"
                 onClick={() => setShowGrid((v) => !v)}
                 aria-pressed={showGrid}
-                title="Grade do chão"
+                title="Grade do chão (G)"
                 aria-label="Alternar grade do chão"
                 className={`hidden sm:flex w-8 h-8 rounded-md items-center justify-center transition-colors ${
                   showGrid
@@ -803,6 +935,36 @@ export const StudioApp: React.FC = () => {
               >
                 <Shield className="w-3.5 h-3.5" />
               </button>
+            </div>
+
+            {/* Segmented View Modes 1-5 (§25.1 / §25.4) */}
+            <div
+              role="group"
+              aria-label="Modos de visualização 1 a 5"
+              className="pointer-events-auto hidden 2xl:flex items-center h-10 p-1 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs gap-0.5"
+            >
+              {VIEW_MODE_OPTIONS.map((vm) => {
+                const active = viewMode === vm.id;
+                return (
+                  <button
+                    key={vm.id}
+                    type="button"
+                    aria-pressed={active}
+                    title={vm.title}
+                    onClick={() => {
+                      setViewMode(vm.id);
+                      setShowWireframe(vm.id === 'wireframe' || vm.id === 'wireframe_shaded');
+                    }}
+                    className={`h-8 px-2 rounded-md font-mono-tabular text-[10px] font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#0f6858] dark:bg-[#14967f] text-white'
+                        : 'text-[#4f6275] dark:text-[#9aa9bc] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                    }`}
+                  >
+                    {vm.label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="pointer-events-auto hidden xl:flex items-center h-10 px-2 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-xs">
@@ -900,7 +1062,7 @@ export const StudioApp: React.FC = () => {
             <button
               type="button"
               onClick={handleRandomize}
-              title="Gerar variação determinística (R)"
+              title="Gerar variação determinística (Ctrl+Shift+R)"
               className="pointer-events-auto inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] hover:bg-[#f1f5f9] dark:hover:bg-[#222b3a] text-xs font-semibold text-[#17212b] dark:text-[#e6edf5] shadow-xs transition-colors whitespace-nowrap"
             >
               <Shuffle className="w-3.5 h-3.5 text-[#0f6858] dark:text-[#2dd4bf]" />
@@ -928,40 +1090,154 @@ export const StudioApp: React.FC = () => {
         } w-[350px] xl:w-[376px] shrink-0 h-full flex-col border-l border-[#d4dde6] dark:border-[#242e40] bg-white dark:bg-[#171d28]`}
       >
         {/* Sticky Inspector Header */}
-        <header className="px-4 py-3 border-b border-[#e2e8f0] dark:border-[#242e40] flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf] flex items-center justify-center shrink-0">
-              <SlidersHorizontal className="w-4 h-4" />
+        <header className="px-4 py-2.5 border-b border-[#e2e8f0] dark:border-[#242e40] space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf] flex items-center justify-center shrink-0">
+                <SlidersHorizontal className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[#17212b] dark:text-[#e6edf5] leading-tight">
+                  Personalização
+                </h2>
+                <p className="text-[11px] text-[#53667a] dark:text-[#8f9fb3] truncate">
+                  {definition.name} · {asset.profile.shortLabel}
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-bold text-[#17212b] dark:text-[#e6edf5] leading-tight">
-                Personalização
-              </h2>
-              <p className="text-[11px] text-[#53667a] dark:text-[#8f9fb3] truncate">
-                {definition.name} · {asset.profile.shortLabel}
-              </p>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleCaptureSnapshot}
+                title="Salvar snapshot para comparação A/B"
+                className="inline-flex items-center gap-1 h-8 px-2 rounded-md border border-[#d4dde6] dark:border-[#2a3548] text-[11px] font-semibold text-[#0f6858] dark:text-[#2dd4bf] hover:bg-[#f1f5f9] dark:hover:bg-[#232c3b] whitespace-nowrap"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5" />
+                A/B
+              </button>
+              <button
+                type="button"
+                onClick={handleResetPreset}
+                title="Restaurar valores padrão deste modelo"
+                className="inline-flex items-center gap-1 h-8 px-2 rounded-md border border-[#d4dde6] dark:border-[#2a3548] text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1] hover:bg-[#f1f5f9] dark:hover:bg-[#232c3b] whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Restaurar
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileInspectorOpen(false)}
+                aria-label="Fechar painel lateral"
+                className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#53667a] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
+              >
+                <PanelRightClose className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={handleResetPreset}
-              title="Restaurar valores padrão deste modelo"
-              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-[#d4dde6] dark:border-[#2a3548] text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1] hover:bg-[#f1f5f9] dark:hover:bg-[#232c3b] whitespace-nowrap"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Restaurar
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileInspectorOpen(false)}
-              aria-label="Fechar painel lateral"
-              className="lg:hidden w-8 h-8 rounded-md flex items-center justify-center text-[#53667a] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]"
-            >
-              <PanelRightClose className="w-4 h-4" />
-            </button>
+          {/* Quick Search / Filter Bar (Ctrl+K or /) & A/B Comparison Strip (§25.2 / §25.4) */}
+          <div className="relative">
+            <div className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-[#d4dde6] dark:border-[#2a3548] bg-[#f8fafc] dark:bg-[#121721]">
+              <Search className="w-3.5 h-3.5 text-[#64748b] dark:text-[#94a3b8] shrink-0" />
+              <input
+                ref={searchInputRef}
+                type="search"
+                value={quickSearch}
+                onChange={(e) => setQuickSearch(e.target.value)}
+                placeholder="Buscar preset, era ou aba (Ctrl+K)..."
+                aria-label="Buscar modelo, preset de época ou aba do inspetor"
+                className="w-full bg-transparent text-xs text-[#17212b] dark:text-[#e6edf5] placeholder:text-[#64748b] dark:placeholder:text-[#8f9fb3] focus:outline-none"
+              />
+            </div>
+
+            {quickSearch.trim().length > 0 && (
+              <div className="absolute left-0 right-0 top-9 z-30 max-h-56 overflow-y-auto rounded-lg border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#171d28] shadow-lg p-1.5 space-y-1">
+                {CHARACTER_PRESETS.filter(
+                  (p) =>
+                    p.name.toLowerCase().includes(quickSearch.toLowerCase()) ||
+                    p.id.toLowerCase().includes(quickSearch.toLowerCase()),
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => {
+                      handleSelectPreset(preset.id);
+                      setQuickSearch('');
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded text-left text-xs hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] flex items-center justify-between"
+                  >
+                    <span className="font-semibold text-[#17212b] dark:text-[#e6edf5]">{preset.name}</span>
+                    <span className="text-[10px] font-mono-tabular text-[#0f6858] dark:text-[#2dd4bf]">Modelo</span>
+                  </button>
+                ))}
+                {ERA_STYLE_PRESETS.filter(
+                  (e) =>
+                    e.name.toLowerCase().includes(quickSearch.toLowerCase()) ||
+                    e.eraLabel.toLowerCase().includes(quickSearch.toLowerCase()),
+                ).map((era) => (
+                  <button
+                    key={era.id}
+                    type="button"
+                    onClick={() => {
+                      handleUpdateDefinition((draft) => applyEraStyleToDraft(draft, era.id));
+                      notify(`Estilo de época aplicado: ${era.name}`);
+                      setQuickSearch('');
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded text-left text-xs hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] flex items-center justify-between"
+                  >
+                    <span className="font-semibold text-[#17212b] dark:text-[#e6edf5]">{era.name}</span>
+                    <span className="text-[10px] font-mono-tabular text-[#64748b] dark:text-[#94a3b8]">{era.eraLabel}</span>
+                  </button>
+                ))}
+                {TABS.filter((t) => t.label.toLowerCase().includes(quickSearch.toLowerCase())).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      setQuickSearch('');
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded text-left text-xs hover:bg-[#edf2f7] dark:hover:bg-[#232c3b] flex items-center justify-between"
+                  >
+                    <span className="font-semibold text-[#17212b] dark:text-[#e6edf5]">Aba: {tab.label}</span>
+                    <span className="text-[10px] text-[#0f6858] dark:text-[#2dd4bf]">Ir</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
+
+          {snapshots.length > 0 && (
+            <div className="flex items-center justify-between gap-1.5 pt-0.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[#64748b] dark:text-[#94a3b8]">
+                Comparar A/B:
+              </span>
+              <div className="flex items-center gap-1">
+                {snapshots.map((snap) => {
+                  const isCurrent = snap.definition.seed === definition.seed && snap.definition.presetId === definition.presetId;
+                  return (
+                    <button
+                      key={snap.id}
+                      type="button"
+                      onClick={() => {
+                        commitDefinition(cloneCharacterDefinition(snap.definition));
+                        notify(`Alternado para Snapshot ${snap.slotLabel} (${snap.definition.seed}).`);
+                      }}
+                      title={`Carregar Snapshot ${snap.slotLabel}: ${snap.definition.name} (${snap.definition.seed})`}
+                      className={`h-6 px-2 rounded text-[11px] font-mono-tabular font-bold transition-colors ${
+                        isCurrent
+                          ? 'bg-[#0f6858] dark:bg-[#14967f] text-white'
+                          : 'border border-[#cbd5e1] dark:border-[#334155] text-[#334155] dark:text-[#cbd5e1] hover:bg-[#edf2f7] dark:hover:bg-[#232c3b]'
+                      }`}
+                    >
+                      {snap.slotLabel}·{snap.definition.seed.slice(-4)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </header>
 
         {/* Accessible Tablist (5 CharsCraft-Style Icon + Label Studio Tabs) */}
@@ -1101,6 +1377,7 @@ export const StudioApp: React.FC = () => {
         onClose={() => setExportOpen(false)}
         onImportRecipe={(def) => commitDefinition(def)}
         onNotify={notify}
+        onCaptureScreenshot={(opts) => handleScreenshot(opts)}
       />
 
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />

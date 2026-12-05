@@ -32,6 +32,7 @@ export interface PoseCollisionOptions {
 
 const DEFAULT_CLIP_PHASES: Array<{ clipId: AnimationClipId; phases: number[] }> = [
   { clipId: 'rest', phases: [0] },
+  { clipId: 'idle', phases: [0.25, 0.75] },
   { clipId: 'walk', phases: [0.25, 0.75] },
   { clipId: 'run', phases: [0.25, 0.75] },
   { clipId: 'jump', phases: [0.15, 0.45] },
@@ -331,6 +332,8 @@ function isSkirtOrDrapePart(part: SubmeshPart): boolean {
     part.id.includes('skirt') ||
     part.id.includes('kilt') ||
     part.id.includes('loincloth') ||
+    part.id.includes('tunic') ||
+    part.id.includes('chainmail') ||
     part.id.includes('dress') ||
     part.id.includes('robe') ||
     part.id.includes('trench_coat')

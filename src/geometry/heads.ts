@@ -584,6 +584,7 @@ export function buildHeadAndHairGeometry(
     f.facialHair !== 'none' &&
     f.facialHair !== 'stubble' &&
     f.facialHair !== 'sideburns' &&
+    def.style.faceMask === 'none' &&
     def.style.helmet !== 'knight_helm' &&
     def.style.helmet !== 'helmet_sci_fi'
   ) {
@@ -652,39 +653,39 @@ function buildFacialHairGeometry(
           : style === 'full_beard'
             ? ry * 1.38
             : ry * 1.04;
-    const widthM = style === 'short_beard' ? 0.84 : 0.92;
+    const widthM = style === 'short_beard' ? 0.96 : 1.04;
     const beardRings: LoftRing[] = [
       {
-        center: [cx, cy - ry * 0.36, cz + rz * 0.26],
+        center: [cx, cy - ry * 0.34, cz + rz * 0.14],
         rx: rx * widthM * jawScale,
-        rz: rz * 0.74,
+        rz: rz * 0.96,
         exponent: 0.84,
         twist: Math.PI,
         vCoord: 0.0,
-        profileMod: (th) => 0.4 + 0.72 * Math.max(0, Math.cos(th)),
+        profileMod: (th) => 0.78 + 0.34 * Math.max(0, Math.cos(th)),
         influences: headInf,
       },
       {
-        center: [cx, cy - ry * 0.86, cz + rz * 0.42],
-        rx: rx * (style === 'short_beard' ? 0.62 : 0.76) * jawScale,
-        rz: rz * 0.62,
+        center: [cx, cy - ry * 0.82, cz + rz * 0.24],
+        rx: rx * (style === 'short_beard' ? 0.78 : 0.9) * jawScale,
+        rz: rz * 0.86,
         exponent: 0.82,
         twist: Math.PI,
         vCoord: 0.36,
-        profileMod: (th) => 0.48 + 0.62 * Math.max(0, Math.cos(th)),
+        profileMod: (th) => 0.76 + 0.32 * Math.max(0, Math.cos(th)),
         influences: headInf,
       },
       {
-        center: [cx, cy - drop * 0.72, cz + rz * 0.5],
-        rx: rx * (style === 'braided_beard' ? 0.32 : 0.52) * jawScale,
-        rz: rz * 0.38,
+        center: [cx, cy - drop * 0.72, cz + rz * 0.44],
+        rx: rx * (style === 'braided_beard' ? 0.36 : 0.56) * jawScale,
+        rz: rz * 0.44,
         exponent: 0.84,
         twist: Math.PI,
         vCoord: 0.72,
         influences: headInf,
       },
       {
-        center: [cx, cy - drop, cz + rz * 0.42],
+        center: [cx, cy - drop, cz + rz * 0.4],
         rx: rx * (style === 'wizard_beard' ? 0.14 : 0.22),
         rz: rz * 0.16,
         exponent: 0.9,
@@ -697,7 +698,7 @@ function buildFacialHairGeometry(
       rings: beardRings,
       radialSegments: 8,
       uvRect: ATLAS_REGIONS.hair.uv,
-      capStart: false,
+      capStart: true,
       capEnd: true,
       hintNormal: [0, 0, 1],
       fallbackBoneIndex: headBoneIndex,
@@ -899,7 +900,8 @@ function buildBovineHeadGeometry(
   const neckTopY = cy - ry * 0.34;
   const neckUpperY = lerp(torsoTopY, neckTopY, 0.62);
   const neckBaseY = torsoTopY + ry * 0.02;
-  const ruffBotY = torsoTopY - ry * 0.34;
+  const hasTop = def.style.top !== 'none';
+  const ruffBotY = torsoTopY - ry * (hasTop ? 0.14 : 0.34);
   const neckR = clamp(rx * 0.64 * (def.proportions.neckThickness ?? 1.0), 0.06, rx * 1.04);
   const ruffMod = (jagged: number, frontFlare: number) => (theta: number) => {
     const front = Math.max(0, Math.cos(theta));
@@ -910,14 +912,14 @@ function buildBovineHeadGeometry(
   builder.addLoft({
     rings: [
       {
-        center: [cx, ruffBotY, cz + rz * 0.06],
-        rx: neckR * 1.38,
-        rz: neckR * 1.2,
+        center: [cx, ruffBotY, cz + rz * (hasTop ? 0.0 : 0.06)],
+        rx: neckR * (hasTop ? 0.92 : 1.38),
+        rz: neckR * (hasTop ? 0.92 : 1.2),
         exponent: 0.86,
         twist: Math.PI,
         vCoord: 0.0,
         color: [0.8, 0.8, 0.84],
-        profileMod: ruffMod(0.055, 0.16),
+        profileMod: ruffMod(hasTop ? 0.015 : 0.055, hasTop ? 0.04 : 0.16),
         influences: [
           { boneIndex: chestBoneIndex, weight: 0.85 },
           { boneIndex: neckBoneIndex, weight: 0.15 },
@@ -925,13 +927,13 @@ function buildBovineHeadGeometry(
       },
       {
         center: [cx, neckBaseY, cz + rz * 0.01],
-        rx: neckR * 1.18,
-        rz: neckR * 1.12,
+        rx: neckR * (hasTop ? 1.04 : 1.18),
+        rz: neckR * (hasTop ? 1.02 : 1.12),
         exponent: 0.88,
         twist: Math.PI,
         vCoord: 0.34,
         color: [0.88, 0.88, 0.92],
-        profileMod: ruffMod(0.035, 0.08),
+        profileMod: ruffMod(hasTop ? 0.02 : 0.035, hasTop ? 0.04 : 0.08),
         influences: [
           { boneIndex: chestBoneIndex, weight: 0.55 },
           { boneIndex: neckBoneIndex, weight: 0.45 },

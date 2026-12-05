@@ -16,6 +16,7 @@ import { buildBodyGeometry } from '../geometry/body';
 import { buildGarmentsAndAccessories } from '../geometry/garments';
 import { buildHeadAndHairGeometry } from '../geometry/heads';
 import { ProceduralMeshBuilder } from '../geometry/loft';
+import { buildCharacterGeometryLods, type CharacterGeometryLods } from '../geometry/meshLod';
 import { resolveMorphology } from '../morphology/graph';
 import { compileSkeleton } from '../rigging/skeleton';
 import { generateProceduralAtlas } from '../textures/atlas';
@@ -25,6 +26,7 @@ interface StructuralCacheEntry {
   morphology: ResolvedMorphology;
   skeleton: CompiledSkeleton;
   mesh: ProceduralMeshData;
+  geometryLods: CharacterGeometryLods;
   clips: Record<AnimationClipId, BakedAnimationClip>;
   validation: ValidationReport;
   geometryHash: string;
@@ -127,7 +129,7 @@ function computeAtlasKey(def: CharacterDefinition): string {
 
 /**
  * Deterministic incremental DAG pipeline (docs/10-architecture.md & Spec R9):
- * CharacterDefinition -> Morphology Graph -> Compiled Skeleton -> Parametric Meshes
+ * CharacterDefinition -> Morphology Graph -> Compiled Skeleton -> Parametric Meshes (LOD0/1/2)
  * -> Procedural Atlas + Blink Mask -> Baked Animation Clips -> Automated QA & Pose Collision Validation.
  * Pure palette/pattern/material edits reuse cached structural geometry/skeleton/clips;
  * pure shader edits reuse both structural and atlas caches.
@@ -164,6 +166,12 @@ export function buildCharacter(definition: CharacterDefinition): BuiltCharacterA
     buildHeadAndHairGeometry(builder, effectiveDefinition, morphology, skeleton);
     buildGarmentsAndAccessories(builder, effectiveDefinition, morphology, skeleton);
     const mesh = builder.build();
+    const geometryLods = buildCharacterGeometryLods(
+      effectiveDefinition,
+      morphology,
+      skeleton,
+      mesh,
+    );
 
     const clips = bakeAllAnimationClips(skeleton, morphology.capabilities);
     const validation = validateBuiltAsset(
@@ -185,6 +193,7 @@ export function buildCharacter(definition: CharacterDefinition): BuiltCharacterA
       morphology,
       skeleton,
       mesh,
+      geometryLods,
       clips,
       validation,
       geometryHash,
@@ -204,12 +213,13 @@ export function buildCharacter(definition: CharacterDefinition): BuiltCharacterA
   const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   return {
-    definition,
+    definition: effectiveDefinition,
     profile,
     modelingTier,
     morphology: structural.morphology,
     skeleton: structural.skeleton,
     mesh: structural.mesh,
+    geometryLods: structural.geometryLods,
     atlas,
     clips: structural.clips,
     validation: structural.validation,

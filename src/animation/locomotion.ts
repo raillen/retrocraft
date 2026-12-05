@@ -1,18 +1,68 @@
-import type {
-  AnimationClipId,
-  BakedAnimationClip,
-  CompiledBone,
-  CompiledSkeleton,
-  KeyframeTrackData,
-  LocomotionCapabilities,
-  Quat,
-  Vec3,
+import {
+  WALK_CYCLE_24FPS,
+  type AnimationClipId,
+  type BakedAnimationClip,
+  type CompiledBone,
+  type CompiledSkeleton,
+  type KeyframeTrackData,
+  type LocomotionCapabilities,
+  type Quat,
+  type Vec3,
+  type WalkPaceId,
 } from '../domain/types';
 import { clamp, quatFromEulerXYZ } from '../geometry/math';
 
 export interface PoseSample {
   boneRotations: Record<string, Quat>;
   pelvisOffset: Vec3;
+}
+
+export interface TwoBoneLegIKSolution {
+  thighPitch: number;
+  kneeBend: number;
+  ankleFlatPitch: number;
+  clampedReach: number;
+}
+
+/**
+ * Analytical 2-bone law-of-cosines limb IK solver in the sagittal (Y-Z) plane (Dossier §05.2, §08.3 R13b, §20.7b).
+ * Prevents planted feet from sinking below the ground plane during stance/down phases and keeps the sole/hoof level.
+ */
+export function solveTwoBoneLegIK(
+  thighLen: number,
+  shinLen: number,
+  targetReach: number,
+  baseThighPitch: number,
+): TwoBoneLegIKSolution {
+  const L1 = Math.max(0.05, thighLen);
+  const L2 = Math.max(0.05, shinLen);
+  const minR = Math.abs(L1 - L2) + 0.005;
+  const maxR = (L1 + L2) * 0.998;
+  const r = clamp(targetReach, minR, maxR);
+
+  // Interior knee angle via law of cosines: r^2 = L1^2 + L2^2 - 2*L1*L2*cos(pi - kneeBend)
+  const cosInterior = clamp((L1 * L1 + L2 * L2 - r * r) / (2 * L1 * L2), -1, 1);
+  const kneeBend = clamp(Math.PI - Math.acos(cosInterior), 0, 1.45);
+
+  // Hip lead compensation so the ankle stays on the same sagittal ray while flexing the knee
+  const cosAlpha = clamp((L1 * L1 + r * r - L2 * L2) / (2 * L1 * r), -1, 1);
+  const hipLead = Math.acos(cosAlpha);
+  const thighPitch = baseThighPitch - hipLead;
+  const ankleFlatPitch = -(thighPitch + kneeBend);
+
+  return {
+    thighPitch,
+    kneeBend,
+    ankleFlatPitch,
+    clampedReach: r,
+  };
+}
+
+/**
+ * Resolves the canonical 24 fps walk cycle timing specification for a given walkPace preset.
+ */
+export function resolveWalkCycleSpec(pace: WalkPaceId = 'normal') {
+  return WALK_CYCLE_24FPS[pace];
 }
 
 /**
@@ -127,6 +177,77 @@ export function evaluateProceduralPose(
       caps,
       armIndexByNode,
     );
+  }
+
+  // Analytical 2-Bone Ground-Plane Contact IK clamping for biped/centaur stance legs (Dossier §05.2, §08.3 R13b)
+  if ((clipId === 'walk' || clipId === 'run' || clipId === 'idle') && (bodyPlan === 'biped' || bodyPlan === 'centaur')) {
+    const isRun = clipId === 'run';
+    const stride = (isRun ? 0.82 : 0.46) * massDamp;
+    for (const nodeId of caps.legNodeIds) {
+      if (nodeId.startsWith('leg_s')) continue;
+      const thigh = skeleton.bones.find((b) => b.nodeId === nodeId && b.role === 'thigh');
+      const shin = skeleton.bones.find((b) => b.nodeId === nodeId && b.role === 'shin');
+      const foot = skeleton.bones.find((b) => b.nodeId === nodeId && b.role === 'foot');
+      if (!thigh || !shin || !foot) continue;
+
+      if (clipId === 'idle' && pelvisOffset[1] < 0) {
+        const restSpan = Math.max(0.1, thigh.head[1] - foot.head[1]);
+        const targetSpan = Math.max(0.08, restSpan + pelvisOffset[1]);
+        const ik = solveTwoBoneLegIK(thigh.length, shin.length, targetSpan, 0);
+        boneRotations[thigh.id] = quatFromEulerXYZ(ik.thighPitch, 0, 0);
+        boneRotations[shin.id] = quatFromEulerXYZ(ik.kneeBend, 0, 0);
+        boneRotations[foot.id] = quatFromEulerXYZ(ik.ankleFlatPitch, 0, 0);
+        continue;
+      }
+
+      if (clipId === 'walk' || clipId === 'run') {
+        const isCentaurHindLeg = bodyPlan === 'centaur' && nodeId.includes('hind');
+        let legPhase = thigh.side === 'left' ? theta : theta + Math.PI;
+        if (bodyPlan === 'centaur') {
+          if (isRun) {
+            legPhase = !isCentaurHindLeg
+              ? thigh.side === 'left'
+                ? theta
+                : theta + 0.55
+              : thigh.side === 'left'
+                ? theta + Math.PI
+                : theta + Math.PI + 0.55;
+          } else if (isCentaurHindLeg) {
+            legPhase = thigh.side === 'left' ? theta + Math.PI : theta;
+          }
+        }
+        const stanceWeight = clamp(-Math.cos(legPhase), 0, 1);
+        if (stanceWeight > 0.05 && pelvisOffset[1] < 0) {
+          const legSwing = Math.sin(legPhase);
+          const effStride =
+            bodyPlan === 'centaur' ? stride * (isCentaurHindLeg ? 0.86 : 0.78) : stride;
+          const baseThighPitch =
+            -legSwing * effStride -
+            (bodyPlan === 'centaur'
+              ? isCentaurHindLeg
+                ? 0.08
+                : 0.03
+              : caps.digitigrade
+                ? 0.12
+                : 0);
+          const restSpan = Math.max(0.1, thigh.head[1] - foot.head[1]);
+          const sinkDepth = -pelvisOffset[1] * stanceWeight;
+          const targetReach = Math.max(0.08, (restSpan - sinkDepth) / Math.max(0.75, Math.cos(baseThighPitch)));
+          const ik = solveTwoBoneLegIK(thigh.length, shin.length, targetReach, baseThighPitch);
+          boneRotations[thigh.id] = quatFromEulerXYZ(ik.thighPitch, 0, 0);
+          boneRotations[shin.id] = quatFromEulerXYZ(
+            Math.max(ik.kneeBend, isRun ? 0.14 : 0.05),
+            0,
+            0,
+          );
+          boneRotations[foot.id] = quatFromEulerXYZ(
+            ik.ankleFlatPitch * stanceWeight + legSwing * (isRun ? 0.22 : 0.18) * (1 - stanceWeight),
+            0,
+            0,
+          );
+        }
+      }
+    }
   }
 
   return { boneRotations, pelvisOffset };
@@ -374,24 +495,26 @@ function computeBoneQuaternion(
       case 'skirt_front': {
         // Swing front panel forward (-X) ahead of whichever thigh is striding forward
         const maxFwd = Math.abs(Math.sin(theta));
-        const lift = maxFwd * stride * (isRun ? 0.98 : 0.85) + (isRun ? 0.18 : 0.06);
+        const lift = maxFwd * stride * (isRun ? 1.34 : 1.22) + (isRun ? 0.28 : 0.14);
         return quatFromEulerXYZ(-lift, 0, 0);
       }
       case 'skirt_back': {
         // Swing back panel backward (+X) behind trailing leg & bent shin
         const maxBack = Math.abs(Math.sin(theta));
-        const lift = maxBack * stride * (isRun ? 0.92 : 0.8) + (isRun ? 0.24 : 0.08);
+        const lift = maxBack * stride * (isRun ? 1.24 : 1.12) + (isRun ? 0.3 : 0.14);
         return quatFromEulerXYZ(lift, 0, 0);
       }
       case 'skirt_left': {
         const leftSwing = Math.sin(theta);
-        const flareOut = Math.abs(leftSwing) * (isRun ? 0.24 : 0.12) + (isRun ? 0.08 : 0.03);
-        return quatFromEulerXYZ(-leftSwing * stride * 0.42, 0, flareOut);
+        const fwdOnly = Math.max(0, leftSwing);
+        const flareOut = Math.abs(leftSwing) * (isRun ? 0.34 : 0.22) + (isRun ? 0.14 : 0.08);
+        return quatFromEulerXYZ(-fwdOnly * stride * 0.65, 0, flareOut);
       }
       case 'skirt_right': {
         const rightSwing = Math.sin(theta + Math.PI);
-        const flareOut = Math.abs(rightSwing) * (isRun ? 0.24 : 0.12) + (isRun ? 0.08 : 0.03);
-        return quatFromEulerXYZ(-rightSwing * stride * 0.42, 0, -flareOut);
+        const fwdOnly = Math.max(0, rightSwing);
+        const flareOut = Math.abs(rightSwing) * (isRun ? 0.34 : 0.22) + (isRun ? 0.14 : 0.08);
+        return quatFromEulerXYZ(-fwdOnly * stride * 0.65, 0, -flareOut);
       }
       case 'wing_l': {
         const beat = Math.sin(theta * 2);
@@ -502,15 +625,16 @@ export function getClipDuration(clipId: AnimationClipId, caps: LocomotionCapabil
           ? 1.15
           : 1.0;
   const tempoScale = clamp(Math.sqrt(caps.legLength / 0.82) * Math.sqrt(caps.massIndex) * planPace, 0.65, 1.55);
+  const paceMult = caps.walkPace ? WALK_CYCLE_24FPS[caps.walkPace].durationSec : 1.0;
   switch (clipId) {
     case 'rest':
       return 1.0;
     case 'idle':
       return Number((2.4 * tempoScale).toFixed(2));
     case 'walk':
-      return Number((1.05 * tempoScale).toFixed(2));
+      return Number((1.05 * tempoScale * paceMult).toFixed(2));
     case 'run':
-      return Number((0.68 * tempoScale).toFixed(2));
+      return Number((0.68 * tempoScale * Math.sqrt(paceMult)).toFixed(2));
     case 'jump':
       return Number((1.05 * tempoScale).toFixed(2));
   }

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { buildThreeCharacter } from '../adapters/three/characterSceneBuilder';
 import { parseAndValidateRecipeJson } from '../domain/recipeValidation';
+import { computeAtlasLodSpec, resolveAtlasFilterConfig } from '../domain/retroDither';
 import type { BuiltCharacterAsset, CharacterDefinition } from '../domain/types';
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
@@ -15,14 +16,28 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-function safeSlug(asset: BuiltCharacterAsset): string {
-  const base = asset.definition.name
+/**
+ * Canonical CraftSuite export filename stem (Dossier §25.5):
+ * `retrocraft-<bodyPlan>-<presetId>-<seed>`
+ */
+export function formatCraftSuiteSlug(asset: BuiltCharacterAsset): string {
+  const bodyPlan = (asset.morphology.capabilities.bodyPlan ?? 'biped')
     .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '');
-  return `${base || 'retrocraft'}-${asset.definition.seed.toLowerCase()}`;
+  const preset = (asset.definition.presetId || 'custom')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+  const seed = (asset.definition.seed || 'seed')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+  return `retrocraft-${bodyPlan || 'biped'}-${preset}-${seed}`;
+}
+
+function safeSlug(asset: BuiltCharacterAsset): string {
+  return formatCraftSuiteSlug(asset);
 }
 
 export type GlbMaterialMode = 'standard' | 'unlit';
@@ -31,11 +46,74 @@ export interface GlbExportOptions {
   materialMode?: GlbMaterialMode;
   /** Embeds procedural PNG texture atlas via CanvasTexture (defaults to true in browser environments). */
   embedTexture?: boolean;
+  /** Optional geometric LOD level to export (0 = full, 1 = mid, 2 = far; defaults to 0). */
+  lodLevel?: 0 | 1 | 2;
+}
+
+export interface ExportMaterialSurface {
+  roughness: number;
+  metalness: number;
+  source: 'recipe-slots' | 'default';
+}
+
+/**
+ * Resolves aggregate PBR roughness/metalness for the single merged atlas material
+ * from active per-slot material configs, avoiding hard-coded overrides when armor/leather
+ * slots define explicit surface properties.
+ */
+export function resolveExportMaterialSurface(asset: BuiltCharacterAsset): ExportMaterialSurface {
+  const mats = asset.definition.visual.materials;
+  if (!mats) {
+    return { roughness: 0.86, metalness: 0.06, source: 'default' };
+  }
+  const style = asset.definition.style;
+  const activeChecks: Array<[keyof typeof mats, boolean]> = [
+    ['top', style.top !== 'none'],
+    ['bottom', style.bottom !== 'none'],
+    ['footwear', style.footwear !== 'none'],
+    ['gloves', style.gloves !== 'none'],
+    ['belt', style.belt !== 'none'],
+    ['cape', style.cape !== 'none'],
+    ['neckwear', style.neckwear !== 'none'],
+    ['helmet', style.helmet !== 'none'],
+    ['eyewear', style.eyewear !== 'none'],
+    ['faceMask', (style.faceMask ?? 'none') !== 'none'],
+    ['earrings', (style.earrings ?? 'none') !== 'none'],
+    ['pauldrons', style.pauldrons !== 'none'],
+    ['backpack', style.backpack !== 'none'],
+  ];
+
+  let roughSum = 0;
+  let roughCount = 0;
+  let metalSum = 0;
+  let metalCount = 0;
+  for (const [slotId, isActive] of activeChecks) {
+    if (!isActive) continue;
+    const cfg = mats[slotId];
+    if (!cfg) continue;
+    if (typeof cfg.roughness === 'number' && Number.isFinite(cfg.roughness)) {
+      roughSum += Math.min(1, Math.max(0.05, cfg.roughness));
+      roughCount++;
+    }
+    if (typeof cfg.metallic === 'number' && Number.isFinite(cfg.metallic)) {
+      metalSum += Math.min(1, Math.max(0, cfg.metallic));
+      metalCount++;
+    }
+  }
+
+  if (roughCount === 0 && metalCount === 0) {
+    return { roughness: 0.86, metalness: 0.06, source: 'default' };
+  }
+  return {
+    roughness: Number((roughCount > 0 ? roughSum / roughCount : 0.86).toFixed(3)),
+    metalness: Number((metalCount > 0 ? metalSum / metalCount : 0.06).toFixed(3)),
+    source: 'recipe-slots',
+  };
 }
 
 /**
  * Builds a game-ready binary .glb ArrayBuffer containing SkinnedMesh, Skeleton,
- * vertex colors, optional embedded PNG texture atlas, baked AnimationClips,
+ * vertex colors, optional embedded PNG texture atlas, baked AnimationClips (all 5 clips),
  * bone-parented named Socket empties (R3), and RetroCraft extras metadata (ADR-07 / R11).
  */
 export async function buildGlbArrayBuffer(
@@ -45,10 +123,17 @@ export async function buildGlbArrayBuffer(
   const materialMode: GlbMaterialMode = options.materialMode ?? 'standard';
   const hasDom = typeof document !== 'undefined';
   const embedTexture = options.embedTexture ?? hasDom;
+  const surface = resolveExportMaterialSurface(asset);
 
   const built = buildThreeCharacter(asset, '#e8edf2', embedTexture && hasDom);
+  const lodLevel: 0 | 1 | 2 = options.lodLevel ?? 0;
+  built.setGeometryLod(lodLevel);
   // Remove diagnostic overlays while preserving bone-parented socket empties (R3)
   built.removeDiagnosticOverlays();
+
+  const lod0Tris = asset.geometryLods?.lod0.triangleCount ?? asset.mesh.triangleCount;
+  const lod1Tris = asset.geometryLods?.lod1.triangleCount ?? asset.mesh.triangleCount;
+  const lod2Tris = asset.geometryLods?.lod2.triangleCount ?? asset.mesh.triangleCount;
 
   // Embed structured RetroCraft metadata into glTF root node extras
   built.rootGroup.userData = {
@@ -61,7 +146,10 @@ export async function buildGlbArrayBuffer(
       geometryHash: asset.geometryHash,
       atlasHash: asset.atlas.hash,
       materialMode,
+      materialSurface: surface,
       socketCount: asset.morphology.sockets.length,
+      lodLevel,
+      geometryLodTriangles: [lod0Tris, lod1Tris, lod2Tris],
     },
   };
 
@@ -83,8 +171,8 @@ export async function buildGlbArrayBuffer(
           name: 'RetroCraftAtlasMaterial',
           map: mapTex,
           vertexColors: true,
-          roughness: 0.86,
-          metalness: 0.06,
+          roughness: surface.roughness,
+          metalness: surface.metalness,
           flatShading,
           side: THREE.DoubleSide,
           alphaTest: asset.atlas.hasAlphaCutout ? 0.5 : 0,
@@ -97,6 +185,7 @@ export async function buildGlbArrayBuffer(
     built.clips.walk,
     built.clips.run,
     built.clips.jump,
+    built.clips.rest,
   ];
 
   const exporter = new GLTFExporter();
@@ -219,11 +308,24 @@ export function exportRecipeJson(asset: BuiltCharacterAsset): string {
 }
 
 /**
- * Exports the ADR-07 shader & hardware profile manifest for external engine integration (Godot, Unity, Unreal).
+ * Builds the pure ADR-07 shader, atlas LOD (§23.2), and socket manifest payload for external engines.
  */
-export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
-  const filename = `${safeSlug(asset)}-shader-manifest.json`;
-  const manifest = {
+export function buildShaderManifest(asset: BuiltCharacterAsset) {
+  const filterCfg = resolveAtlasFilterConfig(
+    asset.definition.visual.shader,
+    asset.atlas.hasAlphaCutout,
+  );
+  const atlasLod = computeAtlasLodSpec(
+    asset.definition.visual.atlasResolution,
+    asset.morphology.metrics.totalHeight,
+    filterCfg.generateMipmaps,
+  );
+
+  const lod0Mesh = asset.geometryLods?.lod0 ?? asset.mesh;
+  const lod1Mesh = asset.geometryLods?.lod1 ?? asset.mesh;
+  const lod2Mesh = asset.geometryLods?.lod2 ?? asset.mesh;
+
+  return {
     schemaVersion: '1.0.0',
     generator: 'RetroCraft Studio',
     character: {
@@ -232,6 +334,8 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
       seed: asset.definition.seed,
       geometryHash: asset.geometryHash,
       atlasHash: asset.atlas.hash,
+      totalHeightMeters: Number(asset.morphology.metrics.totalHeight.toFixed(4)),
+      effectiveHeadsTall: Number(asset.morphology.metrics.effectiveHeadsTall.toFixed(3)),
     },
     profile: {
       id: asset.profile.id,
@@ -243,10 +347,41 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
       boneCount: asset.skeleton.bones.length,
       socketCount: asset.morphology.sockets.length,
     },
+    geometryLod: {
+      lod0Triangles: lod0Mesh.triangleCount,
+      lod1Triangles: lod1Mesh.triangleCount,
+      lod2Triangles: lod2Mesh.triangleCount,
+      tiers: [
+        {
+          level: 0 as const,
+          triangleCount: lod0Mesh.triangleCount,
+          vertexCount: lod0Mesh.vertexCount,
+          maxDistanceMeters: 5,
+        },
+        {
+          level: 1 as const,
+          triangleCount: lod1Mesh.triangleCount,
+          vertexCount: lod1Mesh.vertexCount,
+          maxDistanceMeters: 15,
+        },
+        {
+          level: 2 as const,
+          triangleCount: lod2Mesh.triangleCount,
+          vertexCount: lod2Mesh.vertexCount,
+          maxDistanceMeters: null,
+        },
+      ],
+    },
     retroShader: asset.definition.visual.shader,
+    materialSurface: resolveExportMaterialSurface(asset),
+    slotMaterials: asset.definition.visual.materials ?? {},
     textureAtlas: {
       resolution: asset.atlas.width,
-      filtering: asset.definition.visual.shader.nearestFilter ? 'nearest' : 'linear',
+      filtering: filterCfg.magFilter,
+      minFilter: filterCfg.minFilter,
+      mipmaps: filterCfg.generateMipmaps,
+      anisotropy: filterCfg.anisotropy,
+      lod: atlasLod,
       colorSpace: 'sRGB',
       alphaMode: asset.atlas.hasAlphaCutout ? 'MASK' : 'OPAQUE',
       alphaCutoff: asset.atlas.hasAlphaCutout ? 0.5 : 0,
@@ -275,6 +410,14 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
       fps: c.fps,
     })),
   };
+}
+
+/**
+ * Exports the ADR-07 shader & hardware profile manifest for external engine integration (Godot, Unity, Unreal).
+ */
+export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
+  const filename = `${safeSlug(asset)}-shader-manifest.json`;
+  const manifest = buildShaderManifest(asset);
 
   triggerBlobDownload(
     new Blob([JSON.stringify(manifest, null, 2)], { type: 'application/json;charset=utf-8' }),
@@ -283,8 +426,12 @@ export function exportShaderManifestJson(asset: BuiltCharacterAsset): string {
   return filename;
 }
 
-export function downloadDataUrlPng(dataUrl: string, asset: BuiltCharacterAsset): string {
-  const filename = `${safeSlug(asset)}-studio.png`;
+export function downloadDataUrlPng(
+  dataUrl: string,
+  asset: BuiltCharacterAsset,
+  suffix = 'studio',
+): string {
+  const filename = `${safeSlug(asset)}-${suffix}.png`;
   const a = document.createElement('a');
   a.href = dataUrl;
   a.download = filename;

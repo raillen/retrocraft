@@ -15,6 +15,8 @@ import {
 } from './characterSceneBuilder';
 
 export type CameraPresetId = 'three_quarter' | 'front' | 'side' | 'back' | 'face';
+export type ViewportViewMode = 'textured' | 'solid' | 'wireframe' | 'wireframe_shaded' | 'unlit';
+export type LodPreviewLevel = 'auto' | 0 | 1 | 2;
 
 export interface ViewportOptions {
   theme: 'light' | 'dark';
@@ -23,6 +25,8 @@ export interface ViewportOptions {
   showSkeleton: boolean;
   showSockets: boolean;
   showColliders?: boolean;
+  viewMode?: ViewportViewMode;
+  lodPreview?: LodPreviewLevel;
   autoRotate: boolean;
   clipId: AnimationClipId;
   isPlaying: boolean;
@@ -308,11 +312,13 @@ export class StudioViewport {
       this.currentAsset = asset;
       this.blinkSeedOffset = fnv1a32(asset.definition.seed) & 0xffff;
       if (prevAsset.atlas.hash !== asset.atlas.hash) {
-        const nearest =
-          asset.definition.visual.shader.enabled && asset.definition.visual.shader.nearestFilter;
-        this.character.updateAtlasTextures(asset.atlas, nearest);
+        this.character.updateAtlasTextures(asset.atlas, asset.definition.visual.shader);
       }
       this.character.materialBundle.updateSettings(asset.definition.visual.shader, fogHex);
+      this.character.setCelOutlineVisible(
+        Boolean(asset.definition.visual.shader.enabled && asset.definition.visual.shader.celShading),
+      );
+      this.character.setGeometryLod(this.getActiveLodLevel());
       if (this.blinkOverride !== null) {
         this.character.materialBundle.setBlinkAmount(this.blinkOverride);
       }
@@ -341,15 +347,16 @@ export class StudioViewport {
     this.currentAsset = asset;
     this.blinkSeedOffset = fnv1a32(asset.definition.seed) & 0xffff;
     const built = buildThreeCharacter(asset, fogHex, false);
-    built.wireframeMesh.visible = this.options.showWireframe;
     built.skeletonHelper.visible = this.options.showSkeleton;
     built.setSocketsVisible(this.options.showSockets);
     built.setCollidersVisible(Boolean(this.options.showColliders));
+    built.setGeometryLod(this.getActiveLodLevel());
     if (this.blinkOverride !== null) {
       built.materialBundle.setBlinkAmount(this.blinkOverride);
     }
 
     this.character = built;
+    this.applyViewMode(this.options.viewMode ?? (this.options.showWireframe ? 'wireframe_shaded' : 'textured'));
     this.scene.add(built.rootGroup);
 
     // Scale contact shadow gently to character footprint (wider for quadruped/arachnid/serpentine)
@@ -394,6 +401,7 @@ export class StudioViewport {
   public updateShaderSettings(settings: RetroShaderSettings): void {
     if (!this.character) return;
     this.character.materialBundle.updateSettings(settings, THEME_BG[this.options.theme]);
+    this.character.setCelOutlineVisible(Boolean(settings.enabled && settings.celShading));
     this.requestRender();
   }
 
@@ -417,8 +425,13 @@ export class StudioViewport {
       this.gridHelper.visible = patch.showGrid;
     }
     if (this.character) {
-      if (patch.showWireframe !== undefined) {
-        this.character.wireframeMesh.visible = patch.showWireframe;
+      if (patch.lodPreview !== undefined) {
+        this.character.setGeometryLod(this.getActiveLodLevel());
+      }
+      if (patch.viewMode !== undefined || patch.showWireframe !== undefined) {
+        const effectiveMode =
+          this.options.viewMode ?? (this.options.showWireframe ? 'wireframe_shaded' : 'textured');
+        this.applyViewMode(effectiveMode);
       }
       if (patch.showSkeleton !== undefined) {
         this.character.skeletonHelper.visible = patch.showSkeleton;
@@ -439,6 +452,56 @@ export class StudioViewport {
 
     this.syncLoopState();
     this.requestRender();
+  }
+
+  private applyViewMode(mode: ViewportViewMode): void {
+    if (!this.character) return;
+    const wireOverlay = Boolean(this.options.showWireframe);
+    const shader = this.currentAsset?.definition.visual.shader;
+    const showOutline =
+      mode === 'textured' && Boolean(shader?.enabled && shader?.celShading);
+    this.character.setCelOutlineVisible(showOutline);
+    switch (mode) {
+      case 'solid':
+        this.character.skinnedMesh.visible = true;
+        this.character.wireframeMesh.visible = wireOverlay;
+        this.character.materialBundle.setShadingMode('solid');
+        break;
+      case 'wireframe':
+        this.character.skinnedMesh.visible = false;
+        this.character.wireframeMesh.visible = true;
+        this.character.materialBundle.setShadingMode('textured');
+        break;
+      case 'wireframe_shaded':
+        this.character.skinnedMesh.visible = true;
+        this.character.wireframeMesh.visible = true;
+        this.character.materialBundle.setShadingMode('textured');
+        break;
+      case 'unlit':
+        this.character.skinnedMesh.visible = true;
+        this.character.wireframeMesh.visible = wireOverlay;
+        this.character.materialBundle.setShadingMode('unlit');
+        break;
+      case 'textured':
+      default:
+        this.character.skinnedMesh.visible = true;
+        this.character.wireframeMesh.visible = wireOverlay;
+        this.character.materialBundle.setShadingMode('textured');
+        break;
+    }
+  }
+
+  /**
+   * Resolves the currently active LOD index (0, 1, or 2) from either manual override or camera distance (§23.2).
+   */
+  public getActiveLodLevel(): 0 | 1 | 2 {
+    if (this.options.lodPreview === 0 || this.options.lodPreview === 1 || this.options.lodPreview === 2) {
+      return this.options.lodPreview;
+    }
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    if (dist < 2.6) return 0;
+    if (dist < 5.2) return 1;
+    return 2;
   }
 
   private applyClip(clipId: AnimationClipId, startTime: number): void {
@@ -583,9 +646,40 @@ export class StudioViewport {
     this.requestRender();
   }
 
-  public capturePngDataUrl(): string {
-    this.renderFrame();
-    return this.renderer.domElement.toDataURL('image/png');
+  public capturePngDataUrl(opts?: { width?: number; height?: number; transparentBg?: boolean }): string {
+    const prevSize = new THREE.Vector2();
+    this.renderer.getSize(prevSize);
+    const prevPixelRatio = this.renderer.getPixelRatio();
+    const prevAspect = this.camera.aspect;
+    const prevBg = this.scene.background;
+    const hasCustomSize =
+      opts?.width !== undefined && opts?.height !== undefined && opts.width > 0 && opts.height > 0;
+    const forceAlpha = opts?.transparentBg !== undefined ? opts.transparentBg : Boolean(this.options.transparentBg);
+
+    try {
+      if (forceAlpha) {
+        this.scene.background = null;
+        this.renderer.setClearColor(0x000000, 0);
+      }
+      if (hasCustomSize) {
+        this.renderer.setPixelRatio(1);
+        this.renderer.setSize(opts!.width!, opts!.height!, false);
+        this.camera.aspect = opts!.width! / opts!.height!;
+        this.camera.updateProjectionMatrix();
+      }
+      this.renderFrame();
+      return this.renderer.domElement.toDataURL('image/png');
+    } finally {
+      if (hasCustomSize) {
+        this.renderer.setPixelRatio(prevPixelRatio);
+        this.renderer.setSize(prevSize.x, prevSize.y, false);
+        this.camera.aspect = prevAspect;
+        this.camera.updateProjectionMatrix();
+      }
+      this.scene.background = prevBg;
+      this.applyBackground();
+      this.renderFrame();
+    }
   }
 
   private handleResize(): void {
@@ -722,6 +816,12 @@ export class StudioViewport {
     if (this.disposed) return;
     if (this.controls.enableDamping) {
       this.controls.update();
+    }
+    if (this.character && (this.options.lodPreview === 'auto' || this.options.lodPreview === undefined)) {
+      const targetLod = this.getActiveLodLevel();
+      if (this.character.activeGeometryLod !== targetLod) {
+        this.character.setGeometryLod(targetLod);
+      }
     }
     this.renderer.render(this.scene, this.camera);
   }

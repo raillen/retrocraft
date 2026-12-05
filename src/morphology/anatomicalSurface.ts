@@ -36,6 +36,15 @@ export interface AnatomicalSurface {
   sampleTorsoSection: (yFrac: number) => TorsoSectionSample;
   /** Regional anterior abdomen bulge factor at a torso yFrac (0..1) and azimuth theta (0 = front +Z). */
   abdomenProfileBoost: (yFrac: number, theta: number) => number;
+  /** Exact outer body_torso envelope (radii, exponent, centerZ, and directional profileMod) so garments never clip clavicles, shoulders, pecs, or abs. */
+  sampleBodyEnvelope: (yFrac: number) => {
+    y: number;
+    centerZ: number;
+    rx: number;
+    rz: number;
+    exponent: number;
+    profileMod: (theta: number) => number;
+  };
 }
 
 export interface BodyCompositionPreset {
@@ -308,8 +317,8 @@ export function resolveAnatomicalSurface(
 
     const rx03 = hipW * 1.02;
     const rz03 = hipD * 1.04;
-    const rx19 = lerp(hipW, waistW, 0.62) * (1 + bell * adipExcess * 0.08);
-    const rz19 = lerp(hipD, waistD, 0.6) * (1 + bell * (abdomenExcess * 0.12 + adipExcess * 0.08));
+    const rx19 = lerp(hipW, waistW, 0.72) * (1 + bell * adipExcess * 0.08);
+    const rz19 = lerp(hipD, waistD, 0.68) * (1 + bell * (abdomenExcess * 0.12 + adipExcess * 0.08));
     const rx36 = waistW * (1.0 - musculature * 0.05 + adipExcess * 0.06);
     const rz36 = waistD * (0.94 + bell * (abdomenExcess * 0.16 + adipExcess * 0.1));
     const rx56 = lerp(waistW, chestW, 0.62) * (1 + musculature * 0.08);
@@ -359,6 +368,201 @@ export function resolveAnatomicalSurface(
     };
   };
 
+  const chestDef = clamp(p.chestDefinition ?? 0.3 + musculature * 0.45, 0, 1);
+  const abDef = clamp(p.abDefinition ?? 0.25 + musculature * 0.5, 0, 1);
+
+  const abRelief = (theta: number, strength: number): number => {
+    if (abDef <= 0.01) return 0;
+    const front = Math.max(0, Math.cos(theta));
+    if (front <= 0.05) return 0;
+    const absSin = Math.abs(Math.sin(theta));
+    const rectusCols = Math.exp(-Math.pow((absSin - 0.34) / 0.22, 2)) * front;
+    const lineaAlba = Math.pow(front, 8);
+    const obliques = Math.exp(-Math.pow((absSin - 0.84) / 0.22, 2));
+    return (rectusCols * 0.135 - lineaAlba * 0.075 + obliques * 0.075) * abDef * strength;
+  };
+
+  interface EnvelopeStation {
+    yFrac: number;
+    rxMult: number;
+    rzMult: number;
+    exponent: number;
+    profileMod: (theta: number) => number;
+  }
+
+  const envelopeStations: EnvelopeStation[] = [
+    {
+      yFrac: -0.12,
+      rxMult: 0.62,
+      rzMult: 0.68,
+      exponent: 0.94,
+      profileMod: () => 1,
+    },
+    {
+      yFrac: 0.03,
+      rxMult: 1.0,
+      rzMult: 1.0,
+      exponent: 0.92,
+      profileMod: (theta) => {
+        const back = Math.max(0, -Math.cos(theta));
+        const gluteSplit = Math.pow(Math.sin(theta), 2);
+        return (
+          1 +
+          back * (0.1 + 0.08 * gluteSplit) -
+          (1 - gluteSplit) * back * 0.04 +
+          abdomenProfileBoost(0.03, theta)
+        );
+      },
+    },
+    {
+      yFrac: 0.19,
+      rxMult: 1.0,
+      rzMult: 1.0,
+      exponent: 0.92,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        const back = Math.max(0, -Math.cos(theta));
+        return (
+          1 +
+          front * (0.03 + musculature * 0.04) -
+          back * 0.04 +
+          abRelief(theta, 0.72) +
+          abdomenProfileBoost(0.19, theta)
+        );
+      },
+    },
+    {
+      yFrac: 0.36,
+      rxMult: 1 + musculature * 0.05 + abDef * 0.03,
+      rzMult: 1 + musculature * 0.03,
+      exponent: 0.91,
+      profileMod: (theta) => {
+        const backCenter = Math.pow(Math.max(0, -Math.cos(theta)), 3);
+        const abs = Math.pow(Math.max(0, Math.cos(theta)), 2);
+        return (
+          1 -
+          backCenter * (0.08 + musculature * 0.04) +
+          abs * musculature * 0.07 +
+          abRelief(theta, 1.0) +
+          abdomenProfileBoost(0.36, theta)
+        );
+      },
+    },
+    {
+      yFrac: 0.47,
+      rxMult: 1 + musculature * 0.06 + abDef * 0.02,
+      rzMult: 1 + musculature * 0.04,
+      exponent: 0.89,
+      profileMod: (theta) => {
+        const backCenter = Math.pow(Math.max(0, -Math.cos(theta)), 4);
+        const lat = Math.pow(Math.abs(Math.sin(theta)), 2);
+        return (
+          1 -
+          backCenter * 0.06 +
+          lat * musculature * 0.07 +
+          abRelief(theta, 0.92) +
+          abdomenProfileBoost(0.47, theta)
+        );
+      },
+    },
+    {
+      yFrac: 0.56,
+      rxMult: 1 + musculature * 0.05 + chestDef * 0.03,
+      rzMult: 1 + chestDef * 0.04,
+      exponent: 0.88,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        const pecPair = Math.sin(theta * 2) * Math.sin(theta * 2);
+        const lat = Math.pow(Math.abs(Math.sin(theta)), 2);
+        const sternumDip = Math.pow(front, 6) * chestDef * 0.07;
+        return (
+          1 +
+          front * (0.04 + (bust * 0.14 + chestDef * 0.1) * pecPair + musculature * 0.07) -
+          sternumDip +
+          lat * (musculature * 0.09 + chestDef * 0.04) +
+          abdomenProfileBoost(0.56, theta)
+        );
+      },
+    },
+    {
+      yFrac: 0.74,
+      rxMult: 1 + musculature * 0.05 + chestDef * 0.04,
+      rzMult: 1 + musculature * 0.04 + chestDef * 0.07,
+      exponent: 0.84,
+      profileMod: (theta) => {
+        const front = Math.max(0, Math.cos(theta));
+        const back = Math.max(0, -Math.cos(theta));
+        const twinLobe = Math.pow(Math.abs(Math.sin(theta)), 0.82) * front;
+        const sternumDip = Math.pow(front, 6) * (bust * 0.12 + musculature * 0.06 + chestDef * 0.14);
+        const spineDip = Math.pow(back, 5) * (0.06 + musculature * 0.06);
+        return (
+          1 +
+          twinLobe * (0.08 + bust * 0.28 + musculature * 0.15 + chestDef * 0.16) -
+          sternumDip +
+          back * (0.05 + musculature * 0.07) -
+          spineDip
+        );
+      },
+    },
+    {
+      yFrac: 0.9,
+      rxMult: 1 + musculature * 0.05,
+      rzMult: 1 + musculature * 0.04,
+      exponent: 0.84,
+      profileMod: (theta) => {
+        const side = Math.pow(Math.abs(Math.sin(theta)), 2);
+        const back = Math.max(0, -Math.cos(theta));
+        return 1 + side * (0.04 + musculature * 0.06) + back * musculature * 0.05;
+      },
+    },
+    {
+      yFrac: 1.005,
+      rxMult: 1 + musculature * 0.08,
+      rzMult: 1 + musculature * 0.06,
+      exponent: 0.94,
+      profileMod: () => 1,
+    },
+  ];
+
+  const sampleBodyEnvelope = (yFracRaw: number) => {
+    const yFrac = clamp(yFracRaw, -0.12, 1.005);
+    // In the upper shoulder/clavicle slope (0.86..1.0), bias the radius lookup slightly downward
+    // so garments always clear the tilted clavicle/trapezius transition of body_torso.
+    const lookupFrac =
+      yFrac > 0.86 && yFrac < 1.0
+        ? lerp(0.86, 1.005, Math.pow((yFrac - 0.86) / 0.145, 1.28))
+        : yFrac;
+    const baseSec = sampleTorsoSection(lookupFrac);
+    const actualSec = sampleTorsoSection(yFrac);
+
+    let i = 0;
+    while (i < envelopeStations.length - 2 && lookupFrac > envelopeStations[i + 1].yFrac) {
+      i++;
+    }
+    const s0 = envelopeStations[i];
+    const s1 = envelopeStations[i + 1];
+    const span = Math.max(1e-5, s1.yFrac - s0.yFrac);
+    const t = clamp((lookupFrac - s0.yFrac) / span, 0, 1);
+
+    const rxMult = lerp(s0.rxMult, s1.rxMult, t);
+    const rzMult = lerp(s0.rzMult, s1.rzMult, t);
+    const exponent = lerp(s0.exponent, s1.exponent, t);
+
+    return {
+      y: actualSec.y,
+      centerZ: actualSec.centerZ,
+      rx: baseSec.rx * rxMult,
+      rz: baseSec.rz * rzMult,
+      exponent,
+      profileMod: (theta: number) => {
+        const m0 = s0.profileMod(theta);
+        const m1 = s1.profileMod(theta);
+        // Never allow recessed sternum/spine dips to pull a garment inward inside the body chord
+        return Math.max(1.0, lerp(m0, m1, t));
+      },
+    };
+  };
+
   return {
     totalHeight,
     scaleH,
@@ -383,6 +587,7 @@ export function resolveAnatomicalSurface(
     legAdiposeMult: 1 + adipExcess * 0.22 - slimDeficit * 0.1,
     sampleTorsoSection,
     abdomenProfileBoost,
+    sampleBodyEnvelope,
   };
 }
 

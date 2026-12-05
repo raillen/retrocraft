@@ -1089,10 +1089,67 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   // 7. FACE & HEAD QUADRANT (u = 0.5 front center, v = 0 chin -> v = 1 crown)
   //    + Companion per-pixel animated blinkFace buffer (RGB closed lid, A sweep threshold)
   // =========================================================================
+  const expr = f.expression ?? 'auto';
+  const exprOpenMult =
+    expr === 'surprised' || expr === 'shock'
+      ? 1.15
+      : expr === 'angry' || expr === 'determined'
+        ? 0.78
+        : expr === 'sad'
+          ? 0.84
+          : 1.0;
+  const exprIrisMult =
+    expr === 'shock'
+      ? 0.74
+      : expr === 'surprised'
+        ? 0.86
+        : expr === 'happy'
+          ? 1.06
+          : 1.0;
+  const exprTiltOffset =
+    expr === 'angry' || expr === 'determined'
+      ? 0.14
+      : expr === 'sad'
+        ? -0.18
+        : 0;
+  const exprBrowAngleOffset =
+    expr === 'angry'
+      ? -0.26
+      : expr === 'determined'
+        ? -0.16
+        : expr === 'sad'
+          ? 0.24
+          : expr === 'surprised' || expr === 'shock'
+            ? 0.12
+            : 0;
+  const exprBrowHeightOffset =
+    expr === 'surprised' || expr === 'shock'
+      ? 0.016
+      : expr === 'angry' || expr === 'determined'
+        ? -0.01
+        : 0;
+  const effectiveMouthStyle =
+    expr === 'happy' || expr === 'wink'
+      ? 'smile'
+      : expr === 'angry'
+        ? 'frown'
+        : expr === 'sad'
+          ? 'frown'
+          : expr === 'surprised' || expr === 'shock'
+            ? 'grin'
+            : expr === 'determined'
+              ? 'serious'
+              : expr === 'neutral'
+                ? 'neutral'
+                : f.mouthStyle;
+
   const eyeCount = clamp(Math.round(f.eyeCount), 0, 6);
   const eyeScale = clamp(f.eyeScale, 0.65, 1.6);
-  const irisSizeMult = clamp(f.irisSize ?? 1.0, 0.7, 1.35);
-  const eyelidOpenness = clamp(f.eyelidOpenness ?? 1.0, 0.25, 1.15);
+  const irisSizeMult = clamp((f.irisSize ?? 1.0) * exprIrisMult, 0.6, 1.35);
+  const eyelidOpenness = clamp((f.eyelidOpenness ?? 1.0) * exprOpenMult, 0.25, 1.15);
+  const effectiveEyeTilt = clamp(f.eyeTilt + exprTiltOffset, -0.45, 0.45);
+  const effectiveBrowAngle = clamp(f.browAngle + exprBrowAngleOffset, -0.45, 0.45);
+  const effectiveBrowHeight = clamp(f.browHeight + exprBrowHeightOffset, -0.06, 0.07);
   const eyeshadowAmt = clamp(f.eyeshadow ?? 0, 0, 1);
   const eyeBagsAmt = clamp(f.eyeBags ?? 0, 0, 1);
   const eyeGlowAmt = clamp(f.eyeGlow ?? 0, 0, 1);
@@ -1124,7 +1181,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     let col = baseCol;
     const rawX = (slu - eu) / rxBase;
     const rawY = (slv - ev) / ryBase;
-    const tilt = f.eyeTilt * 0.65 * (sideSign === 0 ? 0 : sideSign);
+    const tilt = effectiveEyeTilt * 0.65 * (sideSign === 0 ? 0 : sideSign);
     const cosA = Math.cos(tilt);
     const sinA = Math.sin(tilt);
     const rx = rawX * cosA + rawY * sinA;
@@ -1133,7 +1190,8 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
 
     if (Math.abs(ex) > 1.75 || Math.abs(ry) > 1.95) return col;
 
-    const { upper, lower, irisScale } = evaluateEyeShape(f.eyeShape, ex, eyelidOpenness);
+    const perEyeOpen = expr === 'wink' && sideSign > 0 ? 0.25 : eyelidOpenness;
+    const { upper, lower, irisScale } = evaluateEyeShape(f.eyeShape, ex, perEyeOpen);
     const inHoriz = Math.abs(ex) < 1.04;
 
     if (f.headFamily === 'mechanical') {
@@ -1727,8 +1785,8 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
       }
     }
 
-    // --- G. Expressive Mouth & Sculpted Lips (9 styles!) ---
-    if (f.mouthStyle !== 'none' && f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal' && f.headFamily !== 'bovine') {
+    // --- G. Expressive Mouth & Sculpted Lips (9 styles + OoT expression state!) ---
+    if (effectiveMouthStyle !== 'none' && f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal' && f.headFamily !== 'bovine') {
       const mY = 0.265 + f.mouthHeight;
       const mW = 0.072 * clamp(f.mouthWidth, 0.65, 1.45);
       const lipT = 0.017 * clamp(f.lipThickness, 0.5, 1.6);
@@ -1737,11 +1795,11 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
         const nx = dx / mW; // -1..1
         // Mouth expression curve
         let curve = 0;
-        if (f.mouthStyle === 'smile') curve = 0.018 * nx * nx;
-        else if (f.mouthStyle === 'grin' || f.mouthStyle === 'fangs') curve = 0.022 * nx * nx;
-        else if (f.mouthStyle === 'frown') curve = -0.018 * nx * nx;
-        else if (f.mouthStyle === 'smirk') curve = 0.016 * nx + 0.01 * nx * nx;
-        else if (f.mouthStyle === 'serious') curve = -0.005 * nx * nx;
+        if (effectiveMouthStyle === 'smile') curve = 0.018 * nx * nx;
+        else if (effectiveMouthStyle === 'grin' || effectiveMouthStyle === 'fangs') curve = 0.022 * nx * nx;
+        else if (effectiveMouthStyle === 'frown') curve = -0.018 * nx * nx;
+        else if (effectiveMouthStyle === 'smirk') curve = 0.016 * nx + 0.01 * nx * nx;
+        else if (effectiveMouthStyle === 'serious') curve = -0.005 * nx * nx;
 
         const ly = lv - (mY + curve);
         const spanMask = smoothstep(1.06, 0.76, Math.abs(nx));
@@ -1751,16 +1809,16 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
         const lowerLipH = lipT * 1.15 * Math.sqrt(Math.max(0, 1 - nx * nx * 0.92));
 
         // Open mouth interior (grin / fangs)
-        const openAmt = f.mouthStyle === 'grin' || f.mouthStyle === 'fangs' ? lipT * 0.85 * Math.sqrt(Math.max(0, 1 - nx * nx)) : 0;
+        const openAmt = effectiveMouthStyle === 'grin' || effectiveMouthStyle === 'fangs' ? lipT * 0.85 * Math.sqrt(Math.max(0, 1 - nx * nx)) : 0;
 
         if (openAmt > 0.002 && ly > -openAmt * 0.65 && ly < openAmt * 0.55) {
           // Dark oral cavity + gleaming white tooth row / fangs
           col = [38, 18, 22];
-          if (ly > 0 || f.mouthStyle === 'grin') {
+          if (ly > 0 || effectiveMouthStyle === 'grin') {
             const toothEdge = smoothstep(0.82, 0.65, Math.abs(nx));
             if (toothEdge > 0.2) {
               const fangTip =
-                f.mouthStyle === 'fangs' &&
+                effectiveMouthStyle === 'fangs' &&
                 Math.abs(Math.abs(nx) - 0.48) < 0.14 &&
                 ly > -openAmt * 0.42;
               if (ly > -openAmt * 0.08 || fangTip) {
@@ -1788,7 +1846,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
         }
 
         // Stitched horror mouth cross-sutures
-        if (f.mouthStyle === 'stitched' && Math.abs(nx) < 1.02) {
+        if (effectiveMouthStyle === 'stitched' && Math.abs(nx) < 1.02) {
           const stitch = Math.abs(((nx * 5) % 1 + 1) % 1 - 0.5) < 0.11 && Math.abs(ly) < lipT * 1.35;
           if (stitch) col = [26, 20, 22];
         }
@@ -1801,10 +1859,10 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
         f.headFamily === 'mechanical' ? shadeRgb255(metal, 0.45) : eyebrowCol;
       const browCenters =
         eyeCount === 1
-          ? [[0.5, 0.655 + f.eyeHeight + f.browHeight, 0] as const]
+          ? [[0.5, 0.655 + f.eyeHeight + effectiveBrowHeight, 0] as const]
           : [
-              [0.5 - 0.112 * f.eyeSpacing, 0.648 + f.eyeHeight + f.browHeight, -1] as const,
-              [0.5 + 0.112 * f.eyeSpacing, 0.648 + f.eyeHeight + f.browHeight, 1] as const,
+              [0.5 - 0.112 * f.eyeSpacing, 0.648 + f.eyeHeight + effectiveBrowHeight, -1] as const,
+              [0.5 + 0.112 * f.eyeSpacing, 0.648 + f.eyeHeight + effectiveBrowHeight, 1] as const,
             ];
 
       const halfW = (eyeCount === 1 ? 0.088 : 0.068) * (0.85 + f.eyeScale * 0.16);
@@ -1831,7 +1889,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
             arch = 0.009 * (1 - bx * bx);
           }
           // Apply user browAngle (negative = angry/inner down, positive = worried/outer down)
-          arch += -f.browAngle * 0.024 * bx;
+          arch += -effectiveBrowAngle * 0.024 * bx;
 
           const by = lv - (bv + arch);
           // Natural taper: fuller at inner head (-1..0), gracefully pointed at outer tail (+1)

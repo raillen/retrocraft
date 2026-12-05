@@ -5,14 +5,22 @@ import {
   getFootwearRestrictionNote,
   resolveEffectiveFootType,
 } from '../../domain/headgearRules';
-import type {
-  BodyPlanId,
-  BuiltCharacterAsset,
-  CharacterDefinition,
-  FootType,
-  LegStyle,
+import {
+  WALK_CYCLE_24FPS,
+  type BodyPlanId,
+  type BuiltCharacterAsset,
+  type CharacterDefinition,
+  type FootType,
+  type LegStyle,
+  type WalkPaceId,
 } from '../../domain/types';
 import { BODY_COMPOSITION_PRESETS } from '../../morphology/anatomicalSurface';
+import {
+  DEFAULT_HEADS_TALL,
+  HEAD_PROPORTION_ARCHETYPES,
+  MAX_HEADS_TALL,
+  MIN_HEADS_TALL,
+} from '../../morphology/proportions';
 import {
   applyBodyPlan,
   hasExtraArmPair,
@@ -26,7 +34,7 @@ import { SectionGroup, SelectControl, SliderControl } from '../components/Studio
 
 type NumericProportionKey = Exclude<
   keyof CharacterDefinition['proportions'],
-  'bodyPlan' | 'footType'
+  'bodyPlan' | 'footType' | 'walkPace'
 >;
 
 const FOOT_TYPE_OPTIONS: Array<{ id: FootType; label: string; desc: string }> = [
@@ -302,6 +310,54 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
             })}
           </div>
         </div>
+        {/* Head-to-Body Proportion Scale (Dossier §04/§14) */}
+        <div className="mb-2.5">
+          <div className="flex items-center justify-between text-[11px] font-medium text-[#4f6275] dark:text-[#9aa9bc] mb-1.5">
+            <span>Escala em cabeças</span>
+            <span className="font-mono-tabular text-[10px] text-[#0f6858] dark:text-[#2dd4bf] font-semibold">
+              {asset.morphology.metrics.effectiveHeadsTall.toFixed(1)} cab. reais
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Arquétipos de proporção em cabeças">
+            {HEAD_PROPORTION_ARCHETYPES.map((arch) => {
+              const currentHeads = p.headsTall ?? DEFAULT_HEADS_TALL;
+              const isMatch = Math.abs(currentHeads - arch.headsTall) < 0.2 && Math.abs(p.headScale - 1.0) < 0.12;
+              return (
+                <button
+                  key={arch.id}
+                  type="button"
+                  title={arch.description}
+                  aria-pressed={isMatch}
+                  onClick={() =>
+                    onUpdateDefinition((draft) => {
+                      Object.assign(draft.proportions, arch.patch);
+                    }, `Proporção: ${arch.label}`)
+                  }
+                  className={`px-2 py-1.5 rounded-md border text-left transition-colors ${
+                    isMatch
+                      ? 'border-[#0f6858] dark:border-[#14967f] bg-[#0f6858]/10 dark:bg-[#14967f]/20 text-[#0f6858] dark:text-[#2dd4bf]'
+                      : 'border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#1b2230] text-[#2c3b4a] dark:text-[#cbd5e1] hover:border-[#94a3b8]'
+                  }`}
+                >
+                  <span className="block text-[11px] font-semibold leading-tight">{arch.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <SliderControl
+          label="Proporção em cabeças"
+          value={p.headsTall ?? DEFAULT_HEADS_TALL}
+          min={MIN_HEADS_TALL}
+          max={MAX_HEADS_TALL}
+          step={0.1}
+          unit=" cab."
+          defaultValue={DEFAULT_HEADS_TALL}
+          lockKey="proportions.headsTall"
+          locked={lockedKeys.has('proportions.headsTall')}
+          onToggleLock={onToggleLock}
+          onChange={(v) => updateProp('headsTall', v)}
+        />
         <SliderControl
           label="Altura total"
           value={p.height}
@@ -316,7 +372,7 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
           onChange={(v) => updateProp('height', v)}
         />
         <SliderControl
-          label="Escala da cabeça (Chibi/Heroico)"
+          label="Ajuste fino da cabeça"
           value={p.headScale}
           min={0.75}
           max={1.95}
@@ -560,6 +616,24 @@ export const AnatomyTab: React.FC<AnatomyTabProps> = ({
             onUpdateDefinition((draft) => {
               draft.style.legStyle = val;
             }, 'Alterar postura das pernas')
+          }
+        />
+        <SelectControl
+          label="Cadência de caminhada (24 fps)"
+          value={p.walkPace ?? 'normal'}
+          options={[
+            { value: 'brisk', label: `Rápida (${WALK_CYCLE_24FPS.brisk.framesPerCycle}q · 8q/passo)` },
+            { value: 'normal', label: `Normal (${WALK_CYCLE_24FPS.normal.framesPerCycle}q · 12q/passo)` },
+            { value: 'slow', label: `Lenta (${WALK_CYCLE_24FPS.slow.framesPerCycle}q · 16q/passo)` },
+            { value: 'tired', label: `Pesada / Cansada (${WALK_CYCLE_24FPS.tired.framesPerCycle}q · 20q/passo)` },
+          ] as Array<{ value: WalkPaceId; label: string }>}
+          lockKey="proportions.walkPace"
+          locked={lockedKeys.has('proportions.walkPace')}
+          onToggleLock={onToggleLock}
+          onChange={(val) =>
+            onUpdateDefinition((draft) => {
+              draft.proportions.walkPace = val;
+            }, `Cadência de caminhada: ${val}`)
           }
         />
       </SectionGroup>

@@ -65,6 +65,66 @@ export function createSeededStream(
   };
 }
 
+/**
+ * 128-bit sfc32 deterministic PRNG (passes PractRand & BigCrush per Dossier §15).
+ * Recommended for high-draw streams such as dense procedural texture/noise synthesis.
+ */
+export function createSfc32Stream(
+  seed: string | number,
+  moduleId: string,
+  stableNodeId: string,
+  purpose: string,
+  generatorVersion: string = GENERATOR_VERSION,
+): DeterministicRng {
+  const key = `${generatorVersion}|${String(seed)}|${moduleId}|${stableNodeId}|${purpose}`;
+  let a = fnv1a32(`${key}|a`) || 0x9e3779b9;
+  let b = fnv1a32(`${key}|b`) || 0x243f6a88;
+  let c = fnv1a32(`${key}|c`) || 0xb7e15162;
+  let d = fnv1a32(`${key}|d`) || 0xdeadbeef;
+  const seedInt = a >>> 0;
+
+  const step = (): number => {
+    a >>>= 0;
+    b >>>= 0;
+    c >>>= 0;
+    d >>>= 0;
+    let t = (a + b) | 0;
+    a = b ^ (b >>> 9);
+    b = (c + (c << 3)) | 0;
+    c = (c << 21) | (c >>> 11);
+    d = (d + 1) | 0;
+    t = (t + d) | 0;
+    c = (c + t) | 0;
+    return (t >>> 0) / 4294967296;
+  };
+
+  // Standard 15-round warmup to fully diffuse initial state across all 128 bits
+  for (let i = 0; i < 15; i++) step();
+
+  return {
+    seedInt,
+    next: step,
+    range(min: number, max: number): number {
+      return min + (max - min) * step();
+    },
+    int(min: number, maxInclusive: number): number {
+      return Math.floor(min + (maxInclusive - min + 1) * step());
+    },
+    chance(probability: number): boolean {
+      return step() < probability;
+    },
+    pick<T>(items: readonly T[]): T {
+      if (items.length === 0) {
+        throw new Error(`Cannot pick from empty list (${key})`);
+      }
+      return items[Math.floor(step() * items.length)];
+    },
+    signed(): number {
+      return step() * 2 - 1;
+    },
+  };
+}
+
 export function hashFloat32Array(arr: Float32Array, precision = 10000): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < arr.length; i++) {

@@ -68,3 +68,6 @@ Não confundir variante de proporção com body plan: chibi e heroico normalment
 | spider.legPairs | aracnídeo | inteiro 1–4 | 4 | sockets, rig, gait |
 
 Cada schema contém unidade, faixa, default, grupo, step, restrições interdependentes, política de randomização, `invalidates` e visibilidade por capability. Persistir parâmetros específicos inativos em namespace por família. Ao trocar corpo, transferir somente semanticId/unidade compatíveis (ex.: altura em metros), remapear valores normalizados se necessário e preservar estado anterior para desfazer. Nunca mapear por label localizado. Catálogo acima é exemplificativo, não inventário completo de todos os controles.
+
+> **Nota de reconciliação (05/12/2026 — R0):** Na implementação verificada (`V`) em `src/domain/types.ts` e `src/morphology/proportions.ts`, `CharacterDefinition` utiliza `schemaVersion: '1.0.0'`, `nodes: AnatomyNode[]`, `proportions: ProportionsConfig` (com `height` em `1.05..2.35` m, `headsTall` paramétrico em `2.0..9.5` cabeças e `bodyPlan?: 'biped' | 'centaur' | 'arachnid' | 'serpentine'`), `facial: FacialConfig`, `style: StyleConfig` e `visual: VisualConfig`, e `ConnectionMode` assume `'stitched_loop' | 'rigid_pin' | 'surface_conform'`.
+

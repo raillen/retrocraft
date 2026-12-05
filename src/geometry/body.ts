@@ -302,7 +302,7 @@ export function buildBodyGeometry(
       exponent: 0.84,
       twist: Math.PI,
       vCoord: 0.83,
-      tiltZ: 0.14,
+      tiltZ: 0.04,
       profileMod: (theta) => {
         const side = Math.pow(Math.abs(Math.sin(theta)), 2);
         const back = Math.max(0, -Math.cos(theta));
@@ -318,7 +318,7 @@ export function buildBodyGeometry(
       exponent: 0.94,
       twist: Math.PI,
       vCoord: 0.9,
-      tiltZ: 0.08,
+      tiltZ: 0.02,
       influences: chainSkinWeights(0.92, torsoChain, torsoStops, 0.08),
     },
     // Mid-neck column (sculpted slender cylinder)
@@ -427,16 +427,21 @@ function buildArmLimb(
   const pWrist = foreBone.tail;
   const pTip = handBone.tail;
 
-  // Root shoulder cap deeply inside the torso clavicle for seamless blend
-  const shoulderInward: Vec3 = [p0[0] - sign * baseR * 0.55, p0[1] + baseR * 0.12, p0[2]];
+  // Root shoulder cap deeply inside the torso clavicle for seamless blend without poking through top garments
+  const hasSleeve = def.style.top !== 'none' && def.style.sleeveStyle !== 'sleeveless';
+  const shoulderInward: Vec3 = [
+    p0[0] - sign * baseR * (hasSleeve ? 0.36 : 0.48),
+    p0[1] - baseR * (hasSleeve ? 0.08 : 0.02),
+    p0[2],
+  ];
   const deltoidPeak = lerp3(p0, pElbow, 0.14);
 
   const rings: LoftRing[] = [
     // Inner shoulder root inside chest
     {
       center: shoulderInward,
-      rx: baseR * (1.12 + musc * 0.16),
-      rz: baseR * (1.16 + musc * 0.16),
+      rx: baseR * (hasSleeve ? 0.92 : 1.04 + musc * 0.12),
+      rz: baseR * (hasSleeve ? 0.94 : 1.06 + musc * 0.12),
       exponent: 0.94,
       vCoord: 0.0,
       influences: [{ boneIndex: upperBone.index, weight: 1 }],

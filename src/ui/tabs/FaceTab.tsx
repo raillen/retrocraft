@@ -1,25 +1,27 @@
 import React from 'react';
 import { Camera, Eye, Maximize2, ShieldAlert } from 'lucide-react';
 import { enforceHeadgearConstraints, getHeadSlotLocks } from '../../domain/headgearRules';
-import type {
-  BangsStyle,
-  BlinkRate,
-  BrowStyle,
-  BuiltCharacterAsset,
-  CharacterDefinition,
-  EarStyle,
-  EyeHighlightStyle,
-  EyeShape,
-  FacePaintStyle,
-  FacialHairStyle,
-  HairColorConfig,
-  HairColorMode,
-  HairStyle,
-  HeadFamily,
-  MouthStyle,
-  NoseStyle,
-  PupilStyle,
-  ScarStyle,
+import {
+  encodeOotFaceExpression,
+  type BangsStyle,
+  type BlinkRate,
+  type BrowStyle,
+  type BuiltCharacterAsset,
+  type CharacterDefinition,
+  type EarStyle,
+  type EyeHighlightStyle,
+  type EyeShape,
+  type FaceExpressionId,
+  type FacePaintStyle,
+  type FacialHairStyle,
+  type HairColorConfig,
+  type HairColorMode,
+  type HairStyle,
+  type HeadFamily,
+  type MouthStyle,
+  type NoseStyle,
+  type PupilStyle,
+  type ScarStyle,
 } from '../../domain/types';
 import type { CameraPresetId } from '../../adapters/three/StudioViewport';
 import { HAIR_COLOR_SWATCHES } from '../components/ItemStyleControls';
@@ -502,9 +504,46 @@ export const FaceTab: React.FC<FaceTabProps> = ({
       {/* 2. Eyes, Expression & Blinking */}
       <SectionGroup
         title="Olhos, Expressão e Piscada"
-        subtitle="12 formatos, 10 pupilas, brilhos e piscar animado"
+        subtitle="12 formatos, 10 pupilas, matriz 8×4 OoT e piscar animado"
         defaultOpen={true}
       >
+        {(() => {
+          const ootCode = encodeOotFaceExpression(f);
+          return (
+            <div className="mb-2 p-2 rounded-md border border-[#dce4ec] dark:border-[#263143] bg-[#f8fafc] dark:bg-[#141b26] space-y-1.5">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-[#475569] dark:text-[#94a3b8]">
+                  Matriz Combinada OoT (8 Olhos × 4 Bocas)
+                </span>
+                <span
+                  title="Codificação 1-byte estilo Ocarina of Time: (eyeState << 4) | mouthState"
+                  className="px-1.5 py-0.5 rounded bg-[#0f6858]/15 dark:bg-[#14967f]/25 text-[#0f6858] dark:text-[#2dd4bf] font-mono-tabular font-semibold"
+                >
+                  {ootCode.hex} · {ootCode.eyeState}×{ootCode.mouthState}
+                </span>
+              </div>
+              <SelectControl
+                label="Expressão combinada"
+                value={f.expression ?? 'auto'}
+                options={[
+                  { value: 'auto', label: 'Automática (pelos sliders)' },
+                  { value: 'neutral', label: 'Neutra (OPEN × CLOSED)' },
+                  { value: 'happy', label: 'Feliz / Sorriso (OPEN × SMILE)' },
+                  { value: 'determined', label: 'Determinada (HALF × CLOSED)' },
+                  { value: 'angry', label: 'Fúria / Combate (HALF × SLIGHT)' },
+                  { value: 'surprised', label: 'Surpresa (SHOCK × WIDE)' },
+                  { value: 'shock', label: 'Choque / Dano (SHOCK × WIDE)' },
+                  { value: 'sad', label: 'Melancólica (DOWN × SLIGHT)' },
+                  { value: 'wink', label: 'Piscadela (CLTIGHT × SMILE)' },
+                ] as Array<{ value: FaceExpressionId; label: string }>}
+                lockKey="facial.expression"
+                locked={lockedKeys.has('facial.expression')}
+                onToggleLock={onToggleLock}
+                onChange={(v) => setFace('expression', v, 'Alterar expressão combinada')}
+              />
+            </div>
+          );
+        })()}
         <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#e2e8f0] dark:border-[#242e40]">
           <ToggleControl
             label="Piscar olhos automaticamente"

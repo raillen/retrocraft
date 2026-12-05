@@ -1,7 +1,7 @@
 {
   "affine_proof": {
     "cases": 2000,
-    "max_error": 3.3306690738754696e-16,
+    "max_error": 4.440892098500626e-16,
     "max_difference_from_perspective": 0.5071651637880861
   },
   "quantization_proof": {

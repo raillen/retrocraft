@@ -1,4 +1,5 @@
 import { evaluatePoseCollisions } from '../collision/poseCollision';
+import { LBS_WEIGHT_TOLERANCE } from '../rigging/skeleton';
 import type {
   AnimationClipId,
   BakedAnimationClip,
@@ -131,12 +132,12 @@ export function validateBuiltAsset(
     if (nonZero > maxBoneInfluences) maxBoneInfluences = nonZero;
   }
 
-  if (maxSkinWeightError > 1e-4 || invalidBoneIndexCount > 0) {
+  if (maxSkinWeightError > LBS_WEIGHT_TOLERANCE || invalidBoneIndexCount > 0) {
     issues.push({
       id: 'skin-err',
       severity: 'error',
       category: 'skinning',
-      message: `Falha nos pesos LBS (erro máx. ${maxSkinWeightError.toExponential(2)}, índices inválidos: ${invalidBoneIndexCount}).`,
+      message: `Falha nos pesos LBS (erro máx. ${maxSkinWeightError.toExponential(2)} > ${LBS_WEIGHT_TOLERANCE.toExponential(0)}, índices inválidos: ${invalidBoneIndexCount}).`,
     });
   } else {
     issues.push({

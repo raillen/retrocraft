@@ -1,10 +1,13 @@
 import * as THREE from 'three';
 import { resolveCapsuleBoneIndex } from '../../collision/poseCollision';
+import { resolveAtlasFilterConfig } from '../../domain/retroDither';
 import type {
   AnimationClipId,
   BakedAnimationClip,
   BuiltCharacterAsset,
   ProceduralAtlasData,
+  ProceduralMeshData,
+  RetroShaderSettings,
 } from '../../domain/types';
 import {
   createAtlasCanvasTexture,
@@ -17,6 +20,7 @@ import {
 export interface BuiltThreeCharacter {
   rootGroup: THREE.Group;
   skinnedMesh: THREE.SkinnedMesh;
+  outlineMesh: THREE.SkinnedMesh;
   skeleton: THREE.Skeleton;
   rootBone: THREE.Bone;
   materialBundle: RetroMaterialBundle;
@@ -27,27 +31,21 @@ export interface BuiltThreeCharacter {
   socketNodes: Map<string, THREE.Object3D>;
   socketGizmos: THREE.Mesh[];
   colliderMeshes: THREE.Mesh[];
+  activeGeometryLod: 0 | 1 | 2;
+  setGeometryLod: (level: 0 | 1 | 2) => number;
+  setCelOutlineVisible: (visible: boolean) => void;
   setSocketsVisible: (visible: boolean) => void;
   setCollidersVisible: (visible: boolean) => void;
-  updateAtlasTextures: (atlas: ProceduralAtlasData, nearestFilter: boolean) => void;
+  updateAtlasTextures: (
+    atlas: ProceduralAtlasData,
+    shaderOrNearest: RetroShaderSettings | boolean,
+  ) => void;
   removeDiagnosticOverlays: () => void;
   clips: Record<AnimationClipId, THREE.AnimationClip>;
   dispose: () => void;
 }
 
-/**
- * Converts a pure BuiltCharacterAsset into a live Three.js SkinnedMesh,
- * Skeleton, AnimationClips, bone-parented named Socket nodes (R3),
- * animated SkinnedMesh wireframe, and bone-parented collision capsule overlays (R10).
- */
-export function buildThreeCharacter(
-  asset: BuiltCharacterAsset,
-  fogHex: string,
-  useCanvasTextureForExport = false,
-): BuiltThreeCharacter {
-  const { mesh, skeleton: compiledSkel, atlas, definition, morphology } = asset;
-
-  // 1. BufferGeometry
+function createBufferGeometryFromMeshData(mesh: ProceduralMeshData): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(mesh.normals, 3));
@@ -58,13 +56,47 @@ export function buildThreeCharacter(
   geometry.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
+  return geometry;
+}
+
+/**
+ * Converts a pure BuiltCharacterAsset into a live Three.js SkinnedMesh,
+ * Skeleton, AnimationClips, bone-parented named Socket nodes (R3),
+ * 3-tier geometric LOD BufferGeometries (R15), inverted-hull Cel-Shading outline (§21.7),
+ * animated SkinnedMesh wireframe, and bone-parented collision capsule overlays (R10).
+ */
+export function buildThreeCharacter(
+  asset: BuiltCharacterAsset,
+  fogHex: string,
+  useCanvasTextureForExport = false,
+): BuiltThreeCharacter {
+  const { mesh, geometryLods, skeleton: compiledSkel, atlas, definition, morphology } = asset;
+
+  // 1. BufferGeometries for LOD0, LOD1, LOD2 (R15)
+  const lodMeshes: [ProceduralMeshData, ProceduralMeshData, ProceduralMeshData] = geometryLods
+    ? [geometryLods.lod0, geometryLods.lod1, geometryLods.lod2]
+    : [mesh, mesh, mesh];
+
+  const lodGeometries: [THREE.BufferGeometry, THREE.BufferGeometry, THREE.BufferGeometry] = [
+    createBufferGeometryFromMeshData(lodMeshes[0]),
+    lodMeshes[1] === lodMeshes[0]
+      ? createBufferGeometryFromMeshData(lodMeshes[0])
+      : createBufferGeometryFromMeshData(lodMeshes[1]),
+    lodMeshes[2] === lodMeshes[0]
+      ? createBufferGeometryFromMeshData(lodMeshes[0])
+      : createBufferGeometryFromMeshData(lodMeshes[2]),
+  ];
+  const geometry = lodGeometries[0];
 
   // 2. Material, procedural atlas texture & animated blink face map
-  const nearest = definition.visual.shader.enabled && definition.visual.shader.nearestFilter;
+  const filterCfg = resolveAtlasFilterConfig(definition.visual.shader, atlas.hasAlphaCutout);
   let activeTexture: THREE.Texture = useCanvasTextureForExport
-    ? createAtlasCanvasTexture(atlas, nearest)
-    : createAtlasDataTexture(atlas, nearest);
-  let activeBlinkTexture: THREE.DataTexture = createBlinkFaceDataTexture(atlas.blinkFace, nearest);
+    ? createAtlasCanvasTexture(atlas, filterCfg)
+    : createAtlasDataTexture(atlas, filterCfg);
+  let activeBlinkTexture: THREE.DataTexture = createBlinkFaceDataTexture(
+    atlas.blinkFace,
+    filterCfg.magFilter === 'nearest',
+  );
 
   const materialBundle = createRetroCharacterMaterial(
     activeTexture,
@@ -197,6 +229,16 @@ export function buildThreeCharacter(
   rootGroup.updateMatrixWorld(true);
   skinnedMesh.bind(skeleton);
 
+  // 5c. Dossier §21.7: Inverted-hull Cel-Shaded outline SkinnedMesh (shares geometry + skeleton)
+  const outlineMesh = new THREE.SkinnedMesh(geometry, materialBundle.outlineMaterial);
+  outlineMesh.name = 'CelOutlineOverlay';
+  outlineMesh.visible = Boolean(
+    definition.visual.shader.enabled && definition.visual.shader.celShading,
+  );
+  outlineMesh.frustumCulled = false;
+  outlineMesh.bind(skeleton, skinnedMesh.bindMatrix);
+  rootGroup.add(outlineMesh);
+
   // 6. R10: Live animated SkinnedMesh wireframe overlay (shares geometry + skeleton, zero extra buffers!)
   const wireMat = new THREE.MeshBasicMaterial({
     color: 0x0f6858,
@@ -225,6 +267,22 @@ export function buildThreeCharacter(
   skelMat.opacity = 0.85;
   rootGroup.add(skeletonHelper);
 
+  const setGeometryLod = (level: 0 | 1 | 2): number => {
+    const safeLevel: 0 | 1 | 2 = level === 1 ? 1 : level === 2 ? 2 : 0;
+    const nextGeo = lodGeometries[safeLevel];
+    if (skinnedMesh.geometry !== nextGeo) {
+      skinnedMesh.geometry = nextGeo;
+      wireframeMesh.geometry = nextGeo;
+      outlineMesh.geometry = nextGeo;
+    }
+    builtHandle.activeGeometryLod = safeLevel;
+    return lodMeshes[safeLevel].triangleCount;
+  };
+
+  const setCelOutlineVisible = (visible: boolean) => {
+    outlineMesh.visible = visible;
+  };
+
   const setSocketsVisible = (visible: boolean) => {
     for (const marker of socketGizmos) {
       marker.visible = visible;
@@ -238,6 +296,7 @@ export function buildThreeCharacter(
   };
 
   const removeDiagnosticOverlays = () => {
+    rootGroup.remove(outlineMesh);
     rootGroup.remove(wireframeMesh);
     rootGroup.remove(skeletonHelper);
     for (const marker of socketGizmos) {
@@ -257,6 +316,7 @@ export function buildThreeCharacter(
   const builtHandle: BuiltThreeCharacter = {
     rootGroup,
     skinnedMesh,
+    outlineMesh,
     skeleton,
     rootBone,
     materialBundle,
@@ -267,11 +327,22 @@ export function buildThreeCharacter(
     socketNodes,
     socketGizmos,
     colliderMeshes,
+    activeGeometryLod: 0,
+    setGeometryLod,
+    setCelOutlineVisible,
     setSocketsVisible,
     setCollidersVisible,
-    updateAtlasTextures: (nextAtlas: ProceduralAtlasData, nearestFilter: boolean) => {
-      const nextTex = createAtlasDataTexture(nextAtlas, nearestFilter);
-      const nextBlink = createBlinkFaceDataTexture(nextAtlas.blinkFace, nearestFilter);
+    updateAtlasTextures: (
+      nextAtlas: ProceduralAtlasData,
+      shaderOrNearest: RetroShaderSettings | boolean,
+    ) => {
+      const nextCfg =
+        typeof shaderOrNearest === 'boolean'
+          ? shaderOrNearest
+          : resolveAtlasFilterConfig(shaderOrNearest, nextAtlas.hasAlphaCutout);
+      const nextNearest = typeof nextCfg === 'boolean' ? nextCfg : nextCfg.magFilter === 'nearest';
+      const nextTex = createAtlasDataTexture(nextAtlas, nextCfg);
+      const nextBlink = createBlinkFaceDataTexture(nextAtlas.blinkFace, nextNearest);
       const oldTex = activeTexture;
       const oldBlink = activeBlinkTexture;
       activeTexture = nextTex;
@@ -285,11 +356,12 @@ export function buildThreeCharacter(
     removeDiagnosticOverlays,
     clips,
     dispose: () => {
-      geometry.dispose();
+      for (const lg of lodGeometries) lg.dispose();
       wireMat.dispose();
       activeTexture.dispose();
       activeBlinkTexture.dispose();
       materialBundle.material.dispose();
+      materialBundle.outlineMaterial.dispose();
       skeleton.dispose();
       socketGizmoGeo.dispose();
       socketOccupiedMat.dispose();

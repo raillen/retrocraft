@@ -64,6 +64,13 @@ export interface LoftOptions {
   horizontalRings?: boolean;
 }
 
+export interface MeshBuilderLodConfig {
+  level: 0 | 1 | 2;
+  radialScale: number;
+  minRadialSegments: number;
+  decimateInteriorRings: boolean;
+}
+
 /**
  * Accumulates parametric geometry with strict per-part tracking,
  * guaranteed normalized LBS skin weights, and zero Three.js dependencies.
@@ -77,6 +84,7 @@ export class ProceduralMeshBuilder {
   private skinIndices: number[] = [];
   private skinWeights: number[] = [];
   private parts: SubmeshPart[] = [];
+  private lodConfig: MeshBuilderLodConfig | null;
 
   private activePart: {
     id: string;
@@ -86,6 +94,10 @@ export class ProceduralMeshBuilder {
     vertexStart: number;
     indexStart: number;
   } | null = null;
+
+  constructor(lodConfig: MeshBuilderLodConfig | null = null) {
+    this.lodConfig = lodConfig;
+  }
 
   public beginPart(
     id: string,
@@ -173,8 +185,6 @@ export class ProceduralMeshBuilder {
    */
   public addLoft(opts: LoftOptions): void {
     const {
-      rings,
-      radialSegments,
       uvRect,
       capStart = true,
       capEnd = true,
@@ -186,6 +196,33 @@ export class ProceduralMeshBuilder {
       taubinIterations = 0,
       horizontalRings = false,
     } = opts;
+
+    let rings = opts.rings;
+    let radialSegments = opts.radialSegments;
+
+    if (this.lodConfig && this.lodConfig.level > 0) {
+      const scaledRadial = Math.round(radialSegments * this.lodConfig.radialScale);
+      const maxReduced =
+        radialSegments > this.lodConfig.minRadialSegments ? radialSegments - 1 : radialSegments;
+      radialSegments = Math.max(
+        this.lodConfig.minRadialSegments,
+        Math.min(maxReduced, scaledRadial),
+      );
+
+      if (this.lodConfig.decimateInteriorRings && rings.length >= 4) {
+        const filtered: LoftRing[] = [rings[0]];
+        for (let r = 1; r < rings.length - 1; r++) {
+          if (r % 2 === 1) {
+            filtered.push(rings[r]);
+          }
+        }
+        filtered.push(rings[rings.length - 1]);
+        rings = filtered;
+      } else if (this.lodConfig.level === 1 && rings.length >= 6) {
+        const dropIdx = Math.floor(rings.length / 2);
+        rings = rings.filter((_, idx) => idx !== dropIdx);
+      }
+    }
 
     if (rings.length < 2 || radialSegments < 3) return;
 

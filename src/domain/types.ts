@@ -399,6 +399,8 @@ export type TopologyDetailLevel = 'low' | 'medium' | 'high';
 
 export type AtlasResolution = 64 | 128 | 256 | 512 | 1024;
 
+export type RetroDitherMode = 'bayer4x4' | 'ps1_hw4x4';
+
 export interface RetroShaderSettings {
   enabled: boolean;
   vertexSnap: boolean;
@@ -406,12 +408,19 @@ export interface RetroShaderSettings {
   snapGridY: number;
   affineUv: boolean;
   affineStrength: number;
+  affineClamp?: number; // Dossier §8.2: max UV delta clamp (default 0.012)
   colorQuantize15Bit: boolean;
   bayerDither: boolean;
+  ditherMode?: RetroDitherMode;
   nearestFilter: boolean;
+  mipmaps?: boolean; // Dossier §23.1: OFF on PS1/Saturn/cutouts, ON on N64/DC/Retrô HD
   flatShading: boolean;
   distanceFog: boolean;
   fogDensity: number;
+  fogNear?: number; // Dossier §8.2: fog start depth in meters (default 2.6)
+  fogMaxDensity?: number; // Dossier §8.2: upper clamp of distance fog (default 0.85)
+  celShading?: boolean; // Dossier §21.7: 2-3 step toon light quantization
+  celOutlineWidth?: number; // Dossier §21.7: inverted-hull outline extrusion in meters (default 0.0085)
 }
 
 export interface ColorPalette {
@@ -431,8 +440,171 @@ export interface ColorPalette {
   accent: string;
 }
 
+export type WalkPaceId = 'brisk' | 'normal' | 'slow' | 'tired';
+
+/**
+ * Canonical 24 fps walk cycle timing and 4-keypose convention (Dossier §05.2, §14.1, §20.7b).
+ */
+export const WALK_CYCLE_24FPS = {
+  brisk: { framesPerCycle: 16, framesPerStep: 8, durationSec: 16 / 24, cadenceHz: 24 / 16 },
+  normal: { framesPerCycle: 24, framesPerStep: 12, durationSec: 1.0, cadenceHz: 1.0 },
+  slow: { framesPerCycle: 32, framesPerStep: 16, durationSec: 32 / 24, cadenceHz: 24 / 32 },
+  tired: { framesPerCycle: 40, framesPerStep: 20, durationSec: 40 / 24, cadenceHz: 24 / 40 },
+  keyPosesPerStep: 4,
+  canonicalKeyFrames24: {
+    contactRight: 1,
+    downRight: 4,
+    passingRight: 7,
+    upRight: 10,
+    contactLeft: 13,
+    downLeft: 16,
+    passingLeft: 19,
+    upLeft: 22,
+  },
+  hipBobNormalized: 0.04,
+} as const;
+
+export type FaceExpressionId =
+  | 'auto'
+  | 'neutral'
+  | 'happy'
+  | 'angry'
+  | 'surprised'
+  | 'sad'
+  | 'wink'
+  | 'shock'
+  | 'determined';
+
+export type OotEyeStateId =
+  | 'OPEN'
+  | 'HALF'
+  | 'CLOSED'
+  | 'LEFT'
+  | 'RIGHT'
+  | 'SHOCK'
+  | 'DOWN'
+  | 'CLTIGHT';
+
+export type OotMouthStateId = 'CLOSED' | 'SLIGHT' | 'WIDE' | 'SMILE';
+
+export const OOT_EYE_STATES: readonly OotEyeStateId[] = [
+  'OPEN',
+  'HALF',
+  'CLOSED',
+  'LEFT',
+  'RIGHT',
+  'SHOCK',
+  'DOWN',
+  'CLTIGHT',
+] as const;
+
+export const OOT_MOUTH_STATES: readonly OotMouthStateId[] = [
+  'CLOSED',
+  'SLIGHT',
+  'WIDE',
+  'SMILE',
+] as const;
+
+export interface OotFaceExpressionCode {
+  byte: number;
+  hex: string;
+  eyeIndex: number;
+  eyeState: OotEyeStateId;
+  mouthIndex: number;
+  mouthState: OotMouthStateId;
+  expression: FaceExpressionId;
+}
+
+/**
+ * Encodes a 1-byte OoT-style combined facial state `(eyeIndex << 4) | mouthIndex`
+ * covering 8 eye states × 4 mouth states = 32 expressions (Dossier §05.3, §14.2, §20.7a).
+ */
+export function encodeOotFaceExpression(
+  facial: Pick<FacialConfig, 'expression' | 'eyelidOpenness' | 'eyeTilt' | 'mouthStyle'>,
+): OotFaceExpressionCode {
+  const expr: FaceExpressionId = facial.expression ?? 'auto';
+  let eyeState: OotEyeStateId = 'OPEN';
+  let mouthState: OotMouthStateId = 'CLOSED';
+
+  if (expr !== 'auto') {
+    switch (expr) {
+      case 'neutral':
+        eyeState = 'OPEN';
+        mouthState = 'CLOSED';
+        break;
+      case 'happy':
+        eyeState = 'OPEN';
+        mouthState = 'SMILE';
+        break;
+      case 'angry':
+        eyeState = 'HALF';
+        mouthState = 'SLIGHT';
+        break;
+      case 'surprised':
+        eyeState = 'OPEN';
+        mouthState = 'WIDE';
+        break;
+      case 'sad':
+        eyeState = 'DOWN';
+        mouthState = 'SLIGHT';
+        break;
+      case 'wink':
+        eyeState = 'CLTIGHT';
+        mouthState = 'SMILE';
+        break;
+      case 'shock':
+        eyeState = 'SHOCK';
+        mouthState = 'WIDE';
+        break;
+      case 'determined':
+        eyeState = 'HALF';
+        mouthState = 'CLOSED';
+        break;
+    }
+  } else {
+    const open = facial.eyelidOpenness ?? 1.0;
+    if (open <= 0.36) eyeState = 'CLOSED';
+    else if (open <= 0.68) eyeState = 'HALF';
+    else if (open >= 1.1) eyeState = 'SHOCK';
+    else if (facial.eyeTilt < -0.22) eyeState = 'DOWN';
+    else eyeState = 'OPEN';
+
+    switch (facial.mouthStyle) {
+      case 'smile':
+      case 'smirk':
+        mouthState = 'SMILE';
+        break;
+      case 'grin':
+      case 'fangs':
+        mouthState = 'WIDE';
+        break;
+      case 'frown':
+      case 'stitched':
+        mouthState = 'SLIGHT';
+        break;
+      default:
+        mouthState = 'CLOSED';
+        break;
+    }
+  }
+
+  const eyeIndex = Math.max(0, OOT_EYE_STATES.indexOf(eyeState));
+  const mouthIndex = Math.max(0, OOT_MOUTH_STATES.indexOf(mouthState));
+  const byte = ((eyeIndex & 0x0f) << 4) | (mouthIndex & 0x0f);
+  return {
+    byte,
+    hex: `0x${byte.toString(16).toUpperCase().padStart(2, '0')}`,
+    eyeIndex,
+    eyeState,
+    mouthIndex,
+    mouthState,
+    expression: expr,
+  };
+}
+
 export interface ProportionsConfig {
   height: number; // meters, 1.05..2.35
+  headsTall?: number; // canonical proportion ratio in heads (Dossier §04/§14: 2.0..9.5, default 7.2)
   headScale: number; // 0.7..2.0
   neckLength: number; // 0.65..1.45
   neckThickness: number; // 0.7..1.45
@@ -458,10 +630,13 @@ export interface ProportionsConfig {
   adiposeVolume?: number; // 0..1 (independent body fat volume)
   abdomenProjection?: number; // 0..1.5 (independent anterior belly projection)
   bodyPlan?: BodyPlanId; // 'biped' | 'centaur' | 'arachnid' | 'serpentine' (R13)
+  walkPace?: WalkPaceId; // 'brisk' | 'normal' | 'slow' | 'tired' (Dossier §05.2/§20.7b)
   postureLean: number; // -0.25..0.35
 }
 
 export interface FacialConfig {
+  // Combined OoT-style facial expression override (Dossier §05.3/§20.7a)
+  expression?: FaceExpressionId;
   // Cranium & head shape
   headFamily: HeadFamily;
   headWidth: number; // 0.75..1.3
@@ -665,6 +840,7 @@ export interface CapsuleCollider {
 
 export interface LocomotionCapabilities {
   bodyPlan: BodyPlanId;
+  walkPace?: WalkPaceId;
   bipedal: boolean;
   legChainCount: number;
   armChainCount: number;
@@ -710,6 +886,7 @@ export interface ResolvedMorphology {
     headRadiusX: number;
     headRadiusZ: number;
     totalHeight: number;
+    effectiveHeadsTall: number;
     groundY: number;
   };
 }
@@ -834,6 +1011,11 @@ export interface BuiltCharacterAsset {
   morphology: ResolvedMorphology;
   skeleton: CompiledSkeleton;
   mesh: ProceduralMeshData;
+  geometryLods?: {
+    lod0: ProceduralMeshData;
+    lod1: ProceduralMeshData;
+    lod2: ProceduralMeshData;
+  };
   atlas: ProceduralAtlasData;
   clips: Record<AnimationClipId, BakedAnimationClip>;
   validation: ValidationReport;

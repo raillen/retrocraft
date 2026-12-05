@@ -27,6 +27,7 @@ interface ExportDialogProps {
   onClose: () => void;
   onImportRecipe: (def: CharacterDefinition) => void;
   onNotify: (msg: string) => void;
+  onCaptureScreenshot?: (opts: { width?: number; height?: number; suffix: string }) => void;
 }
 
 export const ExportDialog: React.FC<ExportDialogProps> = ({
@@ -35,6 +36,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   onClose,
   onImportRecipe,
   onNotify,
+  onCaptureScreenshot,
 }) => {
   const [busyFormat, setBusyFormat] = useState<string | null>(null);
   const [glbMaterialMode, setGlbMaterialMode] = useState<GlbMaterialMode>('standard');
@@ -190,7 +192,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                   Exportar GLB Completo (Game-Ready)
                 </div>
                 <div className="text-[11px] text-[#4f6275] dark:text-[#9aa9bc] mt-0.5">
-                  SkinnedMesh + AO + {asset.skeleton.bones.length} ossos + atlas {asset.atlas.width}² + 4
+                  SkinnedMesh + AO + {asset.skeleton.bones.length} ossos + atlas {asset.atlas.width}² + 5
                   animações + {asset.morphology.sockets.length} sockets.
                 </div>
               </div>
@@ -267,10 +269,47 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
                 Manifesto Shader (.JSON)
               </div>
               <div className="text-[11px] text-[#53667a] dark:text-[#8f9fb3] mt-1">
-                Parâmetros PS1, sockets e clipes para engines externas.
+                Parâmetros PS1, LODs, sockets e clipes para engines externas.
               </div>
             </button>
           </div>
+
+          {/* Synchronous High-Resolution Studio PNG Capture (§25.5) */}
+          {onCaptureScreenshot && (
+            <div className="px-3 py-2.5 rounded-lg border border-[#dce4ec] dark:border-[#2a3548] bg-[#f8fafc] dark:bg-[#131924]">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-[11px] font-semibold text-[#334155] dark:text-[#cbd5e1]">
+                  Captura PNG Síncrona (Alta Resolução)
+                </span>
+                <span className="text-[10px] font-mono-tabular text-[#64748b] dark:text-[#94a3b8]">
+                  renderFrame() direto
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {[
+                  { label: 'Viewport', suffix: 'studio' },
+                  { label: '1080×1080', width: 1080, height: 1080, suffix: '1080x1080' },
+                  { label: '1920×1080', width: 1920, height: 1080, suffix: '1920x1080' },
+                  { label: '4K UHD', width: 3840, height: 2160, suffix: '3840x2160' },
+                ].map((preset) => (
+                  <button
+                    key={preset.suffix}
+                    type="button"
+                    onClick={() =>
+                      onCaptureScreenshot({
+                        width: preset.width,
+                        height: preset.height,
+                        suffix: preset.suffix,
+                      })
+                    }
+                    className="h-7 px-2 rounded border border-[#cbd5e1] dark:border-[#334155] bg-white dark:bg-[#1b2230] hover:border-[#0f6858] dark:hover:border-[#14967f] text-[11px] font-semibold text-[#17212b] dark:text-[#e6edf5] transition-colors"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Import Recipe */}
           <div className="pt-2 border-t border-[#e2e8f0] dark:border-[#242e40] flex items-center justify-between gap-3">

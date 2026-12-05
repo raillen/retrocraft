@@ -17,6 +17,7 @@ import type {
 } from '../domain/types';
 import { add3, clamp, normalize3, scale3, sub3 } from '../geometry/math';
 import { resolveAnatomicalSurface } from './anatomicalSurface';
+import { resolveHeadHeightMeters } from './proportions';
 
 /**
  * Resolves the typed anatomy node graph (ADR-01) into:
@@ -32,12 +33,12 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const s = def.style;
   const bodyPlan: BodyPlanId = p.bodyPlan ?? 'biped';
 
-  // Base vertical budget derived from height & headScale so chibi/bighead/heroic
-  // maintain believable center of gravity and ground contact at y = 0.
-  const totalHeight = clamp(p.height, 0.95, 2.55);
+  // Base vertical budget derived from height, parametric headsTall (Dossier §04/§14),
+  // and headScale so chibi/bighead/heroic maintain believable center of gravity at y = 0.
+  const totalHeight = clamp(p.height, 1.05, 2.35);
   const scaleH = totalHeight / 1.75;
-  const baseHeadH = clamp((totalHeight / 7.2) * p.headScale, 0.16, totalHeight * 0.44);
-  const bodyAvailH = Math.max(totalHeight - baseHeadH, totalHeight * 0.5);
+  const { baseHeadH } = resolveHeadHeightMeters(totalHeight, p.headsTall, p.headScale);
+  const bodyAvailH = Math.max(totalHeight - baseHeadH, totalHeight * 0.46);
 
   const legWeight = clamp(0.52 * p.legLength, 0.34, 0.62);
   const torsoWeight = 1 - legWeight;
@@ -1030,6 +1031,8 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     s.bottom === 'skirt_long' ||
     s.bottom === 'kilt' ||
     s.bottom === 'loincloth' ||
+    s.top === 'tunic' ||
+    s.top === 'chainmail' ||
     s.top === 'robe' ||
     s.top === 'dress_casual' ||
     s.top === 'dress_long' ||
@@ -1203,6 +1206,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
 
   const capabilities: LocomotionCapabilities = {
     bodyPlan,
+    walkPace: p.walkPace,
     bipedal: bodyPlan === 'biped' && legNodeIds.length >= 2,
     legChainCount: legNodeIds.length,
     armChainCount: armNodeIds.length,
@@ -1239,6 +1243,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       headRadiusX,
       headRadiusZ,
       totalHeight: headCenterY + headRadiusY,
+      effectiveHeadsTall: Number(((headCenterY + headRadiusY) / Math.max(headRadiusY * 2, 0.05)).toFixed(2)),
       groundY: 0,
     },
   };

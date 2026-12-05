@@ -4,12 +4,13 @@
 
 Pesquisa documental e especificação técnica normativa sobre geração procedural de personagens e criaturas 3D com estética de hardware retrô, acompanhando a aplicação web em `src/`. Abra [index.html](index.html) em um navegador para ler o site histórico da revisão de 30/11/2026; não é necessário servidor. Links externos exigem internet.
 
-Comece por [00-mapa](00-mapa.md) para a visão original e por [especificacao/RetroCraft_Especificacao_Tecnica_Completa.md](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) para o roadmap de refatorações P0–P3. Este arquivo não repete definições; ele apenas navega.
+Comece pelo **[RetroCraft Dossier](RetroCraft_Dossier.html)** — nossa fonte principal de referência técnica (hardware PS1/N64/Saturn, orçamentos de polígonos, escalas de proporção, PRNG, 17 estilos por época, materiais retrô não-PBR, LOD de textura, auditoria P0–P2 e padronização CraftSuite UI/UX) — e consulte [00-mapa](00-mapa.md) para a visão original e [especificacao/RetroCraft_Especificacao_Tecnica_Completa.md](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) para os contratos R0–R21. Este arquivo não repete definições; ele apenas navega.
 
-## Especificação Técnica Normativa
+## Documentação Principal e Especificação Normativa
 
 | Documento | Conteúdo |
 | --- | --- |
+| [RetroCraft Dossier (Foco Principal)](RetroCraft_Dossier.html) | Referência canônica consolidada (04/12/2026): hardware retrô, fórmulas GLSL, orçamentos/proporções, PRNG determinístico, 17 estilos por época, materiais retrô assados, LOD de atlas, auditoria de código P0–P2 e especificação CraftSuite UI/UX |
 | [Especificação Técnica Completa](especificacao/RetroCraft_Especificacao_Tecnica_Completa.md) | Auditoria do estado atual, contratos de colisão em pose, superfície anatômica canônica, vestuário, composição corporal, cabelo, materiais, cache incremental e roadmap R0–R21 |
 | [Referências Visuais e Técnicas](especificacao/11-referencias-visuais-e-tecnicas.md) | Bibliografia visual, anatômica, de fitting/rigging, shaders PS1 e fontes verificáveis por domínio |
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import { Check, Lock, RotateCcw, Unlock } from 'lucide-react';
+import { applyEraStyleToDraft, ERA_STYLE_PRESETS } from '../../domain/eraStyles';
 import { MODELING_TIER_LIST } from '../../domain/profiles';
 import type {
   AtlasResolution,
@@ -7,6 +8,7 @@ import type {
   CharacterDefinition,
   ColorPalette,
   ModelingTierId,
+  RetroDitherMode,
 } from '../../domain/types';
 import { CLOTH_PATTERN_OPTIONS } from '../components/ItemStyleControls';
 import {
@@ -31,6 +33,11 @@ const ATLAS_SIZES: Array<{ value: '64' | '128' | '256' | '512' | '1024'; label: 
   { value: '256', label: '256 × 256 (PS1 Autêntico)' },
   { value: '512', label: '512 × 512 (N64 / Dreamcast)' },
   { value: '1024', label: '1024 × 1024 (Retrô HD · Quake/HL1)' },
+];
+
+const DITHER_MODE_OPTIONS: Array<{ value: RetroDitherMode; label: string }> = [
+  { value: 'bayer4x4', label: 'Bayer 4×4 (Ordenado clássico)' },
+  { value: 'ps1_hw4x4', label: 'PS1 GPU 4×4 (Hardware -4..+3)' },
 ];
 
 const PALETTE_FIELDS: Array<{ key: keyof ColorPalette; label: string }> = [
@@ -383,6 +390,44 @@ export const VisualTab: React.FC<VisualTabProps> = ({
         </div>
       </SectionGroup>
 
+      {/* 2B. Curated Era Styles from Dossier §21 */}
+      <SectionGroup
+        title="Estilos por Época (§21)"
+        subtitle="17 linguagens retrô (paleta, shader e mipmaps)"
+        defaultOpen={false}
+      >
+        <div className="grid grid-cols-2 gap-1.5 mt-1" role="group" aria-label="Estilos por época retrô">
+          {ERA_STYLE_PRESETS.map((style) => (
+            <button
+              key={style.id}
+              type="button"
+              onClick={() =>
+                onUpdateDefinition((draft) => {
+                  applyEraStyleToDraft(draft, style.id, {
+                    applyPalette: !paletteLocked,
+                    applyHeadsTall: false,
+                  });
+                }, `Estilo de época: ${style.name}`)
+              }
+              className="text-left p-2 rounded-md border border-[#d4dde6] dark:border-[#2a3548] bg-white dark:bg-[#1b2230] hover:border-[#0f6858] dark:hover:border-[#14967f] transition-colors"
+            >
+              <div className="flex items-center gap-1.5">
+                <span
+                  className="w-2.5 h-2.5 rounded-sm shrink-0 border border-black/20"
+                  style={{ backgroundColor: style.swatch }}
+                />
+                <span className="text-[11px] font-semibold text-[#17212b] dark:text-[#e6edf5] truncate">
+                  {style.name}
+                </span>
+              </div>
+              <span className="block text-[9.5px] text-[#55687c] dark:text-[#8f9fb3] truncate mt-0.5">
+                {style.eraLabel}
+              </span>
+            </button>
+          ))}
+        </div>
+      </SectionGroup>
+
       {/* 3. Independent Retro Pipeline (ADR-03) */}
       <SectionGroup
         title="Pipeline Retrô (ADR-03)"
@@ -401,6 +446,21 @@ export const VisualTab: React.FC<VisualTabProps> = ({
         />
 
         <div className="pl-2 border-l-2 border-[#dce4ec] dark:border-[#2a3548] space-y-0.5 mt-1">
+          <ToggleControl
+            label="Cel-Shading + Contorno Invertido (§21.7)"
+            description="Sombra toon em 3 degraus e casca de contorno back-face."
+            checked={Boolean(shader.celShading)}
+            disabled={!shader.enabled}
+            onChange={(checked) =>
+              onUpdateDefinition((draft) => {
+                draft.visual.shader.celShading = checked;
+                if (checked && draft.visual.shader.celOutlineWidth === undefined) {
+                  draft.visual.shader.celOutlineWidth = 0.0085;
+                }
+              }, 'Alternar Cel-Shading')
+            }
+          />
+
           <ToggleControl
             label="Vertex Snap (grade PS1)"
             description="Quantização de vértices em espaço de tela."
@@ -475,16 +535,29 @@ export const VisualTab: React.FC<VisualTabProps> = ({
           />
 
           <ToggleControl
-            label="Dithering Bayer 4×4"
-            description="Matriz ordenada clássica de PS1."
+            label="Dithering 4×4 (RGB555)"
+            description="Atenua bandas de cor na quantização 15-bit."
             checked={shader.bayerDither}
             disabled={!shader.enabled || !shader.colorQuantize15Bit}
             onChange={(checked) =>
               onUpdateDefinition((draft) => {
                 draft.visual.shader.bayerDither = checked;
-              }, 'Alternar dithering Bayer')
+              }, 'Alternar dithering 4×4')
             }
           />
+
+          {shader.enabled && shader.colorQuantize15Bit && shader.bayerDither && (
+            <SelectControl
+              label="Matriz de dithering"
+              value={shader.ditherMode ?? 'bayer4x4'}
+              options={DITHER_MODE_OPTIONS}
+              onChange={(val) =>
+                onUpdateDefinition((draft) => {
+                  draft.visual.shader.ditherMode = val;
+                }, 'Matriz de dithering')
+              }
+            />
+          )}
 
           <ToggleControl
             label="Filtro Nearest (texel nítido)"
@@ -494,6 +567,22 @@ export const VisualTab: React.FC<VisualTabProps> = ({
               onUpdateDefinition((draft) => {
                 draft.visual.shader.nearestFilter = checked;
               }, 'Alternar filtro nearest')
+            }
+          />
+
+          <ToggleControl
+            label="Mipmaps de textura (§23.1)"
+            description={
+              asset.atlas.hasAlphaCutout
+                ? 'Forçado OFF em malhas com alpha-cutout 1-bit.'
+                : 'OFF no PS1/Saturn; ON no N64/Dreamcast para reduzir shimmer.'
+            }
+            checked={asset.atlas.hasAlphaCutout ? false : (shader.mipmaps ?? !shader.nearestFilter)}
+            disabled={!shader.enabled || asset.atlas.hasAlphaCutout}
+            onChange={(checked) =>
+              onUpdateDefinition((draft) => {
+                draft.visual.shader.mipmaps = checked;
+              }, 'Alternar mipmaps')
             }
           />
 
@@ -520,19 +609,35 @@ export const VisualTab: React.FC<VisualTabProps> = ({
           />
 
           {shader.enabled && shader.distanceFog && (
-            <SliderControl
-              label="Densidade da neblina"
-              value={shader.fogDensity}
-              min={0.02}
-              max={0.25}
-              step={0.01}
-              defaultValue={0.14}
-              onChange={(val) =>
-                onUpdateDefinition((draft) => {
-                  draft.visual.shader.fogDensity = val;
-                }, 'Densidade da neblina')
-              }
-            />
+            <>
+              <SliderControl
+                label="Densidade da neblina"
+                value={shader.fogDensity}
+                min={0.02}
+                max={0.25}
+                step={0.01}
+                defaultValue={0.14}
+                onChange={(val) =>
+                  onUpdateDefinition((draft) => {
+                    draft.visual.shader.fogDensity = val;
+                  }, 'Densidade da neblina')
+                }
+              />
+              <SliderControl
+                label="Início da neblina"
+                value={shader.fogNear ?? 2.6}
+                min={0.8}
+                max={6.0}
+                step={0.2}
+                unit=" m"
+                defaultValue={2.6}
+                onChange={(val) =>
+                  onUpdateDefinition((draft) => {
+                    draft.visual.shader.fogNear = val;
+                  }, 'Início da neblina')
+                }
+              />
+            </>
           )}
         </div>
       </SectionGroup>

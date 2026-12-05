@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateBlinkWeight, evaluateSingleBlinkCurve, SINGLE_BLINK_DURATION_SEC } from './animation/blink';
-import { evaluateProceduralPose } from './animation/locomotion';
+import {
+  evaluateProceduralPose,
+  resolveWalkCycleSpec,
+  solveTwoBoneLegIK,
+} from './animation/locomotion';
 import { evaluatePoseCollisions, resolveCapsuleBoneIndex } from './collision/poseCollision';
-import { buildGlbArrayBuffer } from './export/exporters';
+import {
+  buildGlbArrayBuffer,
+  buildShaderManifest,
+  formatCraftSuiteSlug,
+  resolveExportMaterialSurface,
+} from './export/exporters';
+import { applyEraStyleToDraft, ERA_STYLE_PRESETS } from './domain/eraStyles';
 import {
   enforceHeadgearConstraints,
   getAllowedFootwearForFootType,
@@ -15,27 +25,40 @@ import {
   isHairBlockedByHeadFamily,
   resolveEffectiveFootType,
 } from './domain/headgearRules';
-import { CHARACTER_PRESETS, cloneCharacterDefinition, getPresetById } from './domain/presets';
-import { createSeededStream } from './domain/prng';
-import { MODELING_TIERS } from './domain/profiles';
+import { CHARACTER_PRESETS, cloneCharacterDefinition, findPresetById, getPresetById } from './domain/presets';
+import { createSeededStream, createSfc32Stream } from './domain/prng';
+import { MODELING_TIERS, RENDER_PROFILES } from './domain/profiles';
 import { randomizeCharacter } from './domain/randomize';
 import { MAX_ANATOMY_NODES, parseAndValidateRecipeJson } from './domain/recipeValidation';
-import type {
-  BackpackStyle,
-  BottomGarment,
-  ClothPattern,
-  EarringStyle,
-  EyeHighlightStyle,
-  EyeShape,
-  EyewearStyle,
-  FaceMaskStyle,
-  FootType,
-  HairStyle,
-  HeadFamily,
-  HelmetStyle,
-  ModelingTierId,
-  PupilStyle,
-  TopGarment,
+import {
+  BAYER_4X4_MATRIX,
+  PS1_HW_DITHER_4X4_MATRIX,
+  computeAtlasLodSpec,
+  evaluateDitherOffset,
+  quantizeRgb555Channel,
+  resolveAtlasFilterConfig,
+} from './domain/retroDither';
+import { LBS_WEIGHT_TOLERANCE } from './rigging/skeleton';
+import { HEAD_PROPORTION_ARCHETYPES } from './morphology/proportions';
+import {
+  encodeOotFaceExpression,
+  WALK_CYCLE_24FPS,
+  type BackpackStyle,
+  type BottomGarment,
+  type ClothPattern,
+  type EarringStyle,
+  type EyeHighlightStyle,
+  type EyeShape,
+  type EyewearStyle,
+  type FaceExpressionId,
+  type FaceMaskStyle,
+  type FootType,
+  type HairStyle,
+  type HeadFamily,
+  type HelmetStyle,
+  type ModelingTierId,
+  type PupilStyle,
+  type TopGarment,
 } from './domain/types';
 import { BODY_COMPOSITION_PRESETS } from './morphology/anatomicalSurface';
 import {
@@ -47,6 +70,8 @@ import {
 } from './morphology/graph';
 import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
 import { SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
+import { roundTripGlbWithThreeLoader, validateGlbBinary } from './validation/gltfValidator';
+import { validateBuiltAsset } from './validation/validator';
 
 test('PRNG streams are strictly deterministic and namespace-isolated', () => {
   const a1 = createSeededStream('RC-A7K4M2', 'geometry', 'arm_upper_l', 'profile');
@@ -59,8 +84,8 @@ test('PRNG streams are strictly deterministic and namespace-isolated', () => {
   assert.notEqual(a1.seedInt, b.seedInt, 'Different stableNodeId must yield distinct stream');
 });
 
-test('All 10 curated presets build cleanly with zero errors, valid normals, acyclic rig, and normalized LBS weights', () => {
-  assert.ok(CHARACTER_PRESETS.length >= 10, 'Expected at least 10 curated presets');
+test('All 14 curated presets build cleanly with zero errors, valid normals, acyclic rig, and normalized LBS weights', () => {
+  assert.equal(CHARACTER_PRESETS.length, 14, 'Expected all 14 curated presets');
   for (const preset of CHARACTER_PRESETS) {
     const def = preset.create();
     const asset = buildCharacter(def);
@@ -70,7 +95,7 @@ test('All 10 curated presets build cleanly with zero errors, valid normals, acyc
     assert.equal(v.degenerateTriangles, 0, `${preset.id}: degenerate triangles found`);
     assert.equal(v.errorCount, 0, `${preset.id}: validation errors: ${JSON.stringify(v.issues)}`);
     assert.ok(v.passed, `${preset.id}: validation must pass`);
-    assert.ok(v.maxSkinWeightError < 1e-4, `${preset.id}: skin weights must sum to 1 ± 1e-4`);
+    assert.ok(v.maxSkinWeightError <= LBS_WEIGHT_TOLERANCE, `${preset.id}: skin weights must sum to 1 ± ${LBS_WEIGHT_TOLERANCE}`);
     assert.ok(v.maxBoneInfluences <= 4, `${preset.id}: max 4 bone influences per vertex`);
     assert.ok(asset.mesh.triangleCount > 300, `${preset.id}: mesh should have sculpted geometry`);
     assert.ok(asset.skeleton.bones.length >= 12, `${preset.id}: skeleton should have full bone hierarchy`);
@@ -91,7 +116,7 @@ test('All 10 curated presets build cleanly with zero errors, valid normals, acyc
   }
 });
 
-test('All 23 sculpted hairstyles build cleanly with zero errors and distinct geometry', () => {
+test('All 23 hairstyles (22 sculpted + none) build cleanly with zero errors and distinct geometry', () => {
   const styles: HairStyle[] = [
     'none',
     'buzz_cut',
@@ -337,11 +362,11 @@ test('Three modeling tiers (PS1 Autêntico, N64/Dreamcast, Retrô HD) scale topo
 
 test('All 12 eye shapes, 10 pupil styles, 5 highlights, and blinkFace eyelid mask build cleanly', () => {
   const shapes: EyeShape[] = [
-    'almond', 'round', 'sharp', 'heroic', 'fox', 'anime_large',
-    'narrow', 'sleepy', 'doll', 'cat', 'button', 'visor_glow',
+    'almond', 'round', 'sharp', 'anime_ps1', 'heroic', 'fox',
+    'sleepy', 'doll', 'droopy', 'wide', 'narrow', 'cat',
   ];
   const pupils: PupilStyle[] = [
-    'round', 'slit', 'wide', 'star', 'heart', 'diamond', 'cross', 'goat', 'glow_ring', 'void',
+    'round', 'slit', 'ring', 'cross', 'star', 'heart', 'diamond', 'goat', 'void', 'cyber',
   ];
   const highlights: EyeHighlightStyle[] = ['dual', 'anime_sparkle', 'soft', 'ring', 'none'];
 
@@ -550,7 +575,7 @@ test('Capes anchor snugly over shoulders with front clasps/yoke and zero detache
   }
 });
 
-test('All 11 top garments have anatomically fitted necklines/collars bound to head_primary/neck without capsule blow-out', () => {
+test('All 15 top garments have anatomically fitted necklines/collars bound to head_primary/neck without capsule blow-out', () => {
   const tops: TopGarment[] = [
     'tshirt',
     'tunic',
@@ -558,11 +583,15 @@ test('All 11 top garments have anatomically fitted necklines/collars bound to he
     'vest',
     'jacket',
     'hoodie',
+    'sweater',
+    'tank_top',
     'trench_coat',
     'armor_cuirass',
     'chainmail',
     'robe',
     'crop_top',
+    'dress_casual',
+    'dress_long',
   ];
   const base = getPresetById('humanoid-ps1').create();
   base.visual.atlasResolution = 64;
@@ -1359,7 +1388,7 @@ test('R6: Dorsal wings emit dedicated chest-parented wing bones, receive mesh sk
   }
 
   // Wingless preset must not emit wing bones
-  const scout = getPresetById('tactical-scout')!;
+  const scout = getPresetById('urban-scout-90s');
   const scoutAsset = buildCharacter(scout.create());
   assert.equal(scoutAsset.morphology.capabilities.hasWings, false);
   assert.equal(scoutAsset.skeleton.idToIndex['garment_wings/wing_l'], undefined);
@@ -1423,7 +1452,7 @@ test('R11: Portable binary GLB export preserves vertex AO, skinning, animations,
     };
 
     assert.equal(stdGltf.skins?.length, 1, 'Standard GLB must contain 1 skin');
-    assert.equal(stdGltf.animations?.length, 4, 'Standard GLB must contain 4 baked animations');
+    assert.equal(stdGltf.animations?.length, 5, 'Standard GLB must contain all 5 baked animations (including rest)');
     const stdAttrs = stdGltf.meshes?.[0]?.primitives?.[0]?.attributes ?? {};
     assert.notEqual(stdAttrs.POSITION, undefined, 'Mesh must have POSITION');
     assert.notEqual(stdAttrs.NORMAL, undefined, 'Mesh must have NORMAL');
@@ -1473,7 +1502,7 @@ test('R11: Portable binary GLB export preserves vertex AO, skinning, animations,
 
 test('R13: Non-biped body plans (centaur, arachnid, serpentine) build valid anatomy, adapted garments, and distinct gaits', () => {
   // 1. Round-trip switching via applyBodyPlan on a dressed humanoid
-  const baseDef = cloneCharacterDefinition(getPresetById('adventurer-ps1')!.create());
+  const baseDef = cloneCharacterDefinition(getPresetById('humanoid-ps1').create());
   baseDef.style.top = 'tunic';
   baseDef.style.bottom = 'pants';
   baseDef.style.footwear = 'boots';
@@ -1489,7 +1518,7 @@ test('R13: Non-biped body plans (centaur, arachnid, serpentine) build valid anat
     assert.equal(asset.validation.errorCount, 0, `${plan}: validation errorCount non-zero`);
     assert.equal(asset.validation.nonFiniteValues, 0, `${plan}: non-finite values found`);
     assert.equal(asset.validation.degenerateTriangles, 0, `${plan}: degenerate triangles found`);
-    assert.ok(asset.validation.maxSkinWeightError < 1e-4, `${plan}: excessive skin weight error (${asset.validation.maxSkinWeightError})`);
+    assert.ok(asset.validation.maxSkinWeightError <= LBS_WEIGHT_TOLERANCE, `${plan}: excessive skin weight error (${asset.validation.maxSkinWeightError})`);
     assert.ok(asset.validation.maxBoneInfluences <= 4, `${plan}: exceeded 4 bone influences`);
 
     if (plan === 'biped') {
@@ -1804,8 +1833,8 @@ test('Walk and run animations advance lifted legs forward (+Z) and push planted 
     ];
   };
 
-  // 1. Biped (Minotaur with cloven hooves) + Humanoid with beast paws + Centaur
-  for (const presetId of ['minotaur-guardian', 'centaur-warden'] as const) {
+  // 1. Biped (Minotaur with cloven hooves) + Centaur quadruped
+  for (const presetId of ['minotaur-guardian', 'centaur-ranger'] as const) {
     const def = getPresetById(presetId).create();
     def.visual.atlasResolution = 64;
     const asset = buildCharacter(def);
@@ -1863,5 +1892,721 @@ test('Walk and run animations advance lifted legs forward (+Z) and push planted 
     );
   }
 });
+
+test('P0 Integrity: strict preset lookup, full recipe enum/range validation without silent mutation, and slot-derived GLB material surface', () => {
+  // 1. Strict preset lookup rejects typos instead of falling back silently
+  assert.equal(findPresetById('centaur-warden'), undefined);
+  assert.equal(findPresetById('adventurer-ps1'), undefined);
+  assert.throws(() => getPresetById('centaur-warden'), /Preset desconhecido/i);
+  assert.throws(() => getPresetById('adventurer-ps1'), /Preset desconhecido/i);
+
+  // 2. Recipe validation catches invalid enums, ranges, and palette colors
+  const base = getPresetById('humanoid-ps1').create();
+  const badHeight = cloneCharacterDefinition(base);
+  badHeight.proportions.height = -2;
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badHeight)), /intervalo/i);
+
+  const badTop = cloneCharacterDefinition(base);
+  (badTop.style as unknown as Record<string, unknown>).top = 'spacesuit_invalid';
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badTop)), /style\.top/i);
+
+  const badColor = cloneCharacterDefinition(base);
+  badColor.visual.palette.skin = 'not-a-hex';
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badColor)), /palette\.skin/i);
+
+  // 3. Recipe validation does NOT silently mutate explicit bovine fields (geometry/UI enforces locks)
+  const mino = getPresetById('minotaur-guardian').create();
+  mino.facial.hairStyle = 'spiky_jrpg';
+  mino.style.faceMask = 'urban_mask';
+  const parsedMino = parseAndValidateRecipeJson(JSON.stringify(mino));
+  assert.equal(parsedMino.facial.hairStyle, 'spiky_jrpg', 'Validator must not silently mutate explicit hairStyle');
+  assert.equal(parsedMino.style.faceMask, 'urban_mask', 'Validator must not silently mutate explicit faceMask');
+
+  // 4. buildCharacter keeps returned definition.visual.topologyDetail synchronized with modelingTier
+  const tierTest = getPresetById('humanoid-ps1').create();
+  tierTest.visual.modelingTier = 'retro-hd';
+  tierTest.visual.topologyDetail = 'low';
+  tierTest.visual.atlasResolution = 64;
+  const builtTier = buildCharacter(tierTest);
+  assert.equal(builtTier.definition.visual.topologyDetail, MODELING_TIERS['retro-hd'].topologyDetail);
+
+  // 5. Export material surface derives roughness/metalness from active recipe material slots
+  const minoAsset = buildCharacter(getPresetById('minotaur-guardian').create());
+  const minoSurface = resolveExportMaterialSurface(minoAsset);
+  assert.equal(minoSurface.source, 'recipe-slots', 'Minotaur with golden armor slot materials must derive surface from slots');
+  assert.ok(minoSurface.metalness > 0.3, `Expected metallic export surface for minotaur armor, got ${minoSurface.metalness}`);
+  assert.ok(minoSurface.roughness < 0.7, `Expected smoother export surface for minotaur armor, got ${minoSurface.roughness}`);
+});
+
+test('P1 Morphology: parametric headsTall archetypes (2.8 to 9.0 heads) scale head-to-body ratio monotonically with zero errors', () => {
+  const base = getPresetById('humanoid-ps1').create();
+  base.visual.atlasResolution = 64;
+  let prevRatio = 0;
+
+  for (const arch of HEAD_PROPORTION_ARCHETYPES) {
+    const def = cloneCharacterDefinition(base);
+    Object.assign(def.proportions, arch.patch);
+    const asset = buildCharacter(def);
+    assert.equal(asset.validation.errorCount, 0, `${arch.id}: validation errors ${JSON.stringify(asset.validation.issues)}`);
+    assert.ok(asset.validation.passed, `${arch.id}: validation must pass`);
+    assert.ok(
+      Math.abs(asset.mesh.boundsMin[1]) < 0.04,
+      `${arch.id}: feet should stay grounded near y=0 (got ${asset.mesh.boundsMin[1].toFixed(4)})`,
+    );
+    const ratio = asset.morphology.metrics.effectiveHeadsTall;
+    assert.ok(
+      ratio > prevRatio,
+      `${arch.id}: effectiveHeadsTall (${ratio}) must strictly exceed previous archetype (${prevRatio})`,
+    );
+    prevRatio = ratio;
+  }
+
+  // Verify curated presets reflect their canonical Dossier head scales
+  const chibi = buildCharacter(getPresetById('chibi-hero').create());
+  assert.ok(
+    chibi.morphology.metrics.effectiveHeadsTall < 3.6,
+    `chibi-hero should measure as true chibi (<3.6 heads), got ${chibi.morphology.metrics.effectiveHeadsTall}`,
+  );
+  const knight = buildCharacter(getPresetById('heroic-knight').create());
+  assert.ok(
+    knight.morphology.metrics.effectiveHeadsTall >= 7.8,
+    `heroic-knight should measure as heroic (>=7.8 heads), got ${knight.morphology.metrics.effectiveHeadsTall}`,
+  );
+});
+
+test('P1 PRNG & Retro Dither: sfc32 determinism/uniformity and Bayer 4x4 vs PS1 GPU HW 4x4 RGB555 matrices', () => {
+  // 1. sfc32 determinism & namespace isolation (Dossier §15)
+  const s1 = createSfc32Stream('RC-A7K4M2', 'textures', 'atlas_main', 'grain');
+  const s2 = createSfc32Stream('RC-A7K4M2', 'textures', 'atlas_main', 'grain');
+  const sOther = createSfc32Stream('RC-A7K4M2', 'textures', 'atlas_main', 'weave');
+
+  let sum = 0;
+  const N = 4000;
+  for (let i = 0; i < N; i++) {
+    const a = s1.next();
+    const b = s2.next();
+    assert.equal(a, b, 'sfc32 must be strictly deterministic');
+    assert.ok(a >= 0 && a < 1, `sfc32 output out of [0,1): ${a}`);
+    sum += a;
+  }
+  const mean = sum / N;
+  assert.ok(Math.abs(mean - 0.5) < 0.03, `sfc32 mean should be close to 0.5, got ${mean.toFixed(4)}`);
+  assert.notEqual(s1.seedInt, sOther.seedInt, 'Distinct purpose must produce distinct sfc32 stream');
+
+  // 2. Bayer 4x4 & PS1 GPU HW 4x4 matrix invariants (Dossier §13)
+  const bayerVals = BAYER_4X4_MATRIX.flat();
+  assert.equal(new Set(bayerVals).size, 16, 'Bayer 4x4 must contain all 16 unique values 0..15');
+
+  const ps1Vals = PS1_HW_DITHER_4X4_MATRIX.flat();
+  assert.equal(ps1Vals.length, 16);
+  assert.equal(Math.min(...ps1Vals), -4, 'PS1 HW dither min offset must be -4');
+  assert.equal(Math.max(...ps1Vals), 3, 'PS1 HW dither max offset must be +3');
+  assert.equal(
+    ps1Vals.reduce((acc, v) => acc + v, 0),
+    -8,
+    'PS1 HW 4x4 table sum must be -8 (-0.5 LSB average)',
+  );
+
+  // 3. RGB555 quantization produces exact 5-bit multiples (0..31 / 31)
+  for (const mode of ['bayer4x4', 'ps1_hw4x4', null] as const) {
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        if (mode) {
+          const off = evaluateDitherOffset(x, y, mode);
+          assert.ok(Math.abs(off) <= 0.02, `Dither offset out of safe LSB band: ${off}`);
+        }
+        const q = quantizeRgb555Channel(0.47, x, y, mode);
+        const step = Math.round(q * 31);
+        assert.ok(Math.abs(q - step / 31) < 1e-6, `Quantized channel must be exact 1/31 step, got ${q}`);
+        assert.ok(q >= 0 && q <= 1);
+      }
+    }
+  }
+});
+
+test('P1 glTF 2.0 Structural Check: binary GLB accessors, JOINTS_0 bounds, WEIGHTS_0 normalization, and 5 clips match manifest', async () => {
+  const prevFileReader = (globalThis as unknown as { FileReader?: unknown }).FileReader;
+  if (typeof prevFileReader === 'undefined') {
+    class NodeFileReader {
+      result: ArrayBuffer | null = null;
+      onloadend: (() => void) | null = null;
+      onerror: ((err: unknown) => void) | null = null;
+      readAsArrayBuffer(blob: Blob) {
+        blob
+          .arrayBuffer()
+          .then((buf) => {
+            this.result = buf;
+            this.onloadend?.();
+          })
+          .catch((err) => this.onerror?.(err));
+      }
+    }
+    (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReader;
+  }
+
+  try {
+    const asset = buildCharacter(getPresetById('minotaur-guardian').create());
+    const glb = await buildGlbArrayBuffer(asset, { materialMode: 'standard', embedTexture: false });
+    const dv = new DataView(glb);
+    const jsonLen = dv.getUint32(12, true);
+    const json = JSON.parse(new TextDecoder().decode(new Uint8Array(glb, 20, jsonLen))) as {
+      accessors: Array<{ bufferView: number; byteOffset?: number; componentType: number; count: number; type: string }>;
+      bufferViews: Array<{ byteOffset?: number; byteLength: number }>;
+      meshes: Array<{ primitives: Array<{ attributes: Record<string, number> }> }>;
+      skins: Array<{ joints: number[] }>;
+      nodes: Array<{ name?: string }>;
+      animations: Array<{ name: string; channels: Array<{ target: { node: number } }>; samplers: unknown[] }>;
+    };
+
+    const binHeaderOffset = 20 + jsonLen;
+    assert.equal(dv.getUint32(binHeaderOffset + 4, true), 0x004e4942, 'Second GLB chunk must be BIN');
+    const binOffset = binHeaderOffset + 8;
+
+    const primAttrs = json.meshes[0].primitives[0].attributes;
+    const jointCount = json.skins[0].joints.length;
+
+    // Validate JOINTS_0 indices strictly < jointCount
+    const jAcc = json.accessors[primAttrs.JOINTS_0];
+    const jView = json.bufferViews[jAcc.bufferView];
+    const jByteStart = binOffset + (jView.byteOffset ?? 0) + (jAcc.byteOffset ?? 0);
+    const jointsArr =
+      jAcc.componentType === 5121
+        ? new Uint8Array(glb, jByteStart, jAcc.count * 4)
+        : new Uint16Array(glb, jByteStart, jAcc.count * 4);
+    for (let i = 0; i < jointsArr.length; i++) {
+      assert.ok(jointsArr[i] < jointCount, `GLB JOINTS_0[${i}]=${jointsArr[i]} out of bounds (<${jointCount})`);
+    }
+
+    // Validate WEIGHTS_0 sum = 1 ± LBS_WEIGHT_TOLERANCE
+    const wAcc = json.accessors[primAttrs.WEIGHTS_0];
+    const wView = json.bufferViews[wAcc.bufferView];
+    const wByteStart = binOffset + (wView.byteOffset ?? 0) + (wAcc.byteOffset ?? 0);
+    const weightsArr = new Float32Array(glb, wByteStart, wAcc.count * 4);
+    for (let v = 0; v < wAcc.count; v++) {
+      const sum =
+        weightsArr[v * 4] + weightsArr[v * 4 + 1] + weightsArr[v * 4 + 2] + weightsArr[v * 4 + 3];
+      assert.ok(
+        Math.abs(sum - 1) <= LBS_WEIGHT_TOLERANCE,
+        `GLB WEIGHTS_0 vertex ${v} sum=${sum} exceeds tolerance ${LBS_WEIGHT_TOLERANCE}`,
+      );
+    }
+
+    // Validate all 5 animation clips present & targeting valid node indices
+    const animNames = new Set(json.animations.map((a) => a.name));
+    for (const clip of Object.values(asset.clips)) {
+      assert.ok(animNames.has(clip.id), `GLB missing expected animation clip "${clip.id}"`);
+    }
+    for (const anim of json.animations) {
+      assert.ok(anim.channels.length > 0 && anim.samplers.length > 0, `Animation "${anim.name}" has empty channels`);
+      for (const ch of anim.channels) {
+        assert.ok(
+          ch.target.node >= 0 && ch.target.node < json.nodes.length,
+          `Animation "${anim.name}" targets invalid node index ${ch.target.node}`,
+        );
+      }
+    }
+  } finally {
+    if (typeof prevFileReader === 'undefined') {
+      delete (globalThis as unknown as { FileReader?: unknown }).FileReader;
+    }
+  }
+});
+
+test('P2 Budget Enforcement: all 14 curated presets pass ps1-authentic (<=2200), n64-dreamcast (<=5500), and retro-hd (<=12000)', () => {
+  const tiers: ModelingTierId[] = ['ps1-authentic', 'n64-dreamcast', 'retro-hd'];
+  for (const preset of CHARACTER_PRESETS) {
+    for (const tierId of tiers) {
+      const def = preset.create('RC-P2BUDG');
+      def.visual.modelingTier = tierId;
+      const asset = buildCharacter(def);
+      const maxBudget = MODELING_TIERS[tierId].triangleBudgetMax;
+      assert.ok(
+        asset.mesh.triangleCount <= maxBudget,
+        `Preset "${preset.id}" in tier "${tierId}" exceeded budget: ${asset.mesh.triangleCount} > ${maxBudget}`,
+      );
+    }
+  }
+});
+
+test('P2 Console Mipmaps & Atlas LOD Manifest (Dossier §23.1–23.2): PS1/cutouts disable mipmaps, N64/DC enable trilinear, manifest exports LOD tiers', () => {
+  // PS1 authentic keeps mipmaps OFF & nearest/nearest
+  const ps1Cfg = resolveAtlasFilterConfig(RENDER_PROFILES['ps1-authentic'].shader, false);
+  assert.equal(ps1Cfg.generateMipmaps, false);
+  assert.equal(ps1Cfg.magFilter, 'nearest');
+  assert.equal(ps1Cfg.minFilter, 'nearest');
+  assert.equal(ps1Cfg.anisotropy, 1);
+
+  // Clean gate / N64 linear enables trilinear mipmaps on opaque characters
+  const cleanCfg = resolveAtlasFilterConfig(RENDER_PROFILES['clean-gate'].shader, false);
+  assert.equal(cleanCfg.generateMipmaps, true);
+  assert.equal(cleanCfg.magFilter, 'linear');
+  assert.equal(cleanCfg.minFilter, 'linear_mipmap_linear');
+
+  // Alpha-cutout skeletons ALWAYS force mipmaps OFF per Dossier §23.2 #5
+  const cutoutCfg = resolveAtlasFilterConfig(RENDER_PROFILES['clean-gate'].shader, true);
+  assert.equal(cutoutCfg.generateMipmaps, false);
+  assert.equal(cutoutCfg.minFilter, 'linear');
+
+  // Atlas LOD chain & derived texel density
+  const lod256 = computeAtlasLodSpec(256, 1.76, false);
+  assert.equal(lod256.recommendedPaddingPx, 2);
+  assert.deepEqual(
+    lod256.tiers.map((t) => t.resolution),
+    [256, 128, 64],
+  );
+  assert.ok(lod256.estimatedTexelsPerMeter >= 120 && lod256.estimatedTexelsPerMeter <= 180);
+
+  const lod512Mips = computeAtlasLodSpec(512, 1.76, true);
+  assert.equal(lod512Mips.recommendedPaddingPx, 8);
+  assert.deepEqual(
+    lod512Mips.tiers.map((t) => t.resolution),
+    [512, 256, 128],
+  );
+
+  // Manifest payload check on skeleton (alpha cutout) vs adventurer
+  const skelAsset = buildCharacter(getPresetById('skeleton-ps1').create('RC-SKEL'));
+  const skelManifest = buildShaderManifest(skelAsset);
+  assert.equal(skelManifest.textureAtlas.alphaMode, 'MASK');
+  assert.equal(skelManifest.textureAtlas.mipmaps, false);
+  assert.equal(skelManifest.textureAtlas.lod.tiers.length, 3);
+  assert.ok(skelManifest.character.effectiveHeadsTall > 5);
+});
+
+test('P2 Era Style Presets (§21) & Shader Validation: all 17 era styles produce valid recipes and respect palette lock', () => {
+  assert.equal(ERA_STYLE_PRESETS.length, 17);
+  for (const style of ERA_STYLE_PRESETS) {
+    const draft = getPresetById('humanoid-ps1').create('RC-ERA21');
+    const origSkin = draft.visual.palette.skin;
+    const origCloth = draft.visual.palette.primaryCloth;
+
+    // 1. Respect palette lock when applyPalette: false
+    applyEraStyleToDraft(draft, style.id, { applyPalette: false, applyHeadsTall: false });
+    assert.equal(draft.visual.palette.primaryCloth, origCloth, `Palette lock violated on ${style.id}`);
+    assert.equal(draft.visual.palette.skin, origSkin);
+
+    // 2. Full application passes strict recipe validation & builds cleanly
+    applyEraStyleToDraft(draft, style.id, { applyPalette: true, applyHeadsTall: true });
+    const parsed = parseAndValidateRecipeJson(JSON.stringify(draft));
+    assert.equal(parsed.visual.atlasResolution, style.atlasResolution);
+    assert.equal(parsed.proportions.headsTall, style.suggestedHeadsTall);
+    assert.equal(Boolean(parsed.visual.shader.celShading), Boolean(style.shader.celShading));
+  }
+
+  // Invalid optional shader params rejected by validator
+  const badMip = getPresetById('humanoid-ps1').create();
+  (badMip.visual.shader as unknown as Record<string, unknown>).mipmaps = 'yes';
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badMip)), /mipmaps/i);
+
+  const badFogNear = getPresetById('humanoid-ps1').create();
+  badFogNear.visual.shader.fogNear = 99;
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badFogNear)), /fogNear/i);
+
+  const badCelOutline = getPresetById('humanoid-ps1').create();
+  badCelOutline.visual.shader.celOutlineWidth = 0.5;
+  assert.throws(() => parseAndValidateRecipeJson(JSON.stringify(badCelOutline)), /celOutlineWidth/i);
+});
+
+test('Garment clavicle envelope, tunic/skirt drape rig, snug waist/belt fit, and equine/bovine head accessory adaptation', () => {
+  // 1. Chainmail / Tunic over pants receives auxiliary skirt drape bones & zero severe pose collisions
+  const chainDef = getPresetById('humanoid-ps1').create('RC-CHAIN-FIT');
+  chainDef.visual.atlasResolution = 64;
+  chainDef.style.top = 'chainmail';
+  chainDef.style.bottom = 'pants';
+  chainDef.style.belt = 'leather_belt';
+  chainDef.style.cape = 'shoulder_mantle';
+  chainDef.style.neckwear = 'necklace';
+  chainDef.proportions.musculature = 0.88;
+  const chainAsset = buildCharacter(chainDef);
+  assert.ok(
+    chainAsset.skeleton.bones.some((b) => b.id === 'garment_skirt/front'),
+    'Chainmail/tunic over pants must include auxiliary skirt drape bones',
+  );
+  assert.equal(chainAsset.validation.poseCollision.severeConflictCount, 0);
+
+  // 2. Narrow waist + wide hips with skirt & belt hugs the waist instead of creating a hula-hoop gap
+  const waistDef = getPresetById('humanoid-ps1').create('RC-WAIST-FIT');
+  waistDef.visual.atlasResolution = 64;
+  waistDef.proportions.waistWidth = 0.72;
+  waistDef.proportions.hipWidth = 1.28;
+  waistDef.style.top = 'tshirt';
+  waistDef.style.bottom = 'skirt_short';
+  waistDef.style.belt = 'leather_belt';
+  const waistAsset = buildCharacter(waistDef);
+  const beltPart = waistAsset.mesh.parts.find((p) => p.id.startsWith('accessory_belt_'));
+  assert.ok(beltPart, 'Expected belt part');
+  const waistPelvisY = waistAsset.morphology.metrics.pelvisY;
+  const waistTorsoH = waistAsset.morphology.metrics.torsoTopY - waistPelvisY;
+  const waistBeltY = waistPelvisY + waistTorsoH * 0.2;
+  let maxMidBeltX = 0;
+  let maxAllBeltX = 0;
+  for (let v = beltPart.vertexStart; v < beltPart.vertexStart + beltPart.vertexCount; v++) {
+    const x = Math.abs(waistAsset.mesh.positions[v * 3]);
+    const y = waistAsset.mesh.positions[v * 3 + 1];
+    if (x > maxAllBeltX) maxAllBeltX = x;
+    if (Math.abs(y - waistBeltY) < 0.012 && x > maxMidBeltX) maxMidBeltX = x;
+  }
+  // With waistWidth=0.72 (~0.088 m) and hipWidth=1.28 (~0.173 m), belt midline must hug the waist (< 0.145 m)
+  assert.ok(
+    maxMidBeltX > 0.08 && maxMidBeltX < 0.145 && maxAllBeltX < 0.162,
+    `Expected belt to hug narrow waist (mid < 0.145 m, all < 0.162 m), got mid=${maxMidBeltX.toFixed(4)}, all=${maxAllBeltX.toFixed(4)}`,
+  );
+
+  // 3. Centaur / Equine / Bovine head adapts eyewear, earrings, and open_helm to high orbital & ear sockets
+  const centaurDef = getPresetById('minotaur-guardian').create('RC-CENTAUR-HEAD');
+  applyBodyPlan(centaurDef, 'centaur');
+  centaurDef.visual.atlasResolution = 64;
+  centaurDef.facial.headFamily = 'bovine';
+  centaurDef.style.helmet = 'open_helm';
+  centaurDef.style.eyewear = 'glasses_round';
+  centaurDef.style.earrings = 'hoops';
+  const centaurAsset = buildCharacter(centaurDef);
+  assert.equal(centaurAsset.validation.errorCount, 0);
+
+  const hY = centaurAsset.morphology.metrics.headCenterY;
+  const hRy = centaurAsset.morphology.metrics.headRadiusY;
+  const eyePart = centaurAsset.mesh.parts.find((p) => p.id.startsWith('accessory_eyewear_'));
+  const earPart = centaurAsset.mesh.parts.find((p) => p.id.startsWith('accessory_earrings_'));
+  assert.ok(eyePart && earPart, 'Expected eyewear and earrings parts on bovine head');
+
+  let sumEyeY = 0;
+  let countEye = 0;
+  for (let v = eyePart.vertexStart; v < eyePart.vertexStart + eyePart.vertexCount; v++) {
+    sumEyeY += centaurAsset.mesh.positions[v * 3 + 1];
+    countEye++;
+  }
+  const avgEyeY = sumEyeY / Math.max(1, countEye);
+  assert.ok(
+    avgEyeY > hY + hRy * 0.15,
+    `Expected bovine eyewear above snout at high orbital plane (> ${(hY + hRy * 0.15).toFixed(3)}), got ${avgEyeY.toFixed(3)}`,
+  );
+
+  let sumEarY = 0;
+  let countEar = 0;
+  for (let v = earPart.vertexStart; v < earPart.vertexStart + earPart.vertexCount; v++) {
+    sumEarY += centaurAsset.mesh.positions[v * 3 + 1];
+    countEar++;
+  }
+  const avgEarY = sumEarY / Math.max(1, countEar);
+  assert.ok(
+    avgEarY > hY + hRy * 0.08,
+    `Expected bovine earrings anchored to high ear pinnae (> ${(hY + hRy * 0.08).toFixed(3)}), got ${avgEarY.toFixed(3)}`,
+  );
+});
+
+test('Onda 3 (P3): randomizeCharacter covers full schema parameters and respects category locks', () => {
+  const base = getPresetById('humanoid-ps1').create('RC-BASE-O3');
+  const seenLegStyles = new Set<string>();
+  const seenFootTypes = new Set<string>();
+  const seenExpressions = new Set<string>();
+  const seenWalkPaces = new Set<string>();
+  let minHeight = Infinity;
+  let maxHeight = -Infinity;
+  let sawMultiToneHair = false;
+
+  for (let i = 1; i <= 40; i++) {
+    const rnd = randomizeCharacter(base, i);
+    if (rnd.style.legStyle) seenLegStyles.add(rnd.style.legStyle);
+    if (rnd.proportions.footType) seenFootTypes.add(rnd.proportions.footType);
+    if (rnd.facial.expression) seenExpressions.add(rnd.facial.expression);
+    if (rnd.proportions.walkPace) seenWalkPaces.add(rnd.proportions.walkPace);
+    if (rnd.proportions.height < minHeight) minHeight = rnd.proportions.height;
+    if (rnd.proportions.height > maxHeight) maxHeight = rnd.proportions.height;
+    if (rnd.facial.hairColor?.secondary || rnd.facial.hairColor?.tip) {
+      sawMultiToneHair = true;
+    }
+    const validated = parseAndValidateRecipeJson(JSON.stringify(rnd));
+    assert.equal(validated.seed, rnd.seed);
+  }
+
+  assert.ok(seenLegStyles.size >= 2, `Expected multiple legStyle values, got ${[...seenLegStyles].join(', ')}`);
+  assert.ok(seenFootTypes.size >= 4, `Expected diverse footType values, got ${[...seenFootTypes].join(', ')}`);
+  assert.ok(seenExpressions.size >= 5, `Expected diverse facial expressions, got ${[...seenExpressions].join(', ')}`);
+  assert.ok(seenWalkPaces.size >= 3, `Expected diverse walkPace values, got ${[...seenWalkPaces].join(', ')}`);
+  assert.ok(maxHeight - minHeight > 0.7, `Expected height span across [1.05..2.35], got [${minHeight}, ${maxHeight}]`);
+  assert.ok(sawMultiToneHair, 'Expected randomizeCharacter to populate multi-tone hairColor');
+
+  const lockedSet = new Set<string>(['group.body', 'group.palette']);
+  const lockedRnd = randomizeCharacter(base, 77, lockedSet);
+  assert.deepEqual(lockedRnd.proportions, base.proportions, 'group.body lock must preserve proportions');
+  assert.deepEqual(lockedRnd.visual.palette, base.visual.palette, 'group.palette lock must preserve palette');
+});
+
+test('Onda 3 (P3): OoT 8x4 facial expression 1-byte encoder and procedural atlas expression rendering', () => {
+  const expressions: FaceExpressionId[] = [
+    'neutral',
+    'happy',
+    'angry',
+    'surprised',
+    'sad',
+    'wink',
+    'shock',
+    'determined',
+  ];
+  const seenCodes = new Set<number>();
+  const seenAtlasHashes = new Set<string>();
+
+  for (const expr of expressions) {
+    const def = getPresetById('humanoid-ps1').create('RC-OOT-FACE');
+    def.visual.atlasResolution = 64;
+    def.facial.expression = expr;
+    const spec = encodeOotFaceExpression(def.facial);
+    assert.equal(spec.byte, ((spec.eyeIndex & 0x0f) << 4) | (spec.mouthIndex & 0x0f));
+    assert.match(spec.hex, /^0x[0-9A-F]{2}$/);
+    seenCodes.add(spec.byte);
+
+    const asset = buildCharacter(def);
+    seenAtlasHashes.add(asset.atlas.hash);
+  }
+
+  assert.equal(seenCodes.size, expressions.length, 'Each named OoT expression must map to a distinct 1-byte code');
+  assert.ok(seenAtlasHashes.size >= 7, `Expected distinct procedural face atlas hashes, got ${seenAtlasHashes.size}`);
+});
+
+test('Onda 3 (P3): 24fps walk cadence presets, 2-bone analytical leg IK, idle collision audit, and CraftSuite export slug', () => {
+  assert.equal(WALK_CYCLE_24FPS.brisk.framesPerCycle, 16);
+  assert.equal(WALK_CYCLE_24FPS.normal.framesPerCycle, 24);
+  assert.equal(WALK_CYCLE_24FPS.slow.framesPerCycle, 32);
+  assert.equal(WALK_CYCLE_24FPS.tired.framesPerCycle, 40);
+  assert.equal(WALK_CYCLE_24FPS.keyPosesPerStep, 4);
+  assert.equal(resolveWalkCycleSpec('normal').framesPerCycle, 24);
+
+  const briskDef = getPresetById('humanoid-ps1').create();
+  briskDef.seed = 'RC-PACE';
+  briskDef.visual.atlasResolution = 64;
+  briskDef.proportions.walkPace = 'brisk';
+  const briskAsset = buildCharacter(briskDef);
+
+  const slowDef = getPresetById('humanoid-ps1').create();
+  slowDef.seed = 'RC-PACE';
+  slowDef.visual.atlasResolution = 64;
+  slowDef.proportions.walkPace = 'slow';
+  const slowAsset = buildCharacter(slowDef);
+
+  assert.ok(
+    Math.abs(briskAsset.clips.walk.duration - 16 / 24) < 0.01,
+    `Expected brisk walk duration ~0.667s, got ${briskAsset.clips.walk.duration}`,
+  );
+  assert.ok(
+    Math.abs(slowAsset.clips.walk.duration - 32 / 24) < 0.01,
+    `Expected slow walk duration ~1.333s, got ${slowAsset.clips.walk.duration}`,
+  );
+  assert.ok(slowAsset.clips.run.duration > briskAsset.clips.run.duration);
+
+  const ikSolution = solveTwoBoneLegIK(0.42, 0.40, 0.72, -0.1);
+  assert.ok(ikSolution.kneeBend > 0.2, `Expected positive knee flexion when targetReach < L1+L2, got ${ikSolution.kneeBend}`);
+  assert.ok(Number.isFinite(ikSolution.thighPitch) && Number.isFinite(ikSolution.ankleFlatPitch));
+
+  assert.ok(
+    briskAsset.validation.poseCollision?.evaluatedClips.includes('idle') &&
+      briskAsset.validation.poseCollision?.evaluatedClips.length === 5 &&
+      (briskAsset.validation.poseCollision?.sampledFrames ?? 0) >= 9,
+    `Expected 5 clips including idle and >= 9 sampledFrames, got ${briskAsset.validation.poseCollision?.sampledFrames}`,
+  );
+
+  const slug = formatCraftSuiteSlug(briskAsset);
+  assert.equal(slug, 'retrocraft-biped-humanoid-ps1-rc-pace');
+});
+
+test('R15: 3-tier Geometric LOD chain (LOD0 > LOD1 > LOD2) shares skeleton and UV atlas with normalized LBS weights across all 14 presets', () => {
+  for (const preset of CHARACTER_PRESETS) {
+    const def = preset.create('RC-R15-LOD');
+    def.visual.atlasResolution = 64;
+    const asset = buildCharacter(def);
+    assert.ok(asset.geometryLods, `${preset.id}: expected geometryLods on BuiltCharacterAsset`);
+    const { lod0, lod1, lod2 } = asset.geometryLods!;
+
+    assert.strictEqual(lod0, asset.mesh, `${preset.id}: lod0 must equal base asset.mesh`);
+    assert.ok(
+      lod0.triangleCount > lod1.triangleCount && lod1.triangleCount > lod2.triangleCount,
+      `${preset.id}: expected strictly descending triangle counts LOD0 (${lod0.triangleCount}) > LOD1 (${lod1.triangleCount}) > LOD2 (${lod2.triangleCount})`,
+    );
+    assert.equal(
+      lod1.parts.length,
+      lod0.parts.length,
+      `${preset.id}: LOD1 must preserve all ${lod0.parts.length} submesh parts`,
+    );
+    assert.equal(
+      lod2.parts.length,
+      lod0.parts.length,
+      `${preset.id}: LOD2 must preserve all ${lod0.parts.length} submesh parts`,
+    );
+
+    // Validate LOD1 and LOD2 meshes against the shared CompiledSkeleton
+    for (const [label, lodMesh] of [
+      ['LOD1', lod1],
+      ['LOD2', lod2],
+    ] as const) {
+      const report = validateBuiltAsset(
+        lodMesh,
+        asset.skeleton,
+        asset.morphology,
+        asset.profile,
+        asset.modelingTier,
+      );
+      assert.equal(report.errorCount, 0, `${preset.id} ${label} validation errors: ${JSON.stringify(report.issues)}`);
+      assert.equal(report.nonFiniteValues, 0, `${preset.id} ${label} has non-finite values`);
+      assert.ok(report.maxSkinWeightError <= LBS_WEIGHT_TOLERANCE, `${preset.id} ${label} LBS weight error ${report.maxSkinWeightError}`);
+    }
+
+    const manifest = buildShaderManifest(asset);
+    assert.equal(manifest.geometryLod.lod0Triangles, lod0.triangleCount);
+    assert.equal(manifest.geometryLod.lod1Triangles, lod1.triangleCount);
+    assert.equal(manifest.geometryLod.lod2Triangles, lod2.triangleCount);
+    assert.equal(manifest.geometryLod.tiers.length, 3);
+  }
+});
+
+test('R14: In-repo glTF 2.0 binary conformance validator and Three.js GLTFLoader round-trip verification across body plans and material modes', async () => {
+  const prevFileReader = (globalThis as unknown as { FileReader?: unknown }).FileReader;
+  if (typeof prevFileReader === 'undefined') {
+    class NodeFileReaderPolyfill {
+      public result: ArrayBuffer | string | null = null;
+      public onloadend: (() => void) | null = null;
+      public onload: (() => void) | null = null;
+      public onerror: ((err: unknown) => void) | null = null;
+      public readAsArrayBuffer(blob: Blob): void {
+        blob
+          .arrayBuffer()
+          .then((buf) => {
+            this.result = buf;
+            if (this.onload) this.onload();
+            if (this.onloadend) this.onloadend();
+          })
+          .catch((err) => {
+            if (this.onerror) this.onerror(err);
+          });
+      }
+      public readAsDataURL(blob: Blob): void {
+        blob
+          .arrayBuffer()
+          .then((buf) => {
+            const b64 = Buffer.from(buf).toString('base64');
+            this.result = `data:${blob.type || 'application/octet-stream'};base64,${b64}`;
+            if (this.onload) this.onload();
+            if (this.onloadend) this.onloadend();
+          })
+          .catch((err) => {
+            if (this.onerror) this.onerror(err);
+          });
+      }
+    }
+    (globalThis as unknown as { FileReader: unknown }).FileReader = NodeFileReaderPolyfill;
+  }
+
+  try {
+    const cases: Array<{
+      label: string;
+      buildDef: () => ReturnType<typeof CHARACTER_PRESETS[0]['create']>;
+      materialMode: 'standard' | 'unlit';
+      lodLevel?: 0 | 1 | 2;
+    }> = [
+      {
+        label: 'biped-standard-lod0',
+        buildDef: () => {
+          const d = getPresetById('humanoid-ps1').create('RC-R14-BIP');
+          d.visual.atlasResolution = 64;
+          return d;
+        },
+        materialMode: 'standard',
+        lodLevel: 0,
+      },
+      {
+        label: 'biped-unlit-lod1',
+        buildDef: () => {
+          const d = getPresetById('skeleton-ps1').create('RC-R14-UNLIT');
+          d.visual.atlasResolution = 64;
+          return d;
+        },
+        materialMode: 'unlit',
+        lodLevel: 1,
+      },
+      {
+        label: 'centaur-standard-lod0',
+        buildDef: () => {
+          const d = getPresetById('minotaur-guardian').create('RC-R14-CEN');
+          applyBodyPlan(d, 'centaur');
+          d.visual.atlasResolution = 64;
+          return d;
+        },
+        materialMode: 'standard',
+        lodLevel: 0,
+      },
+      {
+        label: 'arachnid-standard-lod2',
+        buildDef: () => {
+          const d = getPresetById('arachnid-weaver').create('RC-R14-ARA');
+          applyBodyPlan(d, 'arachnid');
+          d.visual.atlasResolution = 64;
+          return d;
+        },
+        materialMode: 'standard',
+        lodLevel: 2,
+      },
+      {
+        label: 'serpentine-unlit-lod0',
+        buildDef: () => {
+          const d = getPresetById('serpent-naga').create('RC-R14-SER');
+          applyBodyPlan(d, 'serpentine');
+          d.visual.atlasResolution = 64;
+          return d;
+        },
+        materialMode: 'unlit',
+        lodLevel: 0,
+      },
+    ];
+
+    for (const c of cases) {
+      const asset = buildCharacter(c.buildDef());
+      const glb = await buildGlbArrayBuffer(asset, {
+        materialMode: c.materialMode,
+        embedTexture: false,
+        lodLevel: c.lodLevel ?? 0,
+      });
+
+      // 1. Binary GLB 2.0 structural & mathematical conformance validation
+      const validation = validateGlbBinary(glb);
+      assert.equal(
+        validation.valid,
+        true,
+        `${c.label} failed GLB conformance validation: ${validation.errors.join('; ')}`,
+      );
+      assert.equal(validation.stats.jointCount, asset.skeleton.bones.length, `${c.label}: jointCount mismatch`);
+      assert.equal(validation.stats.socketNodeCount, asset.morphology.sockets.length, `${c.label}: socketNodeCount mismatch`);
+      assert.ok(validation.stats.maxWeightSumError <= LBS_WEIGHT_TOLERANCE * 2, `${c.label}: WEIGHTS_0 error ${validation.stats.maxWeightSumError}`);
+      assert.ok(validation.stats.minIbmDeterminant > 0.1, `${c.label}: min IBM determinant ${validation.stats.minIbmDeterminant}`);
+      if (c.materialMode === 'unlit') {
+        assert.ok(validation.stats.extensionsUsed.includes('KHR_materials_unlit'), `${c.label}: missing KHR_materials_unlit`);
+      }
+
+      // 2. Three.js GLTFLoader round-trip reconstruction & AnimationMixer evaluation
+      const roundTrip = await roundTripGlbWithThreeLoader(glb);
+      assert.equal(
+        roundTrip.passed,
+        true,
+        `${c.label} failed GLTFLoader round-trip: ${roundTrip.errors.join('; ')}`,
+      );
+      assert.equal(roundTrip.skinnedMeshCount, 1, `${c.label}: expected 1 SkinnedMesh`);
+      assert.equal(roundTrip.boneCount, asset.skeleton.bones.length, `${c.label}: round-trip boneCount mismatch`);
+      assert.equal(roundTrip.socketNodeCount, asset.morphology.sockets.length, `${c.label}: round-trip socketNodeCount mismatch`);
+      const expectedLodMesh =
+        c.lodLevel === 1
+          ? asset.geometryLods!.lod1
+          : c.lodLevel === 2
+            ? asset.geometryLods!.lod2
+            : asset.geometryLods!.lod0;
+      assert.equal(roundTrip.triangleCount, expectedLodMesh.triangleCount, `${c.label}: round-trip triangleCount mismatch`);
+      assert.equal(roundTrip.retrocraftExtras?.seed, asset.definition.seed, `${c.label}: retrocraft.seed mismatch`);
+      assert.equal(roundTrip.retrocraftExtras?.lodLevel, c.lodLevel ?? 0, `${c.label}: retrocraft.lodLevel mismatch`);
+    }
+  } finally {
+    if (typeof prevFileReader === 'undefined') {
+      delete (globalThis as unknown as { FileReader?: unknown }).FileReader;
+    }
+  }
+});
+
+
+
+
 
 

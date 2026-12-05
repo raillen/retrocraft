@@ -149,6 +149,7 @@ export function createTailNode(): AnatomyNode {
 function defaultProportions(over: Partial<ProportionsConfig> = {}): ProportionsConfig {
   return {
     height: 1.76,
+    headsTall: 7.2,
     headScale: 1.04,
     neckLength: 1.0,
     neckThickness: 1.0,
@@ -739,7 +740,8 @@ export const CHARACTER_PRESETS: CharacterPresetMeta[] = [
       nodes: createBaseBipedNodes(),
       proportions: defaultProportions({
         height: 1.18,
-        headScale: 1.7,
+        headsTall: 2.8,
+        headScale: 1.0,
         neckLength: 0.85,
         shoulderWidth: 0.92,
         chestDepth: 0.96,
@@ -897,7 +899,8 @@ export const CHARACTER_PRESETS: CharacterPresetMeta[] = [
       nodes: createBaseBipedNodes(),
       proportions: defaultProportions({
         height: 1.96,
-        headScale: 0.92,
+        headsTall: 8.5,
+        headScale: 1.0,
         shoulderWidth: 1.32,
         chestDepth: 1.22,
         waistWidth: 0.94,
@@ -1527,8 +1530,16 @@ export const CHARACTER_PRESETS: CharacterPresetMeta[] = [
   },
 ];
 
+export function findPresetById(id: string): CharacterPresetMeta | undefined {
+  return CHARACTER_PRESETS.find((p) => p.id === id);
+}
+
 export function getPresetById(id: string): CharacterPresetMeta {
-  return CHARACTER_PRESETS.find((p) => p.id === id) ?? CHARACTER_PRESETS[0];
+  const found = findPresetById(id);
+  if (!found) {
+    throw new Error(`Preset desconhecido: "${id}".`);
+  }
+  return found;
 }
 
 export function cloneCharacterDefinition(def: CharacterDefinition): CharacterDefinition {

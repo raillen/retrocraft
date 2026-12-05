@@ -1,91 +1,78 @@
 import * as THREE from 'three';
+import {
+  resolveAtlasFilterConfig,
+  type ResolvedAtlasFilterConfig,
+} from '../../domain/retroDither';
 import type {
   ProceduralAtlasData,
   ProceduralBlinkFaceData,
   RetroShaderSettings,
 } from '../../domain/types';
 
-export interface RetroMaterialUniforms {
-  uRetroEnabled: { value: number };
-  uVertexSnap: { value: number };
-  uSnapGrid: { value: THREE.Vector2 };
-  uAffineStrength: { value: number };
-  uQuantize15Bit: { value: number };
-  uBayerDither: { value: number };
-  uDistanceFog: { value: number };
-  uFogDensity: { value: number };
-  uFogColor: { value: THREE.Color };
-  uBlinkMap: { value: THREE.Texture };
-  uBlinkAmount: { value: number };
-}
+export type ViewportShadingMode = 'textured' | 'solid' | 'unlit';
 
 export interface RetroMaterialBundle {
-  material: THREE.MeshStandardMaterial;
-  uniforms: RetroMaterialUniforms;
+  material: THREE.MeshLambertMaterial;
+  outlineMaterial: THREE.MeshBasicMaterial;
   updateSettings: (settings: RetroShaderSettings, fogHex: string) => void;
-  updateMaps: (nextMap: THREE.Texture, nextBlinkMap: THREE.Texture) => void;
+  updateMaps: (atlasTex: THREE.Texture, blinkTex: THREE.DataTexture) => void;
   setBlinkAmount: (amount: number) => void;
+  setShadingMode: (mode: ViewportShadingMode) => void;
 }
 
-/**
- * Converts pure ProceduralAtlasData into a Three.js DataTexture.
- * Uses flipY = false so y = 0 maps to v = 0, matching generateProceduralAtlas().
- */
+function applyResolvedTextureFilter(
+  tex: THREE.Texture,
+  filterOrNearest: ResolvedAtlasFilterConfig | boolean,
+): void {
+  if (typeof filterOrNearest === 'boolean') {
+    const f = filterOrNearest ? THREE.NearestFilter : THREE.LinearFilter;
+    tex.magFilter = f;
+    tex.minFilter = f;
+    tex.generateMipmaps = false;
+    tex.anisotropy = 1;
+    return;
+  }
+  tex.magFilter = filterOrNearest.magFilter === 'nearest' ? THREE.NearestFilter : THREE.LinearFilter;
+  switch (filterOrNearest.minFilter) {
+    case 'nearest':
+      tex.minFilter = THREE.NearestFilter;
+      break;
+    case 'nearest_mipmap_linear':
+      tex.minFilter = THREE.NearestMipmapLinearFilter;
+      break;
+    case 'linear_mipmap_linear':
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      break;
+    case 'linear':
+    default:
+      tex.minFilter = THREE.LinearFilter;
+      break;
+  }
+  tex.generateMipmaps = filterOrNearest.generateMipmaps;
+  tex.anisotropy = filterOrNearest.anisotropy;
+}
+
 export function createAtlasDataTexture(
   atlas: ProceduralAtlasData,
-  nearestFilter: boolean,
+  filterOrNearest: ResolvedAtlasFilterConfig | boolean,
 ): THREE.DataTexture {
-  const tex = new THREE.DataTexture(
-    new Uint8Array(atlas.rgba),
-    atlas.width,
-    atlas.height,
-    THREE.RGBAFormat,
-    THREE.UnsignedByteType,
-  );
+  const data = new Uint8Array(atlas.rgba.buffer, atlas.rgba.byteOffset, atlas.rgba.byteLength);
+  const tex = new THREE.DataTexture(data, atlas.width, atlas.height, THREE.RGBAFormat);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.flipY = false;
-  tex.generateMipmaps = !nearestFilter;
-  tex.magFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
-  tex.minFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
   tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
+  applyResolvedTextureFilter(tex, filterOrNearest);
   tex.needsUpdate = true;
   return tex;
 }
 
-/**
- * Converts ProceduralBlinkFaceData (RGB = closed eyelid, A = vertical blink sweep threshold)
- * into a compact DataTexture matching the face UV quadrant [0..0.5] x [0.5..1.0].
- */
-export function createBlinkFaceDataTexture(
-  blinkFace: ProceduralBlinkFaceData,
-  nearestFilter: boolean,
-): THREE.DataTexture {
-  const tex = new THREE.DataTexture(
-    new Uint8Array(blinkFace.rgba),
-    blinkFace.width,
-    blinkFace.height,
-    THREE.RGBAFormat,
-    THREE.UnsignedByteType,
-  );
-  tex.colorSpace = THREE.NoColorSpace;
-  tex.flipY = false;
-  tex.generateMipmaps = false;
-  tex.magFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
-  tex.minFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/**
- * Creates a CanvasTexture copy of the procedural atlas for GLTFExporter embedding.
- */
 export function createAtlasCanvasTexture(
   atlas: ProceduralAtlasData,
-  nearestFilter: boolean,
-): THREE.CanvasTexture {
+  filterOrNearest: ResolvedAtlasFilterConfig | boolean,
+): THREE.Texture {
+  if (typeof document === 'undefined') {
+    return createAtlasDataTexture(atlas, filterOrNearest);
+  }
   const canvas = document.createElement('canvas');
   canvas.width = atlas.width;
   canvas.height = atlas.height;
@@ -101,228 +88,287 @@ export function createAtlasCanvasTexture(
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.flipY = true;
-  tex.magFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
-  tex.minFilter = nearestFilter ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  applyResolvedTextureFilter(tex, filterOrNearest);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+export function createBlinkFaceDataTexture(
+  blinkFace: ProceduralBlinkFaceData,
+  nearestFilter: boolean,
+): THREE.DataTexture {
+  const data = new Uint8Array(
+    blinkFace.rgba.buffer,
+    blinkFace.rgba.byteOffset,
+    blinkFace.rgba.byteLength,
+  );
+  const tex = new THREE.DataTexture(data, blinkFace.width, blinkFace.height, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  const f = nearestFilter ? THREE.NearestFilter : THREE.LinearFilter;
+  tex.magFilter = f;
+  tex.minFilter = f;
+  tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Builds a MeshStandardMaterial augmented with independent, toggleable PS1 retro shader
- * layers via onBeforeCompile (ADR-03). Preserves full Three.js SkinnedMesh skinning,
- * studio lighting, and exact semantic UV islands.
+ * Creates an inverted-hull back-face outline material for Dossier §21.7 Cel-Shaded / Toon mode.
+ */
+export function createCelOutlineMaterial(
+  outlineWidth = 0.0085,
+  colorHex = '#141418',
+): THREE.MeshBasicMaterial {
+  const mat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(colorHex),
+    side: THREE.BackSide,
+  });
+  const uOutlineWidth = { value: outlineWidth };
+  mat.userData.outlineUniforms = { uOutlineWidth };
+  mat.customProgramCacheKey = () => 'retrocraft-cel-outline-v1';
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uOutlineWidth = uOutlineWidth;
+    shader.vertexShader = `
+      uniform float uOutlineWidth;
+      ${shader.vertexShader}
+    `.replace(
+      '#include <begin_vertex>',
+      `
+      vec3 transformed = vec3( position ) + normalize( objectNormal ) * uOutlineWidth;
+      `,
+    );
+  };
+  return mat;
+}
+
+/**
+ * Builds the modular ADR-03 PS1/N64/Cel-Shaded retro material bundle:
+ * - Screen-space vertex snapping
+ * - Perspective-warped affine UV interpolation with delta clamp (§8.2)
+ * - 15-bit RGB555 color quantization + 4x4 Bayer or PS1 GPU hardware dithering (§13)
+ * - 3-step quantized Cel-Shading + inverted-hull outline shell (§21.7)
+ * - Procedural eye blink overlay
+ * - Distance fog with configurable fogNear and fogMaxDensity (§8.2)
  */
 export function createRetroCharacterMaterial(
-  map: THREE.Texture,
-  blinkMap: THREE.Texture,
-  initialSettings: RetroShaderSettings,
-  fogHex = '#e8edf2',
+  atlasTexture: THREE.Texture,
+  blinkTexture: THREE.DataTexture,
+  settings: RetroShaderSettings,
+  fogHex: string,
   hasAlphaCutout = false,
 ): RetroMaterialBundle {
-  const uniforms: RetroMaterialUniforms = {
-    uRetroEnabled: { value: initialSettings.enabled ? 1 : 0 },
-    uVertexSnap: { value: initialSettings.vertexSnap ? 1 : 0 },
-    uSnapGrid: { value: new THREE.Vector2(initialSettings.snapGridX, initialSettings.snapGridY) },
-    uAffineStrength: { value: initialSettings.affineUv ? initialSettings.affineStrength : 0 },
-    uQuantize15Bit: { value: initialSettings.colorQuantize15Bit ? 1 : 0 },
-    uBayerDither: { value: initialSettings.bayerDither ? 1 : 0 },
-    uDistanceFog: { value: initialSettings.distanceFog ? 1 : 0 },
-    uFogDensity: { value: initialSettings.fogDensity },
+  const uniforms = {
+    uRetroEnabled: { value: settings.enabled ? 1.0 : 0.0 },
+    uVertexSnap: { value: settings.enabled && settings.vertexSnap ? 1.0 : 0.0 },
+    uSnapGrid: { value: new THREE.Vector2(settings.snapGridX, settings.snapGridY) },
+    uAffineUv: { value: settings.enabled && settings.affineUv ? 1.0 : 0.0 },
+    uAffineStrength: { value: settings.affineStrength },
+    uAffineClamp: { value: settings.affineClamp ?? 0.012 },
+    uQuantize15Bit: { value: settings.enabled && settings.colorQuantize15Bit ? 1.0 : 0.0 },
+    uBayerDither: { value: settings.enabled && settings.bayerDither ? 1.0 : 0.0 },
+    uDitherMode: { value: (settings.ditherMode ?? 'bayer4x4') === 'ps1_hw4x4' ? 1.0 : 0.0 },
+    uDistanceFog: { value: settings.enabled && settings.distanceFog ? 1.0 : 0.0 },
+    uFogDensity: { value: settings.fogDensity },
+    uFogNear: { value: settings.fogNear ?? 2.6 },
+    uFogMaxDensity: { value: settings.fogMaxDensity ?? 0.85 },
     uFogColor: { value: new THREE.Color(fogHex) },
-    uBlinkMap: { value: blinkMap },
-    uBlinkAmount: { value: 0 },
+    uCelShading: { value: settings.enabled && settings.celShading ? 1.0 : 0.0 },
+    uBlinkMap: { value: blinkTexture },
+    uBlinkAmount: { value: 0.0 },
+    uShadingMode: { value: 0.0 }, // 0 = textured, 1 = solid, 2 = unlit
   };
 
-  const material = new THREE.MeshStandardMaterial({
-    map,
+  const material = new THREE.MeshLambertMaterial({
+    map: atlasTexture,
     vertexColors: true,
-    roughness: 0.88,
-    metalness: 0.04,
-    envMapIntensity: 0.3,
-    flatShading: initialSettings.enabled && initialSettings.flatShading,
+    flatShading: settings.enabled && settings.flatShading,
     side: THREE.DoubleSide,
-    alphaTest: hasAlphaCutout ? 0.5 : 0,
+    alphaTest: hasAlphaCutout ? 0.5 : 0.0,
     transparent: false,
-    depthWrite: true,
   });
 
+  const outlineMaterial = createCelOutlineMaterial(settings.celOutlineWidth ?? 0.0085);
+
+  material.customProgramCacheKey = () =>
+    `retrocraft-ps1-v3-${material.flatShading ? 'flat' : 'smooth'}-${hasAlphaCutout ? 'cut' : 'opa'}`;
+
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.uRetroEnabled = uniforms.uRetroEnabled;
-    shader.uniforms.uVertexSnap = uniforms.uVertexSnap;
-    shader.uniforms.uSnapGrid = uniforms.uSnapGrid;
-    shader.uniforms.uAffineStrength = uniforms.uAffineStrength;
-    shader.uniforms.uQuantize15Bit = uniforms.uQuantize15Bit;
-    shader.uniforms.uBayerDither = uniforms.uBayerDither;
-    shader.uniforms.uDistanceFog = uniforms.uDistanceFog;
-    shader.uniforms.uFogDensity = uniforms.uFogDensity;
-    shader.uniforms.uFogColor = uniforms.uFogColor;
-    shader.uniforms.uBlinkMap = uniforms.uBlinkMap;
-    shader.uniforms.uBlinkAmount = uniforms.uBlinkAmount;
+    Object.assign(shader.uniforms, uniforms);
 
-    // Vertex Shader: PS1 clip-space vertex snapping & subtle affine UV warp using Three.js r176 MAP_UV
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uRetroEnabled;
-        uniform float uVertexSnap;
-        uniform vec2 uSnapGrid;
-        uniform float uAffineStrength;
-        varying vec3 vRetroAffineUv;
-        varying float vRetroViewDepth;`,
-      )
-      .replace(
-        '#include <project_vertex>',
-        `#include <project_vertex>
-        vRetroViewDepth = -mvPosition.z;
-        if (uRetroEnabled > 0.5 && uVertexSnap > 0.5) {
-          float wSafe = max(abs(gl_Position.w), 0.0001);
-          vec2 ndc = gl_Position.xy / wSafe;
-          vec2 halfGrid = max(uSnapGrid * 0.5, vec2(40.0));
-          ndc = floor(ndc * halfGrid + 0.5) / halfGrid;
-          gl_Position.xy = ndc * wSafe;
+    shader.vertexShader = `
+      uniform float uRetroEnabled;
+      uniform float uVertexSnap;
+      uniform vec2 uSnapGrid;
+      uniform float uAffineUv;
+      noperspective varying vec2 vAffineUv;
+      varying float vRetroDepth;
+      ${shader.vertexShader}
+    `.replace(
+      '#include <project_vertex>',
+      `
+      #include <project_vertex>
+      vRetroDepth = -mvPosition.z;
+      #ifdef USE_MAP
+        vAffineUv = vMapUv;
+      #else
+        vAffineUv = vec2(0.0);
+      #endif
+      if (uRetroEnabled > 0.5 && uVertexSnap > 0.5 && gl_Position.w > 0.0001) {
+        vec2 grid = max(uSnapGrid, vec2(32.0));
+        vec2 ndc = gl_Position.xy / gl_Position.w;
+        vec2 snapped = floor(ndc * grid + 0.5) / grid;
+        gl_Position.xy = snapped * gl_Position.w;
+      }
+      `,
+    );
+
+    shader.fragmentShader = `
+      uniform float uRetroEnabled;
+      uniform float uAffineUv;
+      uniform float uAffineStrength;
+      uniform float uAffineClamp;
+      uniform float uQuantize15Bit;
+      uniform float uBayerDither;
+      uniform float uDitherMode;
+      uniform float uDistanceFog;
+      uniform float uFogDensity;
+      uniform float uFogNear;
+      uniform float uFogMaxDensity;
+      uniform vec3 uFogColor;
+      uniform float uCelShading;
+      uniform sampler2D uBlinkMap;
+      uniform float uBlinkAmount;
+      uniform float uShadingMode;
+      noperspective varying vec2 vAffineUv;
+      varying float vRetroDepth;
+
+      float retroDitherOffset(vec2 fragCoord, float mode) {
+        int gx = int(mod(fragCoord.x, 4.0));
+        int gy = int(mod(fragCoord.y, 4.0));
+        int idx = gy * 4 + gx;
+        if (mode > 0.5) {
+          float hw[16];
+          hw[0] = -4.0; hw[1] =  0.0; hw[2] = -3.0; hw[3] =  1.0;
+          hw[4] =  2.0; hw[5] = -2.0; hw[6] =  3.0; hw[7] = -1.0;
+          hw[8] = -3.0; hw[9] =  1.0; hw[10]= -4.0; hw[11]=  0.0;
+          hw[12]=  3.0; hw[13]= -1.0; hw[14]=  2.0; hw[15]= -2.0;
+          for (int i = 0; i < 16; i++) {
+            if (i == idx) return hw[i] / 255.0;
+          }
+          return 0.0;
+        } else {
+          float b[16];
+          b[0] =  0.0; b[1] =  8.0; b[2] =  2.0; b[3] = 10.0;
+          b[4] = 12.0; b[5] =  4.0; b[6] = 14.0; b[7] =  6.0;
+          b[8] =  3.0; b[9] = 11.0; b[10]=  1.0; b[11]=  9.0;
+          b[12]= 15.0; b[13]=  7.0; b[14]= 13.0; b[15]=  5.0;
+          for (int i = 0; i < 16; i++) {
+            if (i == idx) return (b[i] / 16.0 - 0.5) / 31.0;
+          }
+          return 0.0;
         }
-        #ifdef USE_MAP
-          float affW = max(gl_Position.w, 0.25);
-          vRetroAffineUv = vec3(vMapUv * affW, affW);
-        #else
-          vRetroAffineUv = vec3(0.0, 0.0, 1.0);
-        #endif`,
-      );
-
-    // Fragment Shader: bounded affine UV jitter, 15-bit RGB quantization, Bayer 4x4 dithering, PS1 fog
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        '#include <common>',
-        `#include <common>
-        uniform float uRetroEnabled;
-        uniform float uAffineStrength;
-        uniform float uQuantize15Bit;
-        uniform float uBayerDither;
-        uniform float uDistanceFog;
-        uniform float uFogDensity;
-        uniform vec3 uFogColor;
-        uniform sampler2D uBlinkMap;
-        uniform float uBlinkAmount;
-        varying vec3 vRetroAffineUv;
-        varying float vRetroViewDepth;
-
-        float retroBayer4x4(vec2 coord) {
-          int x = int(mod(floor(coord.x), 4.0));
-          int y = int(mod(floor(coord.y), 4.0));
-          int idx = y * 4 + x;
-          if (idx == 0) return 0.0 / 16.0;
-          if (idx == 1) return 8.0 / 16.0;
-          if (idx == 2) return 2.0 / 16.0;
-          if (idx == 3) return 10.0 / 16.0;
-          if (idx == 4) return 12.0 / 16.0;
-          if (idx == 5) return 4.0 / 16.0;
-          if (idx == 6) return 14.0 / 16.0;
-          if (idx == 7) return 6.0 / 16.0;
-          if (idx == 8) return 3.0 / 16.0;
-          if (idx == 9) return 11.0 / 16.0;
-          if (idx == 10) return 1.0 / 16.0;
-          if (idx == 11) return 9.0 / 16.0;
-          if (idx == 12) return 15.0 / 16.0;
-          if (idx == 13) return 7.0 / 16.0;
-          if (idx == 14) return 13.0 / 16.0;
-          return 5.0 / 16.0;
-        }`,
-      )
+      }
+      ${shader.fragmentShader}
+    `
       .replace(
         '#include <map_fragment>',
-        `#ifdef USE_MAP
-          vec2 sampleUv = vMapUv;
-          if (uRetroEnabled > 0.5 && uAffineStrength > 0.01) {
-            // Subtle PS1 affine swim without crossing UV island padding
-            vec2 affineUv = vRetroAffineUv.xy / max(vRetroAffineUv.z, 0.0001);
-            vec2 uvDelta = clamp(affineUv - vMapUv, vec2(-0.012), vec2(0.012));
-            sampleUv = clamp(vMapUv + uvDelta * uAffineStrength, vec2(0.002), vec2(0.998));
+        `
+        #ifdef USE_MAP
+          vec2 finalUv = vMapUv;
+          if (uRetroEnabled > 0.5 && uAffineUv > 0.5) {
+            vec2 delta = clamp(vAffineUv - vMapUv, vec2(-uAffineClamp), vec2(uAffineClamp));
+            finalUv = vMapUv + delta * uAffineStrength;
           }
-          vec4 sampledDiffuseColor = texture2D( map, sampleUv );
-          if (uBlinkAmount > 0.005 && sampleUv.x < 0.5 && sampleUv.y >= 0.5) {
-            vec2 faceUv = vec2(sampleUv.x * 2.0, (sampleUv.y - 0.5) * 2.0);
+          vec4 sampledDiffuseColor = texture2D( map, finalUv );
+          if (uBlinkAmount > 0.01 && finalUv.x < 0.25 && finalUv.y > 0.75) {
+            vec2 faceUv = vec2(finalUv.x * 4.0, (finalUv.y - 0.75) * 4.0);
             vec4 blinkSample = texture2D( uBlinkMap, faceUv );
-            if (blinkSample.a > 0.015 && uBlinkAmount >= blinkSample.a) {
-              // Convert sRGB closed eyelid color to linear space to match Three.js sampledDiffuseColor
-              vec3 closedLin = pow(blinkSample.rgb, vec3(2.2));
-              float edgeDist = uBlinkAmount - blinkSample.a;
-              if (edgeDist < 0.13 && uBlinkAmount < 0.96) {
-                closedLin *= mix(0.2, 1.0, edgeDist / 0.13);
-              }
-              sampledDiffuseColor.rgb = closedLin;
+            if (blinkSample.a > 0.02 && uBlinkAmount >= (1.0 - blinkSample.a)) {
+              sampledDiffuseColor.rgb = blinkSample.rgb;
             }
           }
+          if (uShadingMode > 0.5 && uShadingMode < 1.5) {
+            sampledDiffuseColor.rgb = vec3(0.76, 0.80, 0.85);
+          }
           diffuseColor *= sampledDiffuseColor;
-          ${hasAlphaCutout ? 'if (!gl_FrontFacing) { diffuseColor.rgb *= 0.62; }' : ''}
-        #endif`,
+        #endif
+        `,
       )
       .replace(
         '#include <dithering_fragment>',
-        `#include <dithering_fragment>
-        if (uRetroEnabled > 0.5) {
-          if (uDistanceFog > 0.5) {
-            float fogAmt = clamp((vRetroViewDepth - 2.6) * uFogDensity * 1.45, 0.0, 0.85);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogAmt);
-          }
-          if (uQuantize15Bit > 0.5) {
-            float bayer = uBayerDither > 0.5 ? (retroBayer4x4(gl_FragCoord.xy * 0.5) - 0.5) / 31.0 : 0.0;
-            vec3 q = clamp(gl_FragColor.rgb + vec3(bayer), 0.0, 1.0);
-            gl_FragColor.rgb = floor(q * 31.0 + 0.5) / 31.0;
-          }
-        }`,
+        `
+        #include <dithering_fragment>
+        if (uShadingMode > 1.5) {
+          gl_FragColor.rgb = diffuseColor.rgb;
+        } else if (uRetroEnabled > 0.5 && uCelShading > 0.5) {
+          float baseLuma = max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.001);
+          float litLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+          float shadeRatio = clamp(litLuma / baseLuma, 0.0, 1.35);
+          float celStep = shadeRatio > 0.82 ? 1.05 : (shadeRatio > 0.44 ? 0.78 : 0.50);
+          gl_FragColor.rgb = clamp(diffuseColor.rgb * celStep, 0.0, 1.0);
+        }
+        if (uRetroEnabled > 0.5 && uQuantize15Bit > 0.5) {
+          float dOff = uBayerDither > 0.5 ? retroDitherOffset(gl_FragCoord.xy, uDitherMode) : 0.0;
+          gl_FragColor.rgb = clamp(floor(clamp(gl_FragColor.rgb + dOff, 0.0, 1.0) * 31.0 + 0.5) / 31.0, 0.0, 1.0);
+        }
+        if (uRetroEnabled > 0.5 && uDistanceFog > 0.5) {
+          float fogFactor = clamp((vRetroDepth - uFogNear) * uFogDensity, 0.0, uFogMaxDensity);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
+        }
+        `,
       );
   };
 
-  material.customProgramCacheKey = () =>
-    hasAlphaCutout ? 'retrocraft-ps1-standard-v4-blink-mask' : 'retrocraft-ps1-standard-v4-blink-opaque';
+  return {
+    material,
+    outlineMaterial,
+    updateSettings: (next: RetroShaderSettings, nextFogHex: string) => {
+      uniforms.uRetroEnabled.value = next.enabled ? 1.0 : 0.0;
+      uniforms.uVertexSnap.value = next.enabled && next.vertexSnap ? 1.0 : 0.0;
+      uniforms.uSnapGrid.value.set(next.snapGridX, next.snapGridY);
+      uniforms.uAffineUv.value = next.enabled && next.affineUv ? 1.0 : 0.0;
+      uniforms.uAffineStrength.value = next.affineStrength;
+      uniforms.uAffineClamp.value = next.affineClamp ?? 0.012;
+      uniforms.uQuantize15Bit.value = next.enabled && next.colorQuantize15Bit ? 1.0 : 0.0;
+      uniforms.uBayerDither.value = next.enabled && next.bayerDither ? 1.0 : 0.0;
+      uniforms.uDitherMode.value = (next.ditherMode ?? 'bayer4x4') === 'ps1_hw4x4' ? 1.0 : 0.0;
+      uniforms.uDistanceFog.value = next.enabled && next.distanceFog ? 1.0 : 0.0;
+      uniforms.uFogDensity.value = next.fogDensity;
+      uniforms.uFogNear.value = next.fogNear ?? 2.6;
+      uniforms.uFogMaxDensity.value = next.fogMaxDensity ?? 0.85;
+      uniforms.uFogColor.value.set(nextFogHex);
+      uniforms.uCelShading.value = next.enabled && next.celShading ? 1.0 : 0.0;
 
-  const updateSettings = (settings: RetroShaderSettings, fogHexNext: string) => {
-    uniforms.uRetroEnabled.value = settings.enabled ? 1 : 0;
-    uniforms.uVertexSnap.value = settings.vertexSnap ? 1 : 0;
-    uniforms.uSnapGrid.value.set(settings.snapGridX, settings.snapGridY);
-    uniforms.uAffineStrength.value = settings.affineUv ? settings.affineStrength : 0;
-    uniforms.uQuantize15Bit.value = settings.colorQuantize15Bit ? 1 : 0;
-    uniforms.uBayerDither.value = settings.bayerDither ? 1 : 0;
-    uniforms.uDistanceFog.value = settings.distanceFog ? 1 : 0;
-    uniforms.uFogDensity.value = settings.fogDensity;
-    uniforms.uFogColor.value.set(fogHexNext);
+      if (outlineMaterial.userData.outlineUniforms?.uOutlineWidth) {
+        outlineMaterial.userData.outlineUniforms.uOutlineWidth.value =
+          next.celOutlineWidth ?? 0.0085;
+      }
 
-    const nextFlat = settings.enabled && settings.flatShading;
-    if (material.flatShading !== nextFlat) {
-      material.flatShading = nextFlat;
-      material.needsUpdate = true;
-    }
-
-    if (material.map) {
-      const nearest = settings.enabled && settings.nearestFilter;
-      const nextMag = nearest ? THREE.NearestFilter : THREE.LinearFilter;
-      const nextMin = nearest ? THREE.NearestFilter : THREE.LinearMipmapLinearFilter;
-      if (material.map.magFilter !== nextMag || material.map.minFilter !== nextMin) {
-        material.map.generateMipmaps = !nearest;
-        material.map.magFilter = nextMag;
-        material.map.minFilter = nextMin;
+      const nextFlat = next.enabled && next.flatShading;
+      if (material.flatShading !== nextFlat) {
+        material.flatShading = nextFlat;
+        material.needsUpdate = true;
+      }
+      if (material.map) {
+        const filterCfg = resolveAtlasFilterConfig(next, hasAlphaCutout);
+        applyResolvedTextureFilter(material.map, filterCfg);
         material.map.needsUpdate = true;
       }
-      const activeBlink = uniforms.uBlinkMap.value;
-      if (activeBlink && activeBlink.magFilter !== nextMag) {
-        activeBlink.magFilter = nextMag;
-        activeBlink.minFilter = nextMag;
-        activeBlink.needsUpdate = true;
-      }
-    }
+    },
+    updateMaps: (atlasTex: THREE.Texture, blinkTex: THREE.DataTexture) => {
+      material.map = atlasTex;
+      uniforms.uBlinkMap.value = blinkTex;
+      material.needsUpdate = true;
+    },
+    setBlinkAmount: (amount: number) => {
+      uniforms.uBlinkAmount.value = Math.max(0, Math.min(1, amount));
+    },
+    setShadingMode: (mode: ViewportShadingMode) => {
+      uniforms.uShadingMode.value = mode === 'solid' ? 1.0 : mode === 'unlit' ? 2.0 : 0.0;
+    },
   };
-
-  const updateMaps = (nextMap: THREE.Texture, nextBlinkMap: THREE.Texture) => {
-    material.map = nextMap;
-    uniforms.uBlinkMap.value = nextBlinkMap;
-    material.needsUpdate = true;
-  };
-
-  const setBlinkAmount = (amount: number) => {
-    uniforms.uBlinkAmount.value = Math.max(0, Math.min(1, amount));
-  };
-
-  return { material, uniforms, updateSettings, updateMaps, setBlinkAmount };
 }
