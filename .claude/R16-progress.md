@@ -1,6 +1,6 @@
 # R16 progress (nota de retomada)
 - Fase 0: concluída (49/49). Fase A: concluída (52/52; 3 testes novos + mutação registrada).
-- Branch do gauntlet: `feat/r16-gauntlet-all-models` a partir de 7270ead (base confirmada por `git log --oneline -3`).
+- Branch do gauntlet: `feat/r16-gauntlet-all-models` a partir de 7270ead (Fase B, 90f6c7f); continuação em `feat/r16-gauntlet-loop2` a partir de 90f6c7f.
 - Temporários (fora do repo, remover no fim): `/tmp/claude-1001/r16-gauntlet/` (harness vite :3011, screenshots, métricas)
   e o scratchpad antigo `/tmp/claude-1001/-home-raillen-Documentos-Projetos-retrocraft/814538fe-c97e-475e-bc27-3b1c1940e8e6/scratchpad`.
 - Desvio registrado: a porta 3010 está ocupada pelo vite de outro projeto (`vehicle-craft`, PID 9847); não foi encerrado.
@@ -80,3 +80,45 @@ Testes de gate novos (mutação registrada: mutado → falha; restaurado → pas
 | A6 | 8 | 8 | sem mudança |
 | A7 | 7 | 7 | colisões severas inalteradas (knight, cyclops, automaton); lint/test pass |
 Sem regressão. Ganho: A4 +2, A5 +1.
+
+## Loop L2 — Fase C (cabeça mecânica hard-surface) — branch `feat/r16-gauntlet-loop2` sobre 90f6c7f
+Retomada do WIP preservado em f3335e4 (delegado anterior morreu por rate limit com 57/58; gate do visor falhando).
+Lote: `src/geometry/mechanicalHead.ts` (casco facetado em 8 estações, 3 vértices por triângulo com normal da face; placa facial
+recuada 0,06; fenda do visor recuada 0,2 na mesma banda `computeMechanicalVisorBand` que o atlas pinta; degrau do queixo; grade;
+orelha mecânica = pod octogonal + antena facetados); tabela `mechanical` removida de `skull.ts`; cabelo **e barba** bloqueados em
+mechanical/reptilian (`isHairBlockedByHeadFamily`, `isFacialHairBlockedByHeadFamily`; UI com motivo; atlas não pinta barba);
+casco recebe da pele só o brilho (`skinLuma` + metal), nunca o matiz; contorno da placa só entre o degrau do queixo e a costura da testa.
+Correção no mesmo loop (bug pré-existente achado pelo controle positivo do teste): a barba 3D nunca era gerada em preset porque
+`style.faceMask` vem `undefined` e `heads.ts` exigia `=== 'none'` → `(faceMask ?? 'none') === 'none'`. Afetava 4 presets
+(four-arm-monk, arcane-mage, heroic-knight, centaur-ranger: barba escolhida e ignorada).
+Evidência: `shots/L2/*` (132), `shots/L2b/*` (4 presets com barba), `L2_sheet_*`, `L2_mech_cmp.png`, `L2_mface2.png`,
+`L2b_beards.png`, `metrics/L2.json`, `metrics/L2b.json`; `npm run lint` pass; `npm test` 59/59 pass.
+
+Tris antes/depois (ps1 / n64 / retro-hd), só presets que mudaram:
+- automaton-frame 1826→1986 / 3050→3098 / 4576→4456 (27,7→30,1 / 18,5→18,8 / 12,7→12,4 % do teto 3×).
+- barbas que passaram a existir: four-arm-monk +36, arcane-mage +114, heroic-knight +64, centaur-ranger +64 tris em cada tier.
+- máximo do lote: 35,5 % do teto (centaur ps1). Validation, determinismo e LBS ≤3 inalterados; colisões `severe` iguais ao L1.
+
+Testes de gate novos (mutação registrada contra 90f6c7f em worktree temporária, já removida; restaurado → passa):
+- `R16 C: >=80% ... flat-shaded` — estado antigo: "ps1-authentic/mechanical: faceted share 0.0% < 80%". Medido hoje: 83–91 % com
+  orelhas orgânicas, 100 % do casco (`tools/facet.mts`).
+- `R16 C: mechanical and reptilian heads emit no hair` — estado antigo: "mechanical/ps1-authentic: hair parts emitted"; mutação do
+  gate da barba: "mechanical/ps1-authentic: beard emitted"; sem o fix do `faceMask`: "human: beard missing (control)".
+- `R16 C: the visor slot is carved >=12% of rz` (ray cast em +Z na banda do visor) — estado antigo: "2/-0.08/ps1-authentic: slot depth
+  0.072 rz < 0.12"; hoje 0,173 rz.
+- `R16 C: a mechanical hull takes brightness, not hue` — mistura antiga pele×metal: "80.9% of the face tile carries the skin hue".
+
+| Aspecto | L1 | L2 | Evidência |
+|---|---|---|---|
+| A1 | 4 | 4 | `L2_automaton-frame_front_solid.png` lê robô na cabeça; naga ainda tubo → âncora 6 não atingida |
+| A2 | 3 | 3 | rosto mecânico ganhou fenda real (0,173 rz, `L2_mface2.png`), mas a âncora mede os rostos orgânicos, inalterados |
+| A3 | 3 | 3 | `metrics/L2b.json`: human–elf 0,193 nos 3 tiers (inalterado) |
+| A4 | 6 | 6 | sem mudança de corpo |
+| A5 | 8 | 8 | (a) máx. 35,5 % ✓; (b) ✓; (c) humanoid torso 8,8 % ✗; (d) ✓; (e) minotauro perna > torso ✗ |
+| A6 | 8 | 10 (provisório) | classes medidas e fechadas: pelo humano em mech/rept (cabelo + barba, teste R16 C) e opção ignorada (barba em 4 presets, `L2b_beards.png`, sem clipping visível). Clipping e receita inconsistente ainda não auditados nos 14 presets: nota **não conta para parada** até a auditoria A6 |
+| A7 | 7 | 7 | colisões `severe` inalteradas (knight, cyclops, automaton); lint/test pass; validation/determinismo/LBS ok |
+Sem regressão. Ganho: A6 +2 (provisório). Gates da Fase C (§3): facetado ≥80 % ✓, sem cabelo ✓, sem tom de pele ✓.
+Limitações: sem colar/pistões de pescoço (`neckR` fora de `morph.metrics`); sobrancelhas e marca facial "X" continuam pintadas
+no casco (design do atlas, não alterado); orelha orgânica em cabeça mecânica é opção do usuário e baixa o facetado do crânio para
+83–91 %; o teste de cor de vértice cinza já passava antes (só o teste de matiz do atlas discrimina); `garments.ts:2525` também
+compara `faceMask !== 'none'` com `undefined` (desloca o protetor nasal 0,06 rz) e não foi alterado para não mexer no knight.

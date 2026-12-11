@@ -2905,15 +2905,23 @@ test('R16 C: mechanical and reptilian heads emit no hair and lock the hair slot 
       const { asset, def } = buildR16Head(family, tier, (d) => {
         d.facial.hairStyle = 'long_wavy';
         d.facial.bangsStyle = 'full';
+        d.facial.facialHair = 'short_beard';
       });
       assert.equal(asset.mesh.parts.filter((p) => p.id.startsWith('hair')).length, 0, `${family}/${tier}: hair parts emitted`);
+      assert.equal(asset.mesh.parts.filter((p) => p.id.startsWith('facial_hair')).length, 0, `${family}/${tier}: beard emitted`);
       const locks = getHeadSlotLocks(def.style, family);
       assert.equal(locks.hairLocked, true, `${family}: hair slot not locked`);
+      assert.equal(locks.facialHairLocked, true, `${family}: beard slot not locked`);
       assert.ok(locks.hairReason, `${family}: locked without a reason`);
     }
   }
   assert.equal(isHairBlockedByHeadFamily('feline'), false);
   assert.equal(isHairBlockedByHeadFamily('orc'), false);
+  // Positive control: the same beard recipe does build on an organic head.
+  const human = buildR16Head('human', 'ps1-authentic', (d) => {
+    d.facial.facialHair = 'short_beard';
+  });
+  assert.ok(human.asset.mesh.parts.some((p) => p.id.startsWith('facial_hair')), 'human: beard missing (control)');
 });
 
 test('R16 C: the visor slot is carved >=12% of rz behind the face where the painter puts the eyes', () => {
@@ -2930,16 +2938,49 @@ test('R16 C: the visor slot is carved >=12% of rz behind the face where the pain
       const ys1 = Math.min(0.52, yOfFaceV(loftOfLu(lv1)));
       const yc = (ys0 + ys1) / 2;
       const half = 0.25 * (ys1 - ys0);
+      const P = asset.mesh.positions;
       let faceZ = -Infinity;
-      let slotZ = -Infinity;
       for (let v = part.vertexStart; v < part.vertexStart + part.vertexCount; v++) {
-        const [x, y, z] = [0, 1, 2].map((k) => asset.mesh.positions[v * 3 + k]);
-        if (Math.abs(x - cx) > 0.1 * rx) continue;
-        faceZ = Math.max(faceZ, z - cz);
-        if (Math.abs((y - cy) / ry - yc) <= half) slotZ = Math.max(slotZ, z - cz);
+        if (Math.abs(P[v * 3] - cx) <= 0.1 * rx) faceZ = Math.max(faceZ, P[v * 3 + 2] - cz);
       }
-      assert.ok(Number.isFinite(slotZ), `${eyeCount}/${eyeHeight}/${tier}: no hull vertex inside the visor band`);
+      // Ray along +Z through the slot centre line (a few heights): front-most surface hit.
+      let slotZ = -Infinity;
+      const idx = asset.mesh.indices;
+      for (const t of [-1, 0, 1]) {
+        const qx = cx;
+        const qy = cy + (yc + t * half) * ry;
+        for (let i = part.indexStart; i < part.indexStart + part.indexCount; i += 3) {
+          const [a, b, c] = [idx[i], idx[i + 1], idx[i + 2]];
+          const d = (P[b * 3 + 1] - P[c * 3 + 1]) * (P[a * 3] - P[c * 3]) + (P[c * 3] - P[b * 3]) * (P[a * 3 + 1] - P[c * 3 + 1]);
+          if (Math.abs(d) < 1e-12) continue;
+          const w0 = ((P[b * 3 + 1] - P[c * 3 + 1]) * (qx - P[c * 3]) + (P[c * 3] - P[b * 3]) * (qy - P[c * 3 + 1])) / d;
+          const w1 = ((P[c * 3 + 1] - P[a * 3 + 1]) * (qx - P[c * 3]) + (P[a * 3] - P[c * 3]) * (qy - P[c * 3 + 1])) / d;
+          const w2 = 1 - w0 - w1;
+          if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+          slotZ = Math.max(slotZ, w0 * P[a * 3 + 2] + w1 * P[b * 3 + 2] + w2 * P[c * 3 + 2] - cz);
+        }
+      }
+      assert.ok(Number.isFinite(slotZ), `${eyeCount}/${eyeHeight}/${tier}: ray missed the hull inside the visor band`);
       assert.ok((faceZ - slotZ) / rz >= 0.12, `${eyeCount}/${eyeHeight}/${tier}: slot depth ${((faceZ - slotZ) / rz).toFixed(3)} rz < 0.12`);
     }
   }
+});
+
+test('R16 C: a mechanical hull takes brightness, not hue, from the skin colour', () => {
+  const { asset } = buildR16Head('mechanical', 'ps1-authentic', (d) => {
+    d.visual.palette.skin = '#e0a080';
+    d.visual.palette.metal = '#808080';
+  });
+  const { width: size, rgba } = asset.atlas;
+  const r = ATLAS_REGIONS.face.rect;
+  let warm = 0;
+  let n = 0;
+  for (let y = Math.floor(r.v0 * size); y < Math.floor(r.v1 * size); y++) {
+    for (let x = Math.floor(r.u0 * size); x < Math.floor(r.u1 * size); x++) {
+      const i = (y * size + x) * 4;
+      if (rgba[i] - rgba[i + 2] > 30) warm++;
+      n++;
+    }
+  }
+  assert.ok(warm / n < 0.05, `${((warm / n) * 100).toFixed(1)}% of the face tile carries the skin hue`);
 });

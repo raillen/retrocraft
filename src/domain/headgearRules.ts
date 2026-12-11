@@ -56,10 +56,15 @@ export function isHairBlockedByHeadFamily(headFamily?: HeadFamily): boolean {
   return headFamily === 'bovine' || headFamily === 'mechanical' || headFamily === 'reptilian';
 }
 
+/** R16 §2.3: hull and scales grow no beard (bovine keeps it: its scalp lock is about clipping, not fur). */
+export function isFacialHairBlockedByHeadFamily(headFamily?: HeadFamily): boolean {
+  return headFamily === 'mechanical' || headFamily === 'reptilian';
+}
+
 const HAIR_BLOCK_REASON: Partial<Record<HeadFamily, string>> = {
   bovine: 'Bloqueado na cabeça bovina / cavalo / minotauro (impede clipping e sobreposição geométrica).',
-  mechanical: 'Bloqueado na cabeça mecânica (casco de autômato sem couro cabeludo).',
-  reptilian: 'Bloqueado na cabeça reptiliana (escamas, sem couro cabeludo).',
+  mechanical: 'Bloqueado na cabeça mecânica (casco de autômato, sem pelos).',
+  reptilian: 'Bloqueado na cabeça reptiliana (escamas, sem pelos).',
 };
 
 export interface HeadSlotLocks {
@@ -106,7 +111,7 @@ export function getHeadSlotLocks(
     faceMaskLocked: full || snoutBlocked,
     earringsLocked: full,
     hairLocked: full || hairBlockedByHead,
-    facialHairLocked: full,
+    facialHairLocked: full || isFacialHairBlockedByHeadFamily(headFamily),
     reason: helmetReason,
     faceMaskReason,
     hairReason,

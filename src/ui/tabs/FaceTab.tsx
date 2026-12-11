@@ -495,7 +495,7 @@ export const FaceTab: React.FC<FaceTabProps> = ({
           lockKey="facial.facialHair"
           locked={lockedKeys.has('facial.facialHair')}
           disabled={headLocks.facialHairLocked}
-          disabledReason={headLocks.reason ?? undefined}
+          disabledReason={headLocks.reason ?? headLocks.hairReason ?? undefined}
           onToggleLock={onToggleLock}
           onChange={(v) => setFace('facialHair', v, 'Alterar barba')}
         />

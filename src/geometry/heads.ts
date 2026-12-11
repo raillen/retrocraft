@@ -1,4 +1,4 @@
-import { isHairBlockedByHeadFamily } from '../domain/headgearRules';
+import { isFacialHairBlockedByHeadFamily, isHairBlockedByHeadFamily } from '../domain/headgearRules';
 import type {
   CharacterDefinition,
   CompiledSkeleton,
@@ -396,7 +396,8 @@ export function buildHeadAndHairGeometry(
     f.facialHair !== 'none' &&
     f.facialHair !== 'stubble' &&
     f.facialHair !== 'sideburns' &&
-    def.style.faceMask === 'none' &&
+    !isFacialHairBlockedByHeadFamily(f.headFamily) &&
+    (def.style.faceMask ?? 'none') === 'none' && // presets leave faceMask unset (recipe import fills 'none')
     def.style.helmet !== 'knight_helm' &&
     def.style.helmet !== 'helmet_sci_fi'
   ) {
