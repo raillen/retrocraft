@@ -321,13 +321,17 @@ export function randomizeCharacter(
   const unlockedWardrobe = (key: string) => !wardrobeGroupLocked && !lockedKeys.has(key);
   const unlockedPalette = (key: string) => !paletteGroupLocked && !lockedKeys.has(key);
 
-  // 1. Body & Proportions (full schema range [1.05..2.35] for height, plus headsTall, legStyle, footType)
+  // 1. Body & Proportions (full schema range [1.05..2.35] for height, plus headsTall, legStyle, footType).
+  // Random headsTall stays in the normal range [5.0..8.8]: chibi/big-head proportions are
+  // kept only when the user explicitly marks them (headsTall/headScale locked in the UI),
+  // never rolled by the randomizer. The derived headScale cap (1.2) also keeps the effective
+  // proportion (headsTall / headScale) at >= ~4 heads, so a low roll cannot read as big-head.
   if (unlockedBody('proportions.height')) next.proportions.height = Number(rng.range(1.05, 2.35).toFixed(2));
   if (unlockedBody('proportions.headsTall')) {
-    const hTall = Number(rng.range(3.2, 8.8).toFixed(1));
+    const hTall = Number(rng.range(5.0, 8.8).toFixed(1));
     next.proportions.headsTall = hTall;
     if (unlockedBody('proportions.headScale')) {
-      next.proportions.headScale = Number(Math.min(2.0, Math.max(0.7, 7.2 / hTall)).toFixed(2));
+      next.proportions.headScale = Number(Math.min(1.2, Math.max(0.7, 7.2 / hTall)).toFixed(2));
     }
   } else if (unlockedBody('proportions.headScale')) {
     next.proportions.headScale = Number(rng.range(0.88, 1.48).toFixed(2));
