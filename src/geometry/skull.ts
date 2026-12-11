@@ -12,7 +12,7 @@ import { clamp, lerp, smoothstep } from './math';
  * occipital se projeta para trás. As colunas são concentradas no hemisfério frontal
  * (columnWarp) para o rosto ter amostragem angular densa, e o AO vai no vertex color.
  */
-export type SkullFamily = Exclude<HeadFamily, 'bovine' | 'skeletal'>;
+export type SkullFamily = Exclude<HeadFamily, 'bovine' | 'skeletal' | 'mechanical'>;
 type Row = readonly [y: number, wx: number, zf: number, zb: number];
 
 export const SKULL_STATIONS: Record<SkullFamily, readonly Row[]> = {
@@ -98,23 +98,6 @@ export const SKULL_STATIONS: Record<SkullFamily, readonly Row[]> = {
     [0.9, 0.66, 0.4, -0.74],
     [0.99, 0.3, 0.18, -0.4],
   ],
-  // Fase C substitui por casco chanfrado próprio; até lá usa a tabela humana com expoente caixa.
-  mechanical: [
-    [-0.97, 0.16, 0.5, 0.14],
-    [-0.9, 0.34, 0.8, -0.02],
-    [-0.78, 0.52, 0.78, -0.3],
-    [-0.64, 0.76, 0.86, -0.56],
-    [-0.46, 0.8, 0.97, -0.72],
-    [-0.3, 0.9, 0.94, -0.86],
-    [-0.14, 1.0, 0.95, -0.95],
-    [0.06, 0.98, 0.9, -1.0],
-    [0.28, 1.0, 1.03, -1.0],
-    [0.5, 0.97, 0.95, -0.98],
-    [0.72, 0.88, 0.84, -0.94],
-    [0.88, 0.7, 0.62, -0.8],
-    [0.96, 0.46, 0.38, -0.55],
-    [0.995, 0.16, 0.12, -0.2],
-  ],
 };
 
 /** Expoente superelíptico da seção, por família (menor = mais caixa). */
@@ -124,7 +107,6 @@ const SKULL_EXPONENT: Record<SkullFamily, number> = {
   orc: 0.84,
   feline: 0.96,
   reptilian: 0.88,
-  mechanical: 0.62,
 };
 
 /** Contrato com o pintor do rosto: y/ry → vCoord (ver atlas.ts). */
@@ -149,6 +131,19 @@ export function faceVOfY(y: number): number {
     if (y <= y1) {
       const [y0, v0] = FACE_V_STOPS[i - 1];
       return lerp(v0, v1, (y - y0) / (y1 - y0 || 1));
+    }
+  }
+  return 1;
+}
+
+/** Inversa de `faceVOfY` (vCoord → y/ry); as estações são monótonas. */
+export function yOfFaceV(v: number): number {
+  if (v <= FACE_V_STOPS[0][1]) return FACE_V_STOPS[0][0];
+  for (let i = 1; i < FACE_V_STOPS.length; i++) {
+    const [y1, v1] = FACE_V_STOPS[i];
+    if (v <= v1) {
+      const [y0, v0] = FACE_V_STOPS[i - 1];
+      return lerp(y0, y1, (v - v0) / (v1 - v0 || 1));
     }
   }
   return 1;
@@ -199,23 +194,31 @@ interface ResolvedRow {
   zb: number;
 }
 
-function resolveRows(family: SkullFamily, shape: SkullShape): ResolvedRow[] {
+/** Deformação de estação pelos sliders de rosto; compartilhada com o casco mecânico. */
+export function applySkullShape(
+  y0: number,
+  wx0: number,
+  zf0: number,
+  shape: SkullShape,
+): { y: number; wx: number; zf: number } {
   const jawFactor = 0.72 + clamp(shape.jawScale, 0.6, 1.45) * 0.28;
-  return SKULL_STATIONS[family].map(([y0, wx0, zf0, zb0]) => {
-    const jaw = smoothstep(-0.2, -0.55, y0);
-    const chin = smoothstep(-0.78, -0.95, y0);
-    const cheekBell = bell(y0, -0.14, 0.2);
-    const browBell = bell(y0, 0.26, 0.16);
-    const cheekDelta = (clamp(shape.cheek, 0, 1) - 0.38) * 0.12 * cheekBell;
-    const browDelta = (clamp(shape.brow, 0, 1) - 0.4) * 0.12 * browBell;
-    return {
-      y: Math.max(-1.04, y0 - (clamp(shape.chinScale, 0.65, 1.4) - 1) * 0.2 * chin),
-      v: faceVOfY(y0),
-      wx: wx0 * lerp(1, jawFactor, jaw) + cheekDelta,
-      zf: zf0 + browDelta + cheekDelta * 0.5,
-      zb: zb0,
-    };
-  });
+  const jaw = smoothstep(-0.2, -0.55, y0);
+  const chin = smoothstep(-0.78, -0.95, y0);
+  const cheekDelta = (clamp(shape.cheek, 0, 1) - 0.38) * 0.12 * bell(y0, -0.14, 0.2);
+  const browDelta = (clamp(shape.brow, 0, 1) - 0.4) * 0.12 * bell(y0, 0.26, 0.16);
+  return {
+    y: Math.max(-1.04, y0 - (clamp(shape.chinScale, 0.65, 1.4) - 1) * 0.2 * chin),
+    wx: wx0 * lerp(1, jawFactor, jaw) + cheekDelta,
+    zf: zf0 + browDelta + cheekDelta * 0.5,
+  };
+}
+
+function resolveRows(family: SkullFamily, shape: SkullShape): ResolvedRow[] {
+  return SKULL_STATIONS[family].map(([y0, wx0, zf0, zb0]) => ({
+    ...applySkullShape(y0, wx0, zf0, shape),
+    v: faceVOfY(y0),
+    zb: zb0,
+  }));
 }
 
 export interface SkullContext {
@@ -263,7 +266,7 @@ export function addSkull(
     },
   );
   const eyeAlphas = eyes.map((e) => e.alpha);
-  const orbitDepth = family === 'mechanical' ? 0 : 0.09;
+  const orbitDepth = 0.09;
 
   const rings: LoftRing[] = rows.map((row, i) => {
     const zc = ((row.zf + row.zb) / 2) * rz;
@@ -283,7 +286,7 @@ export function addSkull(
       color: edge ? ao(0) : undefined,
       colorAt: (theta) => ao(angDiff(theta, 0)),
       profileMod:
-        orbitDepth > 0 && eyes.length > 0
+        eyes.length > 0
           ? (theta) => {
               const alpha = angDiff(theta, 0);
               let recess = 0;

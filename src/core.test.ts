@@ -69,7 +69,14 @@ import {
   toggleTailNode,
 } from './morphology/graph';
 import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
-import { ATLAS_REGIONS, computeFaceUvEyes, faceUvToLoft, SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
+import {
+  ATLAS_REGIONS,
+  computeFaceUvEyes,
+  computeMechanicalVisorBand,
+  faceUvToLoft,
+  SKELETAL_SKIN_SUBREGIONS,
+} from './textures/atlasLayout';
+import { yOfFaceV } from './geometry/skull';
 import { roundTripGlbWithThreeLoader, validateGlbBinary } from './validation/gltfValidator';
 import { validateBuiltAsset } from './validation/validator';
 
@@ -2855,5 +2862,84 @@ test('R16 B: centaur tail carries a hair fan (radius >= 18% of the bone chain), 
       maxR = Math.max(maxR, Math.min(segDist(p, pts[0], pts[1]), segDist(p, pts[1], pts[2])));
     }
     assert.ok(maxR >= 0.18 * chain, `${tier}: tail radius ${(maxR / chain).toFixed(3)} of chain < 0.18`);
+  }
+});
+
+function facetedShare(asset: ReturnType<typeof buildCharacter>, part: { indexStart: number; indexCount: number }) {
+  const { positions: P, normals: N, indices } = asset.mesh;
+  let flat = 0;
+  const tris = part.indexCount / 3;
+  for (let t = part.indexStart; t < part.indexStart + part.indexCount; t += 3) {
+    const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]];
+    const e1 = [0, 1, 2].map((k) => P[b * 3 + k] - P[a * 3 + k]);
+    const e2 = [0, 1, 2].map((k) => P[c * 3 + k] - P[a * 3 + k]);
+    const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const len = Math.hypot(n[0], n[1], n[2]) || 1;
+    if ([a, b, c].every((v) => (N[v * 3] * n[0] + N[v * 3 + 1] * n[1] + N[v * 3 + 2] * n[2]) / len > 0.999)) flat++;
+  }
+  return flat / tris;
+}
+
+test('R16 C: >=80% of mechanical head_cranium triangles are flat-shaded, with no skin tone in vertex colour', () => {
+  for (const tier of R16_TIERS) {
+    for (const earStyle of ['mechanical', 'human', 'pointed'] as const) {
+      const { asset, part } = buildR16Head('mechanical', tier, (d) => {
+        d.facial.earStyle = earStyle;
+      });
+      const share = facetedShare(asset, part);
+      assert.ok(share >= 0.8, `${tier}/${earStyle}: faceted share ${(share * 100).toFixed(1)}% < 80%`);
+      const C = asset.mesh.colors;
+      for (let v = part.vertexStart; v < part.vertexStart + part.vertexCount; v++) {
+        assert.ok(Math.abs(C[v * 3] - C[v * 3 + 1]) < 1e-6 && Math.abs(C[v * 3 + 1] - C[v * 3 + 2]) < 1e-6, `${tier}/${earStyle}: tinted vertex ${v}`);
+      }
+    }
+    const automaton = buildCharacter(getPresetById('automaton-frame').create());
+    const head = automaton.mesh.parts.find((p) => p.id === 'head_cranium');
+    assert.ok(head && facetedShare(automaton, head) >= 0.8, `${tier}: automaton-frame head not faceted`);
+  }
+});
+
+test('R16 C: mechanical and reptilian heads emit no hair and lock the hair slot with a reason', () => {
+  for (const family of ['mechanical', 'reptilian'] as const) {
+    for (const tier of R16_TIERS) {
+      const { asset, def } = buildR16Head(family, tier, (d) => {
+        d.facial.hairStyle = 'long_wavy';
+        d.facial.bangsStyle = 'full';
+      });
+      assert.equal(asset.mesh.parts.filter((p) => p.id.startsWith('hair')).length, 0, `${family}/${tier}: hair parts emitted`);
+      const locks = getHeadSlotLocks(def.style, family);
+      assert.equal(locks.hairLocked, true, `${family}: hair slot not locked`);
+      assert.ok(locks.hairReason, `${family}: locked without a reason`);
+    }
+  }
+  assert.equal(isHairBlockedByHeadFamily('feline'), false);
+  assert.equal(isHairBlockedByHeadFamily('orc'), false);
+});
+
+test('R16 C: the visor slot is carved >=12% of rz behind the face where the painter puts the eyes', () => {
+  const loftOfLu = (lu: number) => (lu - 0.024) / 0.952;
+  for (const [eyeCount, eyeHeight] of [[2, -0.08], [2, 0], [2, 0.08], [3, 0]] as const) {
+    for (const tier of R16_TIERS) {
+      const { asset, part, cx, cz, cy, def } = buildR16Head('mechanical', tier, (d) => {
+        d.facial.eyeCount = eyeCount;
+        d.facial.eyeHeight = eyeHeight;
+      });
+      const { headRadiusX: rx, headRadiusY: ry, headRadiusZ: rz } = asset.morphology.metrics;
+      const [lv0, lv1] = computeMechanicalVisorBand(eyeCount, def.facial.eyeSpacing, eyeHeight, def.facial.eyeScale);
+      const ys0 = Math.max(-0.25, yOfFaceV(loftOfLu(lv0)));
+      const ys1 = Math.min(0.52, yOfFaceV(loftOfLu(lv1)));
+      const yc = (ys0 + ys1) / 2;
+      const half = 0.25 * (ys1 - ys0);
+      let faceZ = -Infinity;
+      let slotZ = -Infinity;
+      for (let v = part.vertexStart; v < part.vertexStart + part.vertexCount; v++) {
+        const [x, y, z] = [0, 1, 2].map((k) => asset.mesh.positions[v * 3 + k]);
+        if (Math.abs(x - cx) > 0.1 * rx) continue;
+        faceZ = Math.max(faceZ, z - cz);
+        if (Math.abs((y - cy) / ry - yc) <= half) slotZ = Math.max(slotZ, z - cz);
+      }
+      assert.ok(Number.isFinite(slotZ), `${eyeCount}/${eyeHeight}/${tier}: no hull vertex inside the visor band`);
+      assert.ok((faceZ - slotZ) / rz >= 0.12, `${eyeCount}/${eyeHeight}/${tier}: slot depth ${((faceZ - slotZ) / rz).toFixed(3)} rz < 0.12`);
+    }
   }
 });

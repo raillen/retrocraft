@@ -15,6 +15,8 @@ import {
   ATLAS_REGION_LIST,
   ATLAS_REGIONS,
   computeFaceUvEyes,
+  computeMechanicalVisorBand,
+  MECHANICAL_PLATE_HALF_LU,
   ORGANIC_SKIN_SUBREGIONS,
   SKELETAL_SKIN_SUBREGIONS,
 } from './atlasLayout';
@@ -1393,6 +1395,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     return col;
   };
 
+  const visorBand = computeMechanicalVisorBand(eyeCount, f.eyeSpacing, f.eyeHeight, f.eyeScale);
   paintRegion(faceRect, (lu, lv, px, py) => {
     const dx = lu - 0.5;
     const dxAbs = Math.abs(dx);
@@ -1578,10 +1581,11 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
       const seam =
         Math.abs(lv - 0.74) < 0.012 ||
         Math.abs(lv - 0.35) < 0.012 ||
-        Math.abs(dxAbs - 0.175) < 0.01 ||
+        Math.abs(dxAbs - MECHANICAL_PLATE_HALF_LU) < 0.01 ||
         (dxAbs < 0.008 && lv > 0.74);
       if (seam) col = shadeRgb255(metal, 0.36);
-      if (frontMask > 0.38 && lv > 0.46 + f.eyeHeight && lv < 0.66 + f.eyeHeight) {
+      // Same band the hull carves as its visor slot (mechanicalHead.ts).
+      if (dxAbs < MECHANICAL_PLATE_HALF_LU && lv > visorBand[0] && lv < visorBand[1]) {
         col = [20, 26, 34];
       }
       // Speaker grille vents at mouth
