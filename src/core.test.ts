@@ -2760,3 +2760,100 @@ test('R16 A: painted eyes land on the recessed orbits (geometry, UV and world an
     }
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// R16 Fase B: centauro — barril domina o orçamento, junção sem fresta, cauda com volume
+// ---------------------------------------------------------------------------------------------
+function buildR16Centaur(tier: string) {
+  const def = getPresetById('centaur-ranger').create();
+  def.visual.modelingTier = tier as R16Def['visual']['modelingTier'];
+  const asset = buildCharacter(def);
+  assert.equal(asset.validation.passed, true, `centaur/${tier}: validation`);
+  const part = (id: string) => {
+    const p = asset.mesh.parts.find((x) => x.id === id);
+    assert.ok(p, `centaur/${tier}: missing part ${id}`);
+    return p;
+  };
+  return { asset, part };
+}
+
+// Ray parity against one part's triangles; the ray is tilted to avoid grazing shared edges.
+function insidePart(asset: ReturnType<typeof buildCharacter>, part: { indexStart: number; indexCount: number }, p: number[]) {
+  const P = asset.mesh.positions;
+  const I = asset.mesh.indices;
+  const d = [1, 0.0123, 0.0071];
+  let hits = 0;
+  for (let t = part.indexStart; t < part.indexStart + part.indexCount; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    const e1 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]];
+    const e2 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+    const h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+    const det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    if (Math.abs(det) < 1e-12) continue;
+    const s = [p[0] - P[a], p[1] - P[a + 1], p[2] - P[a + 2]];
+    const u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det;
+    if (u < 0 || u > 1) continue;
+    const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+    const v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det;
+    if (v < 0 || u + v > 1) continue;
+    if ((e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det > 0) hits++;
+  }
+  return hits % 2 === 1;
+}
+
+test('R16 B: centaur barrel (chassis + junction) outweighs the two largest legs at every tier', () => {
+  for (const tier of R16_TIERS) {
+    const { asset, part } = buildR16Centaur(tier);
+    const tris = (id: string) => part(id).indexCount / 3;
+    const barrel = tris('body_centaur_chassis') + tris('body_centaur_junction');
+    const legs = asset.mesh.parts.filter((p) => p.id.startsWith('limb_leg_')).map((p) => p.indexCount / 3).sort((a, b) => b - a);
+    assert.equal(legs.length, 4, `${tier}: four legs`);
+    assert.ok(barrel >= legs[0] + legs[1], `${tier}: barrel ${barrel} tris < leg pair ${legs[0] + legs[1]}`);
+  }
+});
+
+test('R16 B: centaur junction overlaps both the barrel (bottom) and the human torso (top), leaving no gap', () => {
+  for (const tier of R16_TIERS) {
+    const { asset, part } = buildR16Centaur(tier);
+    const j = part('body_centaur_junction');
+    const ys: number[] = [];
+    for (let v = j.vertexStart; v < j.vertexStart + j.vertexCount; v++) ys.push(asset.mesh.positions[v * 3 + 1]);
+    const sorted = [...ys].sort((a, b) => a - b);
+    const lowCut = sorted[Math.floor(sorted.length * 0.2)];
+    const highCut = sorted[Math.ceil(sorted.length * 0.8) - 1];
+    const share = (pick: (y: number) => boolean, host: string) => {
+      let n = 0, inside = 0;
+      for (let v = j.vertexStart; v < j.vertexStart + j.vertexCount; v++) {
+        if (!pick(asset.mesh.positions[v * 3 + 1])) continue;
+        n++;
+        if (insidePart(asset, part(host), [0, 1, 2].map((k) => asset.mesh.positions[v * 3 + k]))) inside++;
+      }
+      return inside / n;
+    };
+    const low = share((y) => y <= lowCut, 'body_centaur_chassis');
+    const high = share((y) => y >= highCut, 'body_torso');
+    assert.ok(low >= 0.9, `${tier}: only ${(low * 100).toFixed(0)}% of the junction base is buried in the barrel`);
+    assert.ok(high >= 0.9, `${tier}: only ${(high * 100).toFixed(0)}% of the junction top is buried in the torso`);
+  }
+});
+
+test('R16 B: centaur tail carries a hair fan (radius >= 18% of the bone chain), not a thin spike', () => {
+  for (const tier of R16_TIERS) {
+    const { asset, part } = buildR16Centaur(tier);
+    const tail = part('tail_tail_main');
+    const bone = (id: string) => asset.skeleton.bones[asset.skeleton.idToIndex[id]];
+    const pts = [bone('tail_main/tail_base').head, bone('tail_main/tail_base').tail, bone('tail_main/tail_tip').tail];
+    const chain = Math.hypot(...[0, 1, 2].map((k) => pts[1][k] - pts[0][k])) + Math.hypot(...[0, 1, 2].map((k) => pts[2][k] - pts[1][k]));
+    const segDist = (p: number[], a: number[], b: number[]) => {
+      const ab = [0, 1, 2].map((k) => b[k] - a[k]);
+      const t = Math.max(0, Math.min(1, [0, 1, 2].reduce((s, k) => s + (p[k] - a[k]) * ab[k], 0) / [0, 1, 2].reduce((s, k) => s + ab[k] * ab[k], 0)));
+      return Math.hypot(...[0, 1, 2].map((k) => p[k] - (a[k] + ab[k] * t)));
+    };
+    let maxR = 0;
+    for (let v = tail.vertexStart; v < tail.vertexStart + tail.vertexCount; v++) {
+      const p = [0, 1, 2].map((k) => asset.mesh.positions[v * 3 + k]);
+      maxR = Math.max(maxR, Math.min(segDist(p, pts[0], pts[1]), segDist(p, pts[1], pts[2])));
+    }
+    assert.ok(maxR >= 0.18 * chain, `${tier}: tail radius ${(maxR / chain).toFixed(3)} of chain < 0.18`);
+  }
+});
