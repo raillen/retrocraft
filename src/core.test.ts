@@ -2336,6 +2336,35 @@ test('Onda 3 (P3): randomizeCharacter covers full schema parameters and respects
   assert.deepEqual(lockedRnd.visual.palette, base.visual.palette, 'group.palette lock must preserve palette');
 });
 
+test('Randomize: unlocked rolls never produce chibi/big-head proportions; user-locked chibi is preserved', () => {
+  const base = getPresetById('humanoid-ps1').create('RC-RAND-PROP');
+  for (let i = 1; i <= 200; i++) {
+    const rnd = randomizeCharacter(base, i);
+    const headsTall = rnd.proportions.headsTall ?? 7.2;
+    const headScale = rnd.proportions.headScale;
+    assert.ok(headsTall >= 5.0, `seed ${i}: random headsTall ${headsTall} is in the chibi/big-head zone (<5.0)`);
+    assert.ok(headScale <= 1.2, `seed ${i}: derived headScale ${headScale} would inflate the head`);
+    assert.ok(
+      headsTall / headScale >= 4.0,
+      `seed ${i}: effective proportion ${(headsTall / headScale).toFixed(2)} heads is chibi/big-head`,
+    );
+  }
+
+  // User-marked chibi (archetype picked and proportions locked in the UI) must survive randomize verbatim.
+  const chibiMarked = getPresetById('chibi-hero').create('RC-RAND-CHIBI');
+  const lockedRnd = randomizeCharacter(
+    chibiMarked,
+    7,
+    new Set(['proportions.headsTall', 'proportions.headScale']),
+  );
+  assert.equal(lockedRnd.proportions.headsTall, chibiMarked.proportions.headsTall);
+  assert.equal(lockedRnd.proportions.headScale, chibiMarked.proportions.headScale);
+  assert.ok(
+    (lockedRnd.proportions.headsTall ?? 7.2) < 5.0,
+    'locked chibi proportion must be preserved, not re-rolled into the normal range',
+  );
+});
+
 test('Onda 3 (P3): OoT 8x4 facial expression 1-byte encoder and procedural atlas expression rendering', () => {
   const expressions: FaceExpressionId[] = [
     'neutral',
