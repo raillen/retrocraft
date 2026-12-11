@@ -620,11 +620,12 @@ export function getClipDuration(clipId: AnimationClipId, caps: LocomotionCapabil
     caps.bodyPlan === 'arachnid'
       ? 0.78
       : caps.bodyPlan === 'centaur'
-        ? 1.08
+        ? 1.13
         : caps.bodyPlan === 'serpentine'
           ? 1.15
           : 1.0;
-  const tempoScale = clamp(Math.sqrt(caps.legLength / 0.82) * Math.sqrt(caps.massIndex) * planPace, 0.65, 1.55);
+  // Reference = default biped leg (R16 E canon legs, 0.90 m); centaur pace re-pinned so its cadence is unchanged.
+  const tempoScale = clamp(Math.sqrt(caps.legLength / 0.9) * Math.sqrt(caps.massIndex) * planPace, 0.65, 1.55);
   const paceMult = caps.walkPace ? WALK_CYCLE_24FPS[caps.walkPace].durationSec : 1.0;
   switch (clipId) {
     case 'rest':
