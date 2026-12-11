@@ -11,6 +11,7 @@ import { buildHairGeometry } from './hair';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
 import { clamp, lerp } from './math';
 import { buildSkeletalSkullGeometry } from './skeletonBody';
+import { addNoseWedge, addSkull, type SkullContext, type SkullSurface } from './skull';
 
 /**
  * Generates anatomically sculpted parametric heads across 8 head families
@@ -39,157 +40,13 @@ export function buildHeadAndHairGeometry(
   const ry = morph.metrics.headRadiusY;
   const rz = morph.metrics.headRadiusZ;
 
-  // --- 1. 10-RING SCULPTED ANATOMICAL CRANIUM ---
+  // --- 1. STATION-BASED ANATOMICAL CRANIUM (tables in skull.ts) ---
   const family = f.headFamily;
-  const familyExp =
-    family === 'mechanical'
-      ? 0.62
-      : family === 'bovine' || family === 'orc'
-        ? 0.84
-        : family === 'skeletal' || family === 'reptilian'
-          ? 0.88
-          : 0.96;
-
   const jawScale = clamp(f.jawWidth, 0.6, 1.45);
   const chinScale = clamp(f.chinLength ?? 1.0, 0.65, 1.4);
   const cheek = clamp(f.cheekboneProminence ?? 0.38, 0, 1);
   const brow = clamp(f.browRidge, 0, 1);
-  const isNarrowChin = family === 'elf' || family === 'feline' || family === 'skeletal';
-  const chinW = (isNarrowChin ? 0.32 : family === 'orc' ? 0.5 : 0.39) * jawScale;
-
-  // Helper: subtle recessed eye sockets + sculpted face planes on middle rings
-  const makeFaceMod = (
-    orbitDepth: number,
-    cheekLift: number,
-    browBoost: number,
-    jawFlare: number,
-  ) => {
-    return (theta: number) => {
-      const front = Math.max(0, Math.cos(theta));
-      const absSin = Math.abs(Math.sin(theta));
-      // Orbit hollows sit around ±28 degrees from front center
-      const eyeRegion = Math.exp(-Math.pow((absSin - 0.44) / 0.22, 2)) * front;
-      // Zygomatic cheekbones sit around ±52 degrees
-      const cheekRegion = Math.exp(-Math.pow((absSin - 0.72) / 0.24, 2)) * Math.pow(front, 0.6);
-      // Occipital curve at back of skull
-      const back = Math.max(0, -Math.cos(theta));
-      return (
-        1 -
-        eyeRegion * orbitDepth +
-        cheekRegion * cheekLift +
-        Math.pow(front, 2) * browBoost +
-        absSin * jawFlare +
-        back * 0.04
-      );
-    };
-  };
-
-  const rings: LoftRing[] = [
-    // 0: Chin tip (tapered forward & shaped by chinLength)
-    {
-      center: [
-        cx,
-        cy - ry * (0.94 + (chinScale - 1) * 0.2),
-        cz + rz * (family === 'bovine' ? 0.2 : 0.14),
-      ],
-      rx: rx * chinW * 0.78,
-      rz: rz * 0.42,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.04,
-      influences: headInf,
-    },
-    // 1: Lower jaw / chin plane
-    {
-      center: [cx, cy - ry * 0.74, cz + rz * (family === 'bovine' ? 0.18 : 0.1)],
-      rx: rx * (isNarrowChin ? 0.58 : 0.68) * (0.72 + jawScale * 0.28),
-      rz: rz * 0.68,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.14,
-      profileMod: makeFaceMod(0, 0.02, 0.04, 0.04),
-      influences: headInf,
-    },
-    // 2: Mouth & mandibular corner
-    {
-      center: [cx, cy - ry * 0.46, cz + rz * (family === 'bovine' ? 0.14 : 0.07)],
-      rx: rx * (family === 'skeletal' ? 0.66 : 0.8) * (0.74 + jawScale * 0.26),
-      rz: rz * 0.84,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.27,
-      profileMod: makeFaceMod(0, 0.03 + cheek * 0.04, 0.06, 0.03),
-      influences: headInf,
-    },
-    // 3: Cheekbones & upper lip / sub-nasal plane
-    {
-      center: [cx, cy - ry * 0.18, cz + rz * 0.04],
-      rx: rx * (family === 'skeletal' ? 0.92 : 0.94),
-      rz: rz * 0.94,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.41,
-      profileMod: makeFaceMod(0.02, 0.05 + cheek * 0.13, 0.05, 0),
-      influences: headInf,
-    },
-    // 4: Eye socket / orbital plane (recessed orbits make painted eyes look truly 3D!)
-    {
-      center: [cx, cy + ry * 0.06, cz + rz * 0.01],
-      rx: rx * 0.98,
-      rz: rz * 0.97,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.54,
-      profileMod: makeFaceMod(
-        family === 'skeletal' ? 0.16 : 0.065,
-        0.04 + cheek * 0.08,
-        0.03,
-        0,
-      ),
-      influences: headInf,
-    },
-    // 5: Brow ridge & temple plane
-    {
-      center: [cx, cy + ry * 0.28, cz],
-      rx: rx * 1.01,
-      rz: rz * 1.0,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.66,
-      profileMod: makeFaceMod(0.01, 0.02, 0.05 + brow * 0.15, 0),
-      influences: headInf,
-    },
-    // 6: Forehead slope
-    {
-      center: [cx, cy + ry * 0.54, cz - rz * 0.02],
-      rx: rx * 0.98,
-      rz: rz * 0.98,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.78,
-      influences: headInf,
-    },
-    // 7: Upper cranium dome
-    {
-      center: [cx, cy + ry * 0.8, cz - rz * 0.04],
-      rx: rx * 0.84,
-      rz: rz * 0.86,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.9,
-      influences: headInf,
-    },
-    // 8: Crown apex
-    {
-      center: [cx, cy + ry * 0.99, cz - rz * 0.05],
-      rx: rx * 0.42,
-      rz: rz * 0.44,
-      exponent: familyExp,
-      twist: Math.PI,
-      vCoord: 0.99,
-      influences: headInf,
-    },
-  ];
+  let skull: { ctx: SkullContext; surface: SkullSurface } | null = null;
 
   builder.beginPart('head_cranium', 'Cabeça', 'head_primary', 'head');
   if (family === 'skeletal') {
@@ -218,15 +75,17 @@ export function buildHeadAndHairGeometry(
       seg.headRadial,
     );
   } else {
-    builder.addLoft({
-      rings,
-      radialSegments: seg.headRadial,
-      uvRect: ATLAS_REGIONS.face.uv,
-      capStart: true,
-      capEnd: true,
-      hintNormal: [0, 0, 1],
-      fallbackBoneIndex: headBoneIndex,
-    });
+    const ctx: SkullContext = {
+      family,
+      shape: { jawScale, chinScale, cheek, brow },
+      center: [cx, cy, cz],
+      radii: [rx, ry, rz],
+      headBoneIndex,
+      eyeCount: clamp(Math.round(f.eyeCount), 0, 6),
+      eyeSpacing: f.eyeSpacing,
+      eyeHeight: f.eyeHeight,
+    };
+    skull = { ctx, surface: addSkull(builder, ctx, seg.headRadial) };
   }
 
   // --- 2. INTEGRATED 3D SCULPTED SNOUT OR NOSE (ZERO BOXES!) ---
@@ -284,83 +143,18 @@ export function buildHeadAndHairGeometry(
       hintNormal: [0, 1, 0],
       fallbackBoneIndex: headBoneIndex,
     });
-  } else if (family !== 'mechanical' && family !== 'skeletal' && family !== 'bovine' && f.noseStyle !== 'flat') {
-    // Sculpted 4-station triangular/bridged anatomical nose (embedded seamlessly into face!)
-    const nW = clamp(f.noseWidth ?? 1, 0.6, 1.5);
-    const nL = clamp(f.noseLength ?? 1, 0.65, 1.45);
-    const nP = clamp(f.noseProjection ?? 1, 0.5, 1.6);
-
-    const isAquiline = f.noseStyle === 'aquiline';
-    const isButton = f.noseStyle === 'button' || f.noseStyle === 'snub';
-    const isBroad = f.noseStyle === 'broad';
-    const isLong = f.noseStyle === 'long';
-
-    const bridgeTopY = cy + ry * 0.08;
-    const tipY = cy - ry * ((isLong ? 0.24 : isButton ? 0.14 : 0.19) * nL);
-    const baseZ = cz + rz * 0.9;
-    const proj = rz * (isButton ? 0.13 : isAquiline ? 0.2 : 0.16) * nP;
-    const widthBase = rx * (isBroad ? 0.17 : isButton ? 0.11 : 0.13) * nW;
-
-    const faceUv = ATLAS_REGIONS.face.uv;
-    const fw = faceUv.u1 - faceUv.u0;
-    const fh = faceUv.v1 - faceUv.v0;
-    const noseUv = {
-      u0: faceUv.u0 + fw * 0.475,
-      u1: faceUv.u0 + fw * 0.525,
-      v0: faceUv.v0 + fh * 0.38,
-      v1: faceUv.v0 + fh * 0.53,
-    };
-
-    const noseRings: LoftRing[] = [
-      // Root between eyes (embedded cleanly into brow)
-      {
-        center: [cx, bridgeTopY, baseZ - rz * 0.04],
-        rx: widthBase * 0.42,
-        rz: rz * 0.055,
-        exponent: 0.85,
-        vCoord: 1.0,
-        influences: headInf,
-      },
-      // Nasal bridge (hump if aquiline, gentle scoop if button/snub)
-      {
-        center: [
-          cx,
-          lerp(bridgeTopY, tipY, 0.48),
-          baseZ + proj * (isAquiline ? 0.82 : isButton ? 0.42 : 0.58),
-        ],
-        rx: widthBase * 0.62,
-        rz: rz * 0.075 * nP,
-        exponent: 0.78,
-        vCoord: 0.62,
-        influences: headInf,
-      },
-      // Nasal tip & alar wings
-      {
-        center: [cx, tipY + (isButton ? ry * 0.02 : 0), baseZ + proj * 0.92],
-        rx: widthBase * (isBroad ? 1.12 : 0.9),
-        rz: rz * 0.075 * nP,
-        exponent: 0.78,
-        vCoord: 0.25,
-        influences: headInf,
-      },
-      // Columella tuck under tip into philtrum
-      {
-        center: [cx, tipY - ry * 0.05, baseZ + proj * 0.14],
-        rx: widthBase * 0.58,
-        rz: rz * 0.045,
-        exponent: 0.85,
-        vCoord: 0.0,
-        influences: headInf,
-      },
-    ];
-    builder.addLoft({
-      rings: noseRings,
-      radialSegments: 6,
-      uvRect: noseUv,
-      capStart: false,
-      capEnd: true,
-      hintNormal: [0, 0, 1],
-      fallbackBoneIndex: headBoneIndex,
+  } else if (skull && family !== 'mechanical' && f.noseStyle !== 'flat') {
+    // Cunha nasal integrada (raiz, dorso, ponta com asas, columela) nascida da superfície do crânio.
+    const style = f.noseStyle;
+    const small = style === 'button' || style === 'snub';
+    addNoseWedge(builder, skull.ctx, skull.surface, {
+      width: f.noseWidth ?? 1,
+      length: f.noseLength ?? 1,
+      projection: f.noseProjection ?? 1,
+      styleProjection: small ? 0.7 : style === 'aquiline' ? 1.15 : 1,
+      styleWidth: small ? 0.85 : style === 'broad' ? 1.3 : 1,
+      styleLength: small ? 0.75 : style === 'long' ? 1.25 : 1,
+      hump: style === 'aquiline' ? 1 : 0,
     });
   }
 

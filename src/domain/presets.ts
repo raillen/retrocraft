@@ -1272,7 +1272,7 @@ export const CHARACTER_PRESETS: CharacterPresetMeta[] = [
         nodes: [...baseNonLegs, ...centaurLegs, createTailNode()],
         proportions: defaultProportions({
           bodyPlan: 'centaur',
-          height: 1.98,
+          height: 2.16, // ≈7 ft: D&D centaurs stand ~4 ft at the withers under a ~7 ft total (Dossier §20.7c)
           headScale: 0.96,
           shoulderWidth: 1.18,
           chestDepth: 1.1,

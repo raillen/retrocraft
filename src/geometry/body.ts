@@ -9,6 +9,7 @@ import type {
   Vec3,
 } from '../domain/types';
 import { resolveAnatomicalSurfaceFromMorphology } from '../morphology/anatomicalSurface';
+import { resolveCentaurBody } from '../morphology/proportions';
 import { chainSkinWeights } from '../rigging/skeleton';
 import { ATLAS_REGIONS, ORGANIC_SKIN_SUBREGIONS } from '../textures/atlasLayout';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
@@ -19,7 +20,6 @@ export interface DetailSegments {
   torsoRadial: number;
   limbRadial: number;
   headRadial: number;
-  headStacks: number;
   hornRadial: number;
   tailRadial: number;
   garmentRadial: number;
@@ -28,34 +28,31 @@ export interface DetailSegments {
 export function getDetailSegments(detail: TopologyDetailLevel): DetailSegments {
   switch (detail) {
     case 'low':
-      // PS1 Autêntico (target 600..2,200 tris)
+      // PS1 Autêntico (teto 6.600 tris, ver MODELING_TIERS)
       return {
         torsoRadial: 8,
         limbRadial: 5,
         headRadial: 10,
-        headStacks: 8,
         hornRadial: 5,
         tailRadial: 5,
         garmentRadial: 8,
       };
     case 'medium':
-      // N64 / Dreamcast (target 1,800..5,500 tris)
+      // N64 / Dreamcast (teto 16.500 tris, ver MODELING_TIERS)
       return {
         torsoRadial: 14,
         limbRadial: 9,
         headRadial: 18,
-        headStacks: 10,
         hornRadial: 7,
         tailRadial: 7,
         garmentRadial: 14,
       };
     case 'high':
-      // Retrô HD — Quake 1–2 / Half-Life 1 (target 4,000..12,000 tris)
+      // Retrô HD — Quake 1–2 / Half-Life 1 (teto 36.000 tris, ver MODELING_TIERS)
       return {
         torsoRadial: 22,
         limbRadial: 14,
         headRadial: 28,
-        headStacks: 14,
         hornRadial: 10,
         tailRadial: 10,
         garmentRadial: 22,
@@ -636,7 +633,7 @@ function buildLegLimb(
   const pAnkle = shinBone.tail;
   const pToe = footBone.tail;
 
-  const rings: LoftRing[] = [
+  const humanRings: LoftRing[] = [
     // Upper thigh embedded deeply in hip socket
     {
       center: [pHip[0], pHip[1] + 0.032 * scaleH, pHip[2]],
@@ -716,6 +713,76 @@ function buildLegLimb(
       ],
     },
   ];
+
+  // Equine limb (Dossier §24.1): heavy forearm/gaskin that melts into the barrel, a small carpus/hock knob,
+  // a long thin cannon, then the fetlock bulge. Hocks bulge rearward; the cannon is deeper than it is wide.
+  const isHindLeg = node.id.includes('hind');
+  const equineRings: LoftRing[] = [
+    {
+      center: [pHip[0], pHip[1] + 0.03 * scaleH, pHip[2]],
+      rx: baseR * 1.5,
+      rz: baseR * 1.55,
+      exponent: 0.94,
+      vCoord: 0.0,
+      influences: [{ boneIndex: thighBone.index, weight: 1 }],
+    },
+    {
+      center: lerp3(pHip, pKnee, 0.42),
+      rx: baseR * (1.2 + musc * 0.12),
+      rz: baseR * (1.28 + musc * 0.12),
+      exponent: 0.94,
+      vCoord: 0.2,
+      influences: chainSkinWeights(0.2, chain, stops, 0.1),
+    },
+    {
+      center: lerp3(pHip, pKnee, 0.85),
+      rx: baseR * 0.78,
+      rz: baseR * 0.82,
+      exponent: 0.93,
+      vCoord: 0.38,
+      influences: chainSkinWeights(0.38, chain, stops, 0.08),
+    },
+    {
+      center: pKnee,
+      rx: baseR * 0.7,
+      rz: baseR * (isHindLeg ? 0.98 : 0.8),
+      exponent: 0.9,
+      vCoord: 0.46,
+      profileMod: isHindLeg ? (theta) => 1 + Math.pow(Math.max(0, -Math.cos(theta)), 2) * 0.32 : undefined,
+      influences: [
+        { boneIndex: thighBone.index, weight: 0.5 },
+        { boneIndex: shinBone.index, weight: 0.5 },
+      ],
+    },
+    {
+      center: lerp3(pKnee, pAnkle, 0.2),
+      rx: baseR * 0.46,
+      rz: baseR * 0.54,
+      exponent: 0.94,
+      vCoord: 0.58,
+      influences: chainSkinWeights(0.58, chain, stops, 0.08),
+    },
+    {
+      center: lerp3(pKnee, pAnkle, 0.78),
+      rx: baseR * 0.42,
+      rz: baseR * 0.48,
+      exponent: 0.94,
+      vCoord: 0.78,
+      influences: chainSkinWeights(0.78, chain, stops, 0.08),
+    },
+    {
+      center: pAnkle,
+      rx: baseR * 0.6,
+      rz: baseR * 0.62,
+      exponent: 0.92,
+      vCoord: 0.86,
+      influences: [
+        { boneIndex: shinBone.index, weight: 0.4 },
+        { boneIndex: footBone.index, weight: 0.6 },
+      ],
+    },
+  ];
+  const rings = isCentaur ? equineRings : humanRings;
 
   builder.beginPart(`limb_${node.id}`, node.label, node.id, 'limb');
   builder.addLoft({
@@ -1718,7 +1785,7 @@ function buildTailNode(
 function buildCentaurChassis(
   builder: ProceduralMeshBuilder,
   def: CharacterDefinition,
-  _morph: ResolvedMorphology,
+  morph: ResolvedMorphology,
   skel: CompiledSkeleton,
   seg: DetailSegments,
   surface: ReturnType<typeof resolveAnatomicalSurfaceFromMorphology>,
@@ -1726,122 +1793,64 @@ function buildCentaurChassis(
 ): void {
   const pelvisBone = boneIdx(skel, 'torso_main/pelvis');
   const hindBone = boneIdx(skel, 'torso_main/hind_pelvis', pelvisBone);
-  const pelvisY = surface.pelvisY;
-  const hipW = surface.hipW;
-  const musc = surface.musculature;
 
-  const barrelRx = clamp(Math.max(hipW * 1.18, 0.168 * scaleH) * (1 + musc * 0.12), 0.12, 0.34);
-  const barrelRy = clamp(Math.max(0.162 * scaleH, hipW * 1.06) * (1 + musc * 0.08), 0.11, 0.32);
+  // Same resolver as morphology/graph.ts: skeleton and mesh share one set of equine ratios.
+  const body = resolveCentaurBody({
+    pelvisY: morph.metrics.pelvisY,
+    torsoHeight: morph.metrics.torsoTopY - morph.metrics.pelvisY,
+    scaleH,
+    hipHalfW: surface.hipW,
+    musculature: surface.musculature,
+  });
 
   // Subtle equine coat tone contrast from human upper skin (warm shaded flank & darker underbelly)
   const coatLight: [number, number, number] = [0.95, 0.9, 0.86];
   const coatMid: [number, number, number] = [0.84, 0.77, 0.72];
   const coatRear: [number, number, number] = [0.76, 0.69, 0.65];
 
-  const equineProfile = (dorsalArch: number, bellyTuck: number) => (theta: number) => {
-    const top = Math.max(0, Math.cos(theta));
-    const bot = Math.max(0, -Math.cos(theta));
-    const side = Math.abs(Math.sin(theta));
-    return 1 + top * dorsalArch - bot * bellyTuck + side * 0.04;
-  };
-
-  const barrelY = pelvisY - 0.105 * scaleH;
-  const rings: LoftRing[] = [
-    // Sleek equine pectoral chest prow aligned cleanly under human waist (no bulbous dome)
-    {
-      center: [0, barrelY - 0.012 * scaleH, 0.135 * scaleH],
-      rx: barrelRx * 0.62,
-      rz: barrelRy * 0.54,
-      exponent: 0.84,
-      vCoord: 0.0,
-      color: coatLight,
-      influences: [{ boneIndex: pelvisBone, weight: 1 }],
-    },
-    // Anterior chest & withers transition sitting snugly beneath human belt line
-    {
-      center: [0, barrelY + 0.018 * scaleH, 0.045 * scaleH],
-      rx: barrelRx * 0.92,
-      rz: barrelRy * 0.86,
-      exponent: 0.86,
-      vCoord: 0.16,
-      color: coatLight,
-      profileMod: equineProfile(0.06, 0.05),
-      influences: [{ boneIndex: pelvisBone, weight: 1 }],
-    },
-    // Front leg shoulder / hip-socket plane
-    {
-      center: [0, barrelY + 0.008 * scaleH, -0.055 * scaleH],
-      rx: barrelRx * 0.98,
-      rz: barrelRy * 0.96,
-      exponent: 0.9,
-      vCoord: 0.32,
-      color: coatMid,
-      profileMod: equineProfile(0.03, 0.03),
-      influences: [
-        { boneIndex: pelvisBone, weight: 0.82 },
-        { boneIndex: hindBone, weight: 0.18 },
-      ],
-    },
-    // Mid equine rib barrel (deep athletic girth)
-    {
-      center: [0, barrelY - 0.008 * scaleH, -0.25 * scaleH],
-      rx: barrelRx * 1.02,
-      rz: barrelRy * 1.0,
-      exponent: 0.92,
-      vCoord: 0.5,
-      color: coatMid,
-      profileMod: equineProfile(-0.04, 0.03),
-      influences: [
-        { boneIndex: pelvisBone, weight: 0.38 },
-        { boneIndex: hindBone, weight: 0.62 },
-      ],
-    },
-    // Tucked equine flank / loin
-    {
-      center: [0, barrelY + 0.01 * scaleH, -0.44 * scaleH],
-      rx: barrelRx * 0.92,
-      rz: barrelRy * 0.86,
-      exponent: 0.92,
-      vCoord: 0.68,
-      color: coatMid,
-      profileMod: equineProfile(0.03, 0.14),
-      influences: [
-        { boneIndex: pelvisBone, weight: 0.12 },
-        { boneIndex: hindBone, weight: 0.88 },
-      ],
-    },
-    // Muscular equine croup / hindquarters (hind hip sockets)
-    {
-      center: [0, barrelY + 0.022 * scaleH, -0.6 * scaleH],
-      rx: barrelRx * 1.06,
-      rz: barrelRy * 0.98,
-      exponent: 0.88,
-      vCoord: 0.84,
-      color: coatRear,
-      profileMod: equineProfile(0.08, 0.06),
-      influences: [{ boneIndex: hindBone, weight: 1 }],
-    },
-    // Rounded rear rump
-    {
-      center: [0, barrelY - 0.006 * scaleH, -0.74 * scaleH],
-      rx: barrelRx * 0.78,
-      rz: barrelRy * 0.76,
-      exponent: 0.88,
-      vCoord: 0.94,
-      color: coatRear,
-      influences: [{ boneIndex: hindBone, weight: 1 }],
-    },
-    // Tail-root rear cap
-    {
-      center: [0, barrelY - 0.016 * scaleH, -0.81 * scaleH],
-      rx: barrelRx * 0.34,
-      rz: barrelRy * 0.36,
-      exponent: 0.92,
-      vCoord: 1.0,
-      color: coatRear,
-      influences: [{ boneIndex: hindBone, weight: 1 }],
-    },
+  // Barrel stations from chest prow to tail root. `top`/`bottom` are offsets from the withers line in
+  // units of barrel depth, so the topline reads withers → dipped back → croup and the belly line reads
+  // deep girth → tucked flank. `hind` is the share of skin weight on the hind-pelvis bone.
+  const stations: ReadonlyArray<{
+    t: number;
+    top: number;
+    bottom: number;
+    width: number;
+    exponent: number;
+    color: [number, number, number];
+    hind: number;
+  }> = [
+    { t: 0.0, top: -0.2, bottom: -0.74, width: 0.56, exponent: 0.84, color: coatLight, hind: 0 }, // chest prow
+    { t: 0.14, top: 0.0, bottom: -0.96, width: 0.9, exponent: 0.86, color: coatLight, hind: 0 }, // withers / shoulder
+    { t: 0.3, top: -0.02, bottom: -1.03, width: 1.0, exponent: 0.9, color: coatMid, hind: 0.18 }, // girth (deepest)
+    { t: 0.5, top: -0.07, bottom: -0.98, width: 1.0, exponent: 0.92, color: coatMid, hind: 0.62 }, // back / ribs
+    { t: 0.68, top: -0.05, bottom: -0.86, width: 0.92, exponent: 0.92, color: coatMid, hind: 0.88 }, // loin / flank tuck
+    { t: 0.84, top: -0.01, bottom: -0.9, width: 1.08, exponent: 0.88, color: coatRear, hind: 1 }, // croup / haunch
+    { t: 0.95, top: -0.08, bottom: -0.76, width: 0.8, exponent: 0.88, color: coatRear, hind: 1 }, // rump
+    { t: 1.0, top: -0.12, bottom: -0.5, width: 0.3, exponent: 0.92, color: coatRear, hind: 1 }, // tail-root cap
   ];
+
+  const rings: LoftRing[] = stations.map((st) => {
+    const topY = body.backTopY + st.top * body.depth;
+    const bottomY = body.backTopY + st.bottom * body.depth;
+    return {
+      center: [0, (topY + bottomY) / 2, body.zFront - st.t * body.length],
+      rx: body.rx * st.width,
+      rz: (topY - bottomY) / 2,
+      exponent: st.exponent,
+      vCoord: st.t,
+      color: st.color,
+      influences:
+        st.hind <= 0
+          ? [{ boneIndex: pelvisBone, weight: 1 }]
+          : st.hind >= 1
+            ? [{ boneIndex: hindBone, weight: 1 }]
+            : [
+                { boneIndex: pelvisBone, weight: 1 - st.hind },
+                { boneIndex: hindBone, weight: st.hind },
+              ],
+    };
+  });
 
   builder.beginPart('body_centaur_chassis', 'Corpo Equino (Centauro)', 'torso_main', 'body');
   builder.addLoft({
