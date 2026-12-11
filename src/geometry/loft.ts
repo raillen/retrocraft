@@ -28,6 +28,8 @@ export interface LoftRing {
   vCoord: number; // 0..1 along tube
   influences: SkinInfluence[];
   color?: [number, number, number];
+  /** Optional per-azimuth vertex colour (baked AO); overrides `color` for that column */
+  colorAt?: (theta: number) => [number, number, number];
   /** Optional directional profile deformation (angle -> radial multiplier) */
   profileMod?: (theta: number) => number;
   /** Optional per-azimuth skin weights (theta -> bone influences) for multi-panel drapes */
@@ -62,6 +64,11 @@ export interface LoftOptions {
   taubinIterations?: number;
   /** Lock ring frames strictly horizontal (world XZ plane) even when centers slope in X/Z */
   horizontalRings?: boolean;
+  /**
+   * Monotone map from column fraction (0..1) to angle fraction (0..1). Lets a loft concentrate
+   * columns where detail lives (the face) while u stays proportional to the real angle.
+   */
+  columnWarp?: (t: number) => number;
 }
 
 export interface MeshBuilderLodConfig {
@@ -195,6 +202,7 @@ export class ProceduralMeshBuilder {
       conformOffset = 0.01,
       taubinIterations = 0,
       horizontalRings = false,
+      columnWarp,
     } = opts;
 
     let rings = opts.rings;
@@ -277,7 +285,7 @@ export class ProceduralMeshBuilder {
       const row: Vec3[] = [];
 
       for (let c = 0; c < cols; c++) {
-        const uFrac = c / radialSegments;
+        const uFrac = columnWarp ? columnWarp(c / radialSegments) : c / radialSegments;
         const theta = uFrac * Math.PI * 2 + twist;
         const cosT = Math.cos(theta);
         const sinT = Math.sin(theta);
@@ -362,7 +370,7 @@ export class ProceduralMeshBuilder {
 
       const twist = ring.twist ?? 0;
       for (let c = 0; c < cols; c++) {
-        const uFrac = c / radialSegments;
+        const uFrac = columnWarp ? columnWarp(c / radialSegments) : c / radialSegments;
         const u = uvRect.u0 + (uvRect.u1 - uvRect.u0) * uFrac;
         const theta = uFrac * Math.PI * 2 + twist;
         const pos = gridPos[r][c];
@@ -375,7 +383,7 @@ export class ProceduralMeshBuilder {
           v,
           influences,
           fallbackBoneIndex,
-          ring.color ?? [1, 1, 1],
+          ring.colorAt ? ring.colorAt(theta) : (ring.color ?? [1, 1, 1]),
         );
         idxRow.push(idx);
       }

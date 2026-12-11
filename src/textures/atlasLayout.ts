@@ -1,4 +1,6 @@
+import type { HeadFamily } from '../domain/types';
 import type { UvRect } from '../geometry/loft';
+import { clamp } from '../geometry/math';
 
 export interface AtlasRegionSpec {
   id: string;
@@ -129,4 +131,70 @@ export const ORGANIC_SKIN_SUBREGIONS = {
   limbs: makeSubRegion(ATLAS_REGIONS.skin.rect, 0.64, 0.0, 1.0, 1.0, 0.012),
 } as const;
 
+/**
+ * Returns [eu, ev, sideSign] for 0..6 eyes, honoring eyeSpacing & eyeHeight.
+ * sideSign: -1 (left of UV center), +1 (right of UV center), 0 (centered cyclops/third eye).
+ */
+export function computeFaceUvEyes(
+  eyeCount: number,
+  family: HeadFamily,
+  eyeSpacing: number,
+  eyeHeight: number,
+): Array<[number, number, -1 | 0 | 1]> {
+  const isBovine = family === 'bovine';
+  const baseSpread = isBovine ? 0.102 : family === 'reptilian' ? 0.125 : 0.106;
+  const spread = baseSpread * clamp(eyeSpacing, 0.7, 1.35);
+  const baseV = (isBovine ? 0.585 : 0.545) + clamp(eyeHeight, -0.08, 0.08);
+  const upperLift = isBovine ? 0.072 : 0.095;
+  const thirdLift = isBovine ? 0.082 : 0.105;
+  switch (eyeCount) {
+    case 0:
+      return [];
+    case 1:
+      return [[0.5, baseV + 0.015, 0]];
+    case 2:
+      return [
+        [0.5 - spread, baseV, -1],
+        [0.5 + spread, baseV, 1],
+      ];
+    case 3:
+      return [
+        [0.5 - spread, baseV - 0.02, -1],
+        [0.5 + spread, baseV - 0.02, 1],
+        [0.5, baseV + thirdLift, 0],
+      ];
+    case 4:
+      return [
+        [0.5 - spread, baseV - 0.03, -1],
+        [0.5 + spread, baseV - 0.03, 1],
+        [0.5 - spread * 0.72, baseV + upperLift, -1],
+        [0.5 + spread * 0.72, baseV + upperLift, 1],
+      ];
+    case 5:
+      return [
+        [0.5 - spread, baseV - 0.03, -1],
+        [0.5 + spread, baseV - 0.03, 1],
+        [0.5 - spread * 0.84, baseV + upperLift * 0.88, -1],
+        [0.5 + spread * 0.84, baseV + upperLift * 0.88, 1],
+        [0.5, baseV + upperLift * 1.24, 0],
+      ];
+    default:
+      return [
+        [0.5 - spread, baseV - 0.04, -1],
+        [0.5 + spread, baseV - 0.04, 1],
+        [0.5 - spread * 0.88, baseV + upperLift * 0.52, -1],
+        [0.5 + spread * 0.88, baseV + upperLift * 0.52, 1],
+        [0.5 - spread * 0.52, baseV + upperLift * 1.28, -1],
+        [0.5 + spread * 0.52, baseV + upperLift * 1.28, 1],
+      ];
+  }
+}
 
+/**
+ * Face-region painter coordinates (lu, lv in 0..1 of the full face rect) map to the head loft's
+ * (uFrac around the skull, vCoord along the ring stack) through the 0.012 pad plus the painter's
+ * 0.024 inset: lu = 0.024 + 0.952 * uFrac. Single owner of that relation for geometry and tests.
+ */
+export function faceUvToLoft(lu: number, lv: number): { uFrac: number; vCoord: number } {
+  return { uFrac: (lu - 0.024) / 0.952, vCoord: (lv - 0.024) / 0.952 };
+}

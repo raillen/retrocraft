@@ -17,7 +17,12 @@ import type {
 } from '../domain/types';
 import { add3, clamp, normalize3, scale3, sub3 } from '../geometry/math';
 import { resolveAnatomicalSurface } from './anatomicalSurface';
-import { resolveHeadHeightMeters } from './proportions';
+import {
+  CENTAUR_PROPORTIONS,
+  centaurPelvisY,
+  resolveCentaurBody,
+  resolveHeadHeightMeters,
+} from './proportions';
 
 /**
  * Resolves the typed anatomy node graph (ADR-01) into:
@@ -42,8 +47,10 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
 
   const legWeight = clamp(0.52 * p.legLength, 0.34, 0.62);
   const torsoWeight = 1 - legWeight;
-  const rawLegH = bodyAvailH * legWeight;
-  const rawTorsoH = bodyAvailH * torsoWeight;
+  // Centaur: the "legs" are the horse body, so the human waist rides on the withers line (Dossier §20.7c).
+  const isCentaurPlan = bodyPlan === 'centaur';
+  const rawLegH = isCentaurPlan ? centaurPelvisY(totalHeight, scaleH) : bodyAvailH * legWeight;
+  const rawTorsoH = isCentaurPlan ? Math.max(bodyAvailH - rawLegH, totalHeight * 0.2) : bodyAvailH * torsoWeight;
 
   const footH = s.footwear === 'hooves' ? rawLegH * 0.11 : rawLegH * 0.095;
   const pelvisY = rawLegH;
@@ -86,6 +93,9 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const waistHalfW = surface.waistW;
   const hipHalfW = surface.hipW;
   const hipHalfD = surface.hipD;
+  const centaurBody = isCentaurPlan
+    ? resolveCentaurBody({ pelvisY, torsoHeight, scaleH, hipHalfW, musculature: surface.musculature })
+    : null;
 
   const sockets: SocketDefinition[] = [];
   const socketMap: Record<string, SocketDefinition> = {};
@@ -235,10 +245,9 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       boneId: 'torso_main/pelvis',
       role: 'hip',
       side,
-      position:
-        bodyPlan === 'centaur'
-          ? [sign * hipHalfW * 0.92, pelvisY - 0.045 * scaleH, 0.055 * scaleH]
-          : [sign * hipHalfW * 0.62, pelvisY + 0.01, 0],
+      position: centaurBody
+        ? [sign * centaurBody.rx * 0.72, centaurBody.frontHip.y, centaurBody.frontHip.z]
+        : [sign * hipHalfW * 0.62, pelvisY + 0.01, 0],
       outward: [sign * 0.08, -1, 0],
       tangent: [0, 0, 1],
       normal: [sign, 0, 0],
@@ -272,9 +281,9 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   let tailMountPos: Vec3 = [0, pelvisY + torsoHeight * 0.08, -chestHalfD * 0.82];
   let tailMountBoneId = 'torso_main/pelvis';
 
-  if (bodyPlan === 'centaur') {
-    const hindStart: Vec3 = [0, pelvisY - 0.1 * scaleH, -0.05 * scaleH];
-    const hindEnd: Vec3 = [0, pelvisY - 0.1 * scaleH, -0.68 * scaleH];
+  if (centaurBody) {
+    const hindStart: Vec3 = [0, centaurBody.centerY, centaurBody.hindBoneHeadZ];
+    const hindEnd: Vec3 = [0, centaurBody.centerY, centaurBody.hindBoneTailZ];
     bones.push({
       id: 'torso_main/hind_pelvis',
       parentId: 'torso_main/pelvis',
@@ -290,7 +299,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
       nodeId: 'torso_main',
       a: hindStart,
       b: hindEnd,
-      radius: Math.max(hipHalfW * 0.94, 0.135 * scaleH),
+      radius: Math.max(hipHalfW * 0.94, centaurBody.ry),
     });
     for (const side of ['left', 'right'] as const) {
       const sign = side === 'left' ? 1 : -1;
@@ -301,7 +310,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
         boneId: 'torso_main/hind_pelvis',
         role: 'hind_hip',
         side,
-        position: [sign * hipHalfW * 0.96, pelvisY - 0.11 * scaleH, -0.59 * scaleH],
+        position: [sign * centaurBody.rx * 0.72, centaurBody.hindHip.y, centaurBody.hindHip.z],
         outward: [sign * 0.08, -1, -0.04],
         tangent: [0, 0, 1],
         normal: [sign, 0, 0],
@@ -312,7 +321,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
         radius: hipHalfW * 0.52 * p.legThickness * surface.legAdiposeMult,
       });
     }
-    tailMountPos = [0, pelvisY - 0.075 * scaleH, -0.77 * scaleH];
+    tailMountPos = [0, centaurBody.tailMount.y, centaurBody.tailMount.z];
     tailMountBoneId = 'torso_main/hind_pelvis';
   } else if (bodyPlan === 'arachnid') {
     const abdStart: Vec3 = [0, pelvisY - 0.04 * scaleH, -0.1 * scaleH];
@@ -790,17 +799,30 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
     const isHindLeg = sock.role === 'hind_hip';
     const isDigitigrade = s.legStyle === 'digitigrade' || isHindLeg;
 
-    const kneePos: Vec3 = isHindLeg
-      ? [hipPos[0] + sign * 0.012, footH + legSpanY * 0.58, hipPos[2] + 0.095 * scaleH]
-      : isDigitigrade
-        ? [hipPos[0] + sign * 0.015, footH + legSpanY * 0.56, hipPos[2] + 0.08 * scaleH]
-        : [hipPos[0] + sign * 0.008, footH + legSpanY * 0.52, hipPos[2] + 0.024 * scaleH];
+    // Equine limb (centaur): carpus/hock sit low (~40% of the span) and the cannon is long. Forelegs are
+    // nearly straight below the carpus; the hock points rearward and the cannon returns forward to the fetlock.
+    const equineKneeY = footH + legSpanY * CENTAUR_PROPORTIONS.jointHeightRatio;
+    const equineFetlockY = footH * 1.35;
 
-    const anklePos: Vec3 = isHindLeg
-      ? [hipPos[0] + sign * 0.01, footH * 1.18, hipPos[2] - 0.075 * scaleH]
-      : isDigitigrade
-        ? [hipPos[0] + sign * 0.012, footH * 1.12, hipPos[2] - 0.055 * scaleH]
-        : [hipPos[0] + sign * 0.008, footH, hipPos[2] - 0.01 * scaleH];
+    const kneePos: Vec3 = centaurBody
+      ? isHindLeg
+        ? [hipPos[0] + sign * 0.01, equineKneeY, hipPos[2] - 0.09 * scaleH]
+        : [hipPos[0] + sign * 0.008, equineKneeY, hipPos[2] + 0.012 * scaleH]
+      : isHindLeg
+        ? [hipPos[0] + sign * 0.012, footH + legSpanY * 0.58, hipPos[2] + 0.095 * scaleH]
+        : isDigitigrade
+          ? [hipPos[0] + sign * 0.015, footH + legSpanY * 0.56, hipPos[2] + 0.08 * scaleH]
+          : [hipPos[0] + sign * 0.008, footH + legSpanY * 0.52, hipPos[2] + 0.024 * scaleH];
+
+    const anklePos: Vec3 = centaurBody
+      ? isHindLeg
+        ? [kneePos[0], equineFetlockY, kneePos[2] + 0.04 * scaleH]
+        : [kneePos[0], equineFetlockY, kneePos[2] - 0.008 * scaleH]
+      : isHindLeg
+        ? [hipPos[0] + sign * 0.01, footH * 1.18, hipPos[2] - 0.075 * scaleH]
+        : isDigitigrade
+          ? [hipPos[0] + sign * 0.012, footH * 1.12, hipPos[2] - 0.055 * scaleH]
+          : [hipPos[0] + sign * 0.008, footH, hipPos[2] - 0.01 * scaleH];
 
     const isHoofStyle = s.footwear === 'hooves' || bodyPlan === 'centaur';
     const footTipPos: Vec3 = [

@@ -204,7 +204,10 @@ export function createRetroCharacterMaterial(
       uniform float uVertexSnap;
       uniform vec2 uSnapGrid;
       uniform float uAffineUv;
-      noperspective varying vec2 vAffineUv;
+      // WebGL2 (GLSL ES 3.00) não tem 'noperspective': emula-se enviando uv*w e w;
+      // a divisão por perspectiva do hardware cancela e o fragmento recupera a UV linear em tela.
+      varying vec2 vAffineUv;
+      varying float vAffineW;
       varying float vRetroDepth;
       ${shader.vertexShader}
     `.replace(
@@ -212,8 +215,9 @@ export function createRetroCharacterMaterial(
       `
       #include <project_vertex>
       vRetroDepth = -mvPosition.z;
+      vAffineW = gl_Position.w;
       #ifdef USE_MAP
-        vAffineUv = vMapUv;
+        vAffineUv = vMapUv * gl_Position.w;
       #else
         vAffineUv = vec2(0.0);
       #endif
@@ -243,7 +247,8 @@ export function createRetroCharacterMaterial(
       uniform sampler2D uBlinkMap;
       uniform float uBlinkAmount;
       uniform float uShadingMode;
-      noperspective varying vec2 vAffineUv;
+      varying vec2 vAffineUv;
+      varying float vAffineW;
       varying float vRetroDepth;
 
       float retroDitherOffset(vec2 fragCoord, float mode) {
@@ -279,8 +284,8 @@ export function createRetroCharacterMaterial(
         `
         #ifdef USE_MAP
           vec2 finalUv = vMapUv;
-          if (uRetroEnabled > 0.5 && uAffineUv > 0.5) {
-            vec2 delta = clamp(vAffineUv - vMapUv, vec2(-uAffineClamp), vec2(uAffineClamp));
+          if (uRetroEnabled > 0.5 && uAffineUv > 0.5 && vAffineW > 0.0001) {
+            vec2 delta = clamp(vAffineUv / vAffineW - vMapUv, vec2(-uAffineClamp), vec2(uAffineClamp));
             finalUv = vMapUv + delta * uAffineStrength;
           }
           vec4 sampledDiffuseColor = texture2D( map, finalUv );

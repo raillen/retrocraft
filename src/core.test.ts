@@ -69,7 +69,7 @@ import {
   toggleTailNode,
 } from './morphology/graph';
 import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
-import { SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
+import { ATLAS_REGIONS, computeFaceUvEyes, faceUvToLoft, SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
 import { roundTripGlbWithThreeLoader, validateGlbBinary } from './validation/gltfValidator';
 import { validateBuiltAsset } from './validation/validator';
 
@@ -2112,7 +2112,12 @@ test('P1 glTF 2.0 Structural Check: binary GLB accessors, JOINTS_0 bounds, WEIGH
   }
 });
 
-test('P2 Budget Enforcement: all 14 curated presets pass ps1-authentic (<=2200), n64-dreamcast (<=5500), and retro-hd (<=12000)', () => {
+test('P2 Budget Enforcement (R16: teto 3×): all 14 curated presets pass ps1-authentic (<=6600), n64-dreamcast (<=16500), and retro-hd (<=36000)', () => {
+  assert.deepEqual(
+    [MODELING_TIERS['ps1-authentic'].triangleBudgetMax, MODELING_TIERS['n64-dreamcast'].triangleBudgetMax, MODELING_TIERS['retro-hd'].triangleBudgetMax],
+    [6600, 16500, 36000],
+    'R16 (07/12/2026): user-approved 3× ceiling over the original 2200/5500/12000',
+  );
   const tiers: ModelingTierId[] = ['ps1-authentic', 'n64-dreamcast', 'retro-hd'];
   for (const preset of CHARACTER_PRESETS) {
     for (const tierId of tiers) {
@@ -2534,7 +2539,7 @@ test('R14: In-repo glTF 2.0 binary conformance validator and Three.js GLTFLoader
       {
         label: 'arachnid-standard-lod2',
         buildDef: () => {
-          const d = getPresetById('arachnid-weaver').create('RC-R14-ARA');
+          const d = getPresetById('drider-weaver').create('RC-R14-ARA');
           applyBodyPlan(d, 'arachnid');
           d.visual.atlasResolution = 64;
           return d;
@@ -2545,7 +2550,7 @@ test('R14: In-repo glTF 2.0 binary conformance validator and Three.js GLTFLoader
       {
         label: 'serpentine-unlit-lod0',
         buildDef: () => {
-          const d = getPresetById('serpent-naga').create('RC-R14-SER');
+          const d = getPresetById('naga-oracle').create('RC-R14-SER');
           applyBodyPlan(d, 'serpentine');
           d.visual.atlasResolution = 64;
           return d;
@@ -2610,3 +2615,148 @@ test('R14: In-repo glTF 2.0 binary conformance validator and Three.js GLTFLoader
 
 
 
+
+test('Centaur: equine proportions stay inside the Dossier ranges (withers, barrel, cannon, hock)', () => {
+  const asset = buildCharacter(getPresetById('centaur-ranger').create());
+  const chassis = asset.mesh.parts.find((p) => p.id === 'body_centaur_chassis');
+  assert.ok(chassis, 'centaur must emit a chassis part');
+
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (let v = chassis.vertexStart; v < chassis.vertexStart + chassis.vertexCount; v++) {
+    for (let k = 0; k < 3; k++) {
+      const x = asset.mesh.positions[v * 3 + k];
+      lo[k] = Math.min(lo[k], x);
+      hi[k] = Math.max(hi[k], x);
+    }
+  }
+  let totalH = 0;
+  for (let i = 1; i < asset.mesh.positions.length; i += 3) totalH = Math.max(totalH, asset.mesh.positions[i]);
+
+  const m = asset.morphology.metrics;
+  const torso = m.torsoTopY - m.pelvisY;
+  const backTop = hi[1];
+  const bone = (id: string) => {
+    const b = asset.skeleton.bones.find((x) => x.id === id);
+    assert.ok(b, `missing bone ${id}`);
+    return b;
+  };
+  const front = bone('leg_l/thigh');
+  const frontShin = bone('leg_l/shin');
+  const hind = bone('leg_hind_l/thigh');
+  const hindShin = bone('leg_hind_l/shin');
+
+  // Withers ≈ 4 ft under a ~7 ft creature (§20.7c): 0.52–0.60 of total height.
+  assert.ok(backTop / totalH > 0.5 && backTop / totalH < 0.6, `withers/height ${(backTop / totalH).toFixed(3)}`);
+  // Barrel ≈ 1.5× (§24.1) to ≈ 2× (§20.7c) the human torso (loft caps add a few percent).
+  const barrelRatio = (hi[2] - lo[2]) / torso;
+  assert.ok(barrelRatio > 1.5 && barrelRatio < 2.1, `barrel/torso ${barrelRatio.toFixed(3)}`);
+  // A real barrel is deep, not a tube: depth ≥ 40% of the withers height.
+  assert.ok((hi[1] - lo[1]) / backTop >= 0.4, 'barrel too shallow');
+  // Legs are about half the withers height below the belly.
+  assert.ok(lo[1] / backTop > 0.45 && lo[1] / backTop < 0.62, `belly clearance ${(lo[1] / backTop).toFixed(3)}`);
+  // Carpus/hock sit low (35–45% of the span) instead of at a human knee's ~60%.
+  assert.ok(frontShin.head[1] / backTop < 0.45, 'carpus too high (human-knee proportions)');
+  assert.ok(hindShin.head[1] / backTop < 0.45, 'hock too high (human-knee proportions)');
+  // Forelegs are nearly straight below the carpus; the hock points rearward and the cannon returns forward.
+  assert.ok(Math.abs(frontShin.head[2] - front.head[2]) < 0.06, 'foreleg carpus not under the shoulder');
+  assert.ok(hindShin.head[2] < hind.head[2] - 0.05, 'hock must sit behind the hip');
+  assert.ok(hindShin.tail[2] > hindShin.head[2], 'hind cannon must return forward to the fetlock');
+  assert.equal(asset.validation.passed, true, 'reshaped centaur must still pass validation');
+});
+
+// ---------------------------------------------------------------------------------------------
+// R16 Fase A: crânio por estações, amostragem angular frontal, nariz integrado, órbitas alinhadas
+// ---------------------------------------------------------------------------------------------
+type R16Def = ReturnType<(typeof CHARACTER_PRESETS)[number]['create']>;
+const R16_TIERS = ['ps1-authentic', 'n64-dreamcast', 'retro-hd'] as const;
+
+function buildR16Head(family: string, tier: string, mutate?: (d: R16Def) => void) {
+  const def = CHARACTER_PRESETS[0].create();
+  def.facial.headFamily = family as R16Def['facial']['headFamily'];
+  def.visual.modelingTier = tier as R16Def['visual']['modelingTier'];
+  def.visual.atlasResolution = 64;
+  mutate?.(def);
+  const asset = buildCharacter(def);
+  assert.equal(asset.validation.passed, true, `${family}/${tier}: validation`);
+  const part = asset.mesh.parts.find((p) => p.id === 'head_cranium');
+  assert.ok(part, 'head_cranium part');
+  const bone = asset.skeleton.bones[asset.skeleton.idToIndex['head_primary/head']];
+  return { asset, part, cx: bone.head[0], cz: bone.head[2], cy: asset.morphology.metrics.headCenterY, def };
+}
+
+test('R16 A: >=55% of head_cranium vertices sit in the front hemisphere (+-75deg from +Z) for organic families', () => {
+  // head_cranium inclui nariz, orelhas e presas: a medida vale para a peça inteira.
+  for (const family of ['human', 'elf', 'orc', 'feline', 'reptilian']) {
+    for (const tier of R16_TIERS) {
+      const { asset, part, cx, cz } = buildR16Head(family, tier);
+      let front = 0;
+      for (let i = part.vertexStart; i < part.vertexStart + part.vertexCount; i++) {
+        const ang = (Math.abs(Math.atan2(asset.mesh.positions[i * 3] - cx, asset.mesh.positions[i * 3 + 2] - cz)) * 180) / Math.PI;
+        if (ang <= 75) front++;
+      }
+      const share = front / part.vertexCount;
+      assert.ok(share >= 0.55, `${family}/${tier}: front share ${(share * 100).toFixed(1)}% < 55%`);
+    }
+  }
+});
+
+test('R16 A: nose is real geometry projecting >=12% of rz beyond the face plane, and scales with noseProjection', () => {
+  for (const tier of R16_TIERS) {
+    const protrusion = (mutate?: (d: R16Def) => void) => {
+      const { asset, part, cx, cz, cy } = buildR16Head('human', tier, mutate);
+      const m = asset.morphology.metrics;
+      let maxZ = -Infinity;
+      for (let i = part.vertexStart; i < part.vertexStart + part.vertexCount; i++) {
+        const x = asset.mesh.positions[i * 3] - cx;
+        const y = asset.mesh.positions[i * 3 + 1] - cy;
+        if (Math.abs(x) < 0.1 * m.headRadiusX && y > -0.3 * m.headRadiusY && y < -0.1 * m.headRadiusY) {
+          maxZ = Math.max(maxZ, asset.mesh.positions[i * 3 + 2] - cz);
+        }
+      }
+      return maxZ / m.headRadiusZ;
+    };
+    const flat = protrusion((d) => { d.facial.noseStyle = 'flat'; });
+    const normal = protrusion((d) => { d.facial.noseStyle = 'straight'; d.facial.noseProjection = 1; });
+    const big = protrusion((d) => { d.facial.noseStyle = 'straight'; d.facial.noseProjection = 1.6; });
+    assert.ok(normal - flat >= 0.12, `${tier}: nose projects ${(100 * (normal - flat)).toFixed(1)}% of rz (< 12%)`);
+    assert.ok(big > normal + 0.03, `${tier}: noseProjection 1.6 must project more than 1.0`);
+  }
+});
+
+test('R16 A: painted eyes land on the recessed orbits (geometry, UV and world angle agree)', () => {
+  for (const tier of R16_TIERS) {
+    const eyed = buildR16Head('human', tier);
+    const blind = buildR16Head('human', tier, (d) => { d.facial.eyeCount = 0; });
+    assert.equal(eyed.part.vertexCount, blind.part.vertexCount, 'eye count must not change topology');
+    const f = ATLAS_REGIONS.face.rect;
+    const eyes = computeFaceUvEyes(eyed.def.facial.eyeCount, 'human', eyed.def.facial.eyeSpacing, eyed.def.facial.eyeHeight);
+    assert.equal(eyes.length, 2);
+    // vértice mais afundado de cada lado = centro da órbita real.
+    for (const [eu, ev] of eyes) {
+      const side = eu < 0.5 ? -1 : 1;
+      let best = -1;
+      let at = -1;
+      for (let k = 0; k < eyed.part.vertexCount; k++) {
+        const i = eyed.part.vertexStart + k;
+        const j = blind.part.vertexStart + k;
+        if (Math.sign(eyed.asset.mesh.positions[i * 3] - eyed.cx) !== side) continue;
+        const d = Math.hypot(
+          eyed.asset.mesh.positions[i * 3] - blind.asset.mesh.positions[j * 3],
+          eyed.asset.mesh.positions[i * 3 + 1] - blind.asset.mesh.positions[j * 3 + 1],
+          eyed.asset.mesh.positions[i * 3 + 2] - blind.asset.mesh.positions[j * 3 + 2],
+        );
+        if (d > best) { best = d; at = i; }
+      }
+      assert.ok(best > 0.003, `${tier}: orbit recess too shallow (${(best * 1000).toFixed(1)} mm)`);
+      const lu = (eyed.asset.mesh.uvs[at * 2] - f.u0) / (f.u1 - f.u0);
+      const lv = (eyed.asset.mesh.uvs[at * 2 + 1] - f.v0) / (f.v1 - f.v0);
+      assert.ok(Math.abs(lu - eu) <= 0.04 && Math.abs(lv - ev) <= 0.05,
+        `${tier}: recess at face uv (${lu.toFixed(3)},${lv.toFixed(3)}) vs painted eye (${eu.toFixed(3)},${ev.toFixed(3)})`);
+      const ang = (Math.atan2(eyed.asset.mesh.positions[at * 3] - eyed.cx, eyed.asset.mesh.positions[at * 3 + 2] - eyed.cz) * 180) / Math.PI;
+      const expected = (faceUvToLoft(eu, ev).uFrac - 0.5) * 360; // 0.5 = front (+Z)
+      assert.ok(Math.sign(ang) === side, `${tier}: orbit on the wrong side (${ang.toFixed(1)}deg)`);
+      assert.ok(Math.abs(Math.abs(ang) - Math.abs(expected)) <= 12, `${tier}: orbit at ${ang.toFixed(1)}deg, painter says ${expected.toFixed(1)}deg`);
+    }
+  }
+});
