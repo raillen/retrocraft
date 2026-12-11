@@ -51,9 +51,21 @@ export function isFaceMaskBlockedByHeadFamily(headFamily?: HeadFamily): boolean 
   return headFamily === 'bovine';
 }
 
+/** R16 §2.3: muzzle heads clip scalp hair; automaton hulls and scaled heads carry none. */
 export function isHairBlockedByHeadFamily(headFamily?: HeadFamily): boolean {
-  return headFamily === 'bovine';
+  return headFamily === 'bovine' || headFamily === 'mechanical' || headFamily === 'reptilian';
 }
+
+/** R16 §2.3: hull and scales grow no beard (bovine keeps it: its scalp lock is about clipping, not fur). */
+export function isFacialHairBlockedByHeadFamily(headFamily?: HeadFamily): boolean {
+  return headFamily === 'mechanical' || headFamily === 'reptilian';
+}
+
+const HAIR_BLOCK_REASON: Partial<Record<HeadFamily, string>> = {
+  bovine: 'Bloqueado na cabeça bovina / cavalo / minotauro (impede clipping e sobreposição geométrica).',
+  mechanical: 'Bloqueado na cabeça mecânica (casco de autômato, sem pelos).',
+  reptilian: 'Bloqueado na cabeça reptiliana (escamas, sem pelos).',
+};
 
 export interface HeadSlotLocks {
   fullHeadActive: boolean;
@@ -69,7 +81,7 @@ export interface HeadSlotLocks {
 
 /**
  * Returns which head-mounted slots are blocked by the currently equipped headgear
- * or head morphology (e.g., bovine/horse/minotaur heads block face masks and scalp hair).
+ * or head morphology (bovine heads block face masks; bovine, mechanical and reptilian heads block scalp hair).
  */
 export function getHeadSlotLocks(
   style: Pick<StyleConfig, 'helmet'>,
@@ -90,8 +102,8 @@ export function getHeadSlotLocks(
       : null;
   const hairReason = full
     ? helmetReason
-    : hairBlockedByHead
-      ? 'Bloqueado na cabeça bovina / cavalo / minotauro (impede clipping e sobreposição geométrica).'
+    : hairBlockedByHead && headFamily
+      ? (HAIR_BLOCK_REASON[headFamily] ?? null)
       : null;
   return {
     fullHeadActive: full,
@@ -99,7 +111,7 @@ export function getHeadSlotLocks(
     faceMaskLocked: full || snoutBlocked,
     earringsLocked: full,
     hairLocked: full || hairBlockedByHead,
-    facialHairLocked: full,
+    facialHairLocked: full || isFacialHairBlockedByHeadFamily(headFamily),
     reason: helmetReason,
     faceMaskReason,
     hairReason,
@@ -170,6 +182,9 @@ export function enforceHeadgearConstraints(draft: CharacterDefinition): void {
   if (isHairBlockedByHeadFamily(draft.facial.headFamily)) {
     draft.facial.hairStyle = 'none';
     draft.facial.bangsStyle = 'none';
+  }
+  if (isFacialHairBlockedByHeadFamily(draft.facial.headFamily)) {
+    draft.facial.facialHair = 'none';
   }
   const footType = resolveEffectiveFootType(draft);
   if (!isFootwearAllowedForFootType(footType, draft.style.footwear)) {

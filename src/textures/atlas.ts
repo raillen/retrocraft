@@ -1,4 +1,4 @@
-import { resolveItemMaterial } from '../domain/headgearRules';
+import { isFacialHairBlockedByHeadFamily, resolveItemMaterial } from '../domain/headgearRules';
 import { fnv1a32 } from '../domain/prng';
 import type {
   CharacterDefinition,
@@ -15,6 +15,8 @@ import {
   ATLAS_REGION_LIST,
   ATLAS_REGIONS,
   computeFaceUvEyes,
+  computeMechanicalVisorBand,
+  MECHANICAL_PLATE_HALF_LU,
   ORGANIC_SKIN_SUBREGIONS,
   SKELETAL_SKIN_SUBREGIONS,
 } from './atlasLayout';
@@ -407,6 +409,9 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
   const lipCol = hexToRgb255(pal.lip);
   const makeupCol = hexToRgb255(pal.makeup);
   const metal = hexToRgb255(pal.metal);
+  // R16 §2.3 (no skin on a hull): the skin picker sets chassis brightness only, never its hue.
+  const skinLuma = skin[0] * 0.299 + skin[1] * 0.587 + skin[2] * 0.114;
+  const chassis = mixRgb255([skinLuma, skinLuma, skinLuma], metal, 0.45);
   const accent = hexToRgb255(pal.accent);
 
   const seedNum = fnv1a32(`${def.seed}|${f.headFamily}|${vis.clothPattern}`);
@@ -702,7 +707,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
         const panel = Math.abs(lv - 0.5) < 0.015 || Math.abs(lu - 0.25) < 0.014 || Math.abs(lu - 0.75) < 0.014;
         col = panel
           ? shadeRgb255(metal, 0.45)
-          : shadeRgb255(mixRgb255(skin, metal, 0.4), 0.94 + Math.exp(-Math.pow((lv - 0.68) / 0.16, 2)) * 0.22);
+          : shadeRgb255(chassis, 0.94 + Math.exp(-Math.pow((lv - 0.68) / 0.16, 2)) * 0.22);
       }
 
       const grain = (fbm - 0.5) * 0.07 * skinDetail + (fine - 0.5) * 0.04 * skinDetail;
@@ -1393,6 +1398,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     return col;
   };
 
+  const visorBand = computeMechanicalVisorBand(eyeCount, f.eyeSpacing, f.eyeHeight, f.eyeScale);
   paintRegion(faceRect, (lu, lv, px, py) => {
     const dx = lu - 0.5;
     const dxAbs = Math.abs(dx);
@@ -1574,14 +1580,16 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     } else if (f.headFamily === 'mechanical') {
       // Precision metallic chassis plates + dark seam grooves + optic visor bay
       const spec = Math.exp(-Math.pow((lv - 0.7) / 0.18, 2)) * 0.24;
-      col = shadeRgb255(mixRgb255(skin, metal, 0.45), 0.94 + spec + (fine - 0.5) * 0.06);
+      col = shadeRgb255(chassis, 0.94 + spec + (fine - 0.5) * 0.06);
       const seam =
         Math.abs(lv - 0.74) < 0.012 ||
         Math.abs(lv - 0.35) < 0.012 ||
-        Math.abs(dxAbs - 0.175) < 0.01 ||
+        // Plate edge only where the hull steps (chin step lv≈0.1 .. brow seam 0.74), not over the dome.
+        (Math.abs(dxAbs - MECHANICAL_PLATE_HALF_LU) < 0.01 && lv > 0.1 && lv < 0.74) ||
         (dxAbs < 0.008 && lv > 0.74);
       if (seam) col = shadeRgb255(metal, 0.36);
-      if (frontMask > 0.38 && lv > 0.46 + f.eyeHeight && lv < 0.66 + f.eyeHeight) {
+      // Same band the hull carves as its visor slot (mechanicalHead.ts).
+      if (dxAbs < MECHANICAL_PLATE_HALF_LU && lv > visorBand[0] && lv < visorBand[1]) {
         col = [20, 26, 34];
       }
       // Speaker grille vents at mouth
@@ -1683,7 +1691,7 @@ export function generateProceduralAtlas(def: CharacterDefinition): ProceduralAtl
     }
 
     // Painted beard stubble / shadow under 3D facial hair
-    if (f.facialHair !== 'none' && f.headFamily !== 'mechanical' && f.headFamily !== 'skeletal') {
+    if (f.facialHair !== 'none' && f.headFamily !== 'skeletal' && !isFacialHairBlockedByHeadFamily(f.headFamily)) {
       const isStubble = f.facialHair === 'stubble';
       const isSideburns = f.facialHair === 'sideburns';
       if (isSideburns) {

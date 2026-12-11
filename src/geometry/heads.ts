@@ -1,4 +1,4 @@
-import { isHairBlockedByHeadFamily } from '../domain/headgearRules';
+import { isFacialHairBlockedByHeadFamily, isHairBlockedByHeadFamily } from '../domain/headgearRules';
 import type {
   CharacterDefinition,
   CompiledSkeleton,
@@ -11,6 +11,7 @@ import { buildHairGeometry } from './hair';
 import type { LoftRing, ProceduralMeshBuilder } from './loft';
 import { clamp, lerp } from './math';
 import { buildSkeletalSkullGeometry } from './skeletonBody';
+import { addFacetedPrism, buildMechanicalHead } from './mechanicalHead';
 import { addNoseWedge, addSkull, type SkullContext, type SkullSurface } from './skull';
 
 /**
@@ -74,6 +75,21 @@ export function buildHeadAndHairGeometry(
       [rx, ry, rz],
       seg.headRadial,
     );
+  } else if (family === 'mechanical') {
+    buildMechanicalHead(
+      builder,
+      {
+        center: [cx, cy, cz],
+        radii: [rx, ry, rz],
+        headBoneIndex,
+        eyeCount: clamp(Math.round(f.eyeCount), 0, 6),
+        eyeSpacing: f.eyeSpacing,
+        eyeHeight: f.eyeHeight,
+        eyeScale: f.eyeScale,
+        shape: { jawScale, chinScale, cheek, brow },
+      },
+      seg.headRadial,
+    );
   } else {
     const ctx: SkullContext = {
       family,
@@ -100,13 +116,14 @@ export function buildHeadAndHairGeometry(
       (family === 'reptilian'
         ? 0.72 + f.snoutLength * 0.52
         : family === 'feline'
-          ? 0.34 + f.snoutLength * 0.32
+          ? 0.5 + f.snoutLength * 0.2
           : f.snoutLength * 0.52);
     const snoutY = cy - ry * (family === 'feline' ? 0.24 : 0.26);
     const snoutBaseZ = cz + rz * 0.6;
     const snoutW =
       rx * (family === 'feline' ? 0.4 : 0.46) * clamp(f.noseWidth ?? 1, 0.6, 1.5);
-    const snoutH = ry * (family === 'feline' ? 0.24 : 0.26);
+    // Réptil: focinho achatado dorsoventralmente (lê como réptil de frente, não como bola).
+    const snoutH = ry * (family === 'feline' ? 0.24 : family === 'reptilian' ? 0.19 : 0.26);
 
     const snoutRings: LoftRing[] = [
       {
@@ -143,7 +160,7 @@ export function buildHeadAndHairGeometry(
       hintNormal: [0, 1, 0],
       fallbackBoneIndex: headBoneIndex,
     });
-  } else if (skull && family !== 'mechanical' && f.noseStyle !== 'flat') {
+  } else if (skull && f.noseStyle !== 'flat') {
     // Cunha nasal integrada (raiz, dorso, ponta com asas, columela) nascida da superfície do crânio.
     const style = f.noseStyle;
     const small = style === 'button' || style === 'snub';
@@ -324,32 +341,34 @@ export function buildHeadAndHairGeometry(
           fallbackBoneIndex: headBoneIndex,
         });
       } else if (f.earStyle === 'mechanical') {
-        // Tapered cylindrical audio/sensor pod + upright antenna
+        // Faceted octagonal sensor pod (root buried in the hull) + square antenna
         const podR = ry * 0.2 * eScale;
-        builder.addLoft({
-          rings: [
-            { center: basePos, rx: podR, rz: podR, exponent: 0.78, vCoord: 0, influences: headInf },
-            { center: [basePos[0] + sign * rx * 0.22 * eScale, basePos[1], basePos[2]], rx: podR * 0.82, rz: podR * 0.82, exponent: 0.78, vCoord: 1, influences: headInf },
-          ],
-          radialSegments: 6,
-          uvRect: ATLAS_REGIONS.metal.uv,
-          capStart: false,
-          capEnd: true,
-          hintNormal: [0, 1, 0],
-          fallbackBoneIndex: headBoneIndex,
-        });
-        builder.addLoft({
-          rings: [
-            { center: [basePos[0] + sign * rx * 0.14 * eScale, basePos[1] + podR * 0.6, basePos[2]], rx: rx * 0.04, rz: rx * 0.04, vCoord: 0, influences: headInf },
-            { center: [basePos[0] + sign * rx * 0.18 * eScale, basePos[1] + ry * 0.72 * eScale, basePos[2] - rz * 0.14], rx: rx * 0.02, rz: rx * 0.02, vCoord: 1, influences: headInf },
-          ],
-          radialSegments: 4,
-          uvRect: ATLAS_REGIONS.accent.uv,
-          capStart: false,
-          capEnd: true,
-          hintNormal: [0, 0, 1],
-          fallbackBoneIndex: headBoneIndex,
-        });
+        addFacetedPrism(
+          builder,
+          [basePos[0] - sign * rx * 0.06, basePos[1], basePos[2]],
+          [basePos[0] + sign * rx * 0.22 * eScale, basePos[1], basePos[2]],
+          podR,
+          podR * 0.82,
+          8,
+          [0, 1, 0],
+          [0, 0, 1],
+          ATLAS_REGIONS.metal.uv,
+          headInf,
+          headBoneIndex,
+        );
+        addFacetedPrism(
+          builder,
+          [basePos[0] + sign * rx * 0.14 * eScale, basePos[1] + podR * 0.6, basePos[2]],
+          [basePos[0] + sign * rx * 0.18 * eScale, basePos[1] + ry * 0.72 * eScale, basePos[2] - rz * 0.14],
+          rx * 0.04,
+          rx * 0.02,
+          4,
+          [1, 0, 0],
+          [0, 0, 1],
+          ATLAS_REGIONS.accent.uv,
+          headInf,
+          headBoneIndex,
+        );
       } else {
         // Contoured curved human ear pinna (zero rectangular boxes!)
         const eH = ry * 0.22 * eScale;
@@ -378,7 +397,8 @@ export function buildHeadAndHairGeometry(
     f.facialHair !== 'none' &&
     f.facialHair !== 'stubble' &&
     f.facialHair !== 'sideburns' &&
-    def.style.faceMask === 'none' &&
+    !isFacialHairBlockedByHeadFamily(f.headFamily) &&
+    (def.style.faceMask ?? 'none') === 'none' && // presets leave faceMask unset (recipe import fills 'none')
     def.style.helmet !== 'knight_helm' &&
     def.style.helmet !== 'helmet_sci_fi'
   ) {

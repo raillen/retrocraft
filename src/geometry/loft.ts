@@ -102,6 +102,11 @@ export class ProceduralMeshBuilder {
     indexStart: number;
   } | null = null;
 
+  /** LOD level (0 = full); manual faceted geometry reads it to drop its own segments. */
+  public get lodLevel(): number {
+    return this.lodConfig?.level ?? 0;
+  }
+
   constructor(lodConfig: MeshBuilderLodConfig | null = null) {
     this.lodConfig = lodConfig;
   }

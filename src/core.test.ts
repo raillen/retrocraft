@@ -69,7 +69,14 @@ import {
   toggleTailNode,
 } from './morphology/graph';
 import { buildCharacter, clearBuildCharacterCache } from './pipeline/buildCharacter';
-import { ATLAS_REGIONS, computeFaceUvEyes, faceUvToLoft, SKELETAL_SKIN_SUBREGIONS } from './textures/atlasLayout';
+import {
+  ATLAS_REGIONS,
+  computeFaceUvEyes,
+  computeMechanicalVisorBand,
+  faceUvToLoft,
+  SKELETAL_SKIN_SUBREGIONS,
+} from './textures/atlasLayout';
+import { yOfFaceV } from './geometry/skull';
 import { roundTripGlbWithThreeLoader, validateGlbBinary } from './validation/gltfValidator';
 import { validateBuiltAsset } from './validation/validator';
 
@@ -2788,4 +2795,291 @@ test('R16 A: painted eyes land on the recessed orbits (geometry, UV and world an
       assert.ok(Math.abs(Math.abs(ang) - Math.abs(expected)) <= 12, `${tier}: orbit at ${ang.toFixed(1)}deg, painter says ${expected.toFixed(1)}deg`);
     }
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// R16 Fase B: centauro — barril domina o orçamento, junção sem fresta, cauda com volume
+// ---------------------------------------------------------------------------------------------
+function buildR16Centaur(tier: string) {
+  const def = getPresetById('centaur-ranger').create();
+  def.visual.modelingTier = tier as R16Def['visual']['modelingTier'];
+  const asset = buildCharacter(def);
+  assert.equal(asset.validation.passed, true, `centaur/${tier}: validation`);
+  const part = (id: string) => {
+    const p = asset.mesh.parts.find((x) => x.id === id);
+    assert.ok(p, `centaur/${tier}: missing part ${id}`);
+    return p;
+  };
+  return { asset, part };
+}
+
+// Ray parity against one part's triangles; the ray is tilted to avoid grazing shared edges.
+function insidePart(asset: ReturnType<typeof buildCharacter>, part: { indexStart: number; indexCount: number }, p: number[]) {
+  const P = asset.mesh.positions;
+  const I = asset.mesh.indices;
+  const d = [1, 0.0123, 0.0071];
+  let hits = 0;
+  for (let t = part.indexStart; t < part.indexStart + part.indexCount; t += 3) {
+    const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
+    const e1 = [P[b] - P[a], P[b + 1] - P[a + 1], P[b + 2] - P[a + 2]];
+    const e2 = [P[c] - P[a], P[c + 1] - P[a + 1], P[c + 2] - P[a + 2]];
+    const h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+    const det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    if (Math.abs(det) < 1e-12) continue;
+    const s = [p[0] - P[a], p[1] - P[a + 1], p[2] - P[a + 2]];
+    const u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det;
+    if (u < 0 || u > 1) continue;
+    const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+    const v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det;
+    if (v < 0 || u + v > 1) continue;
+    if ((e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det > 0) hits++;
+  }
+  return hits % 2 === 1;
+}
+
+test('R16 B: centaur barrel (chassis + junction) outweighs the two largest legs at every tier', () => {
+  for (const tier of R16_TIERS) {
+    const { asset, part } = buildR16Centaur(tier);
+    const tris = (id: string) => part(id).indexCount / 3;
+    const barrel = tris('body_centaur_chassis') + tris('body_centaur_junction');
+    const legs = asset.mesh.parts.filter((p) => p.id.startsWith('limb_leg_')).map((p) => p.indexCount / 3).sort((a, b) => b - a);
+    assert.equal(legs.length, 4, `${tier}: four legs`);
+    assert.ok(barrel >= legs[0] + legs[1], `${tier}: barrel ${barrel} tris < leg pair ${legs[0] + legs[1]}`);
+  }
+});
+
+test('R16 B: centaur junction overlaps both the barrel (bottom) and the human torso (top), leaving no gap', () => {
+  for (const tier of R16_TIERS) {
+    const { asset, part } = buildR16Centaur(tier);
+    const j = part('body_centaur_junction');
+    const ys: number[] = [];
+    for (let v = j.vertexStart; v < j.vertexStart + j.vertexCount; v++) ys.push(asset.mesh.positions[v * 3 + 1]);
+    const sorted = [...ys].sort((a, b) => a - b);
+    const lowCut = sorted[Math.floor(sorted.length * 0.2)];
+    const highCut = sorted[Math.ceil(sorted.length * 0.8) - 1];
+    const share = (pick: (y: number) => boolean, host: string) => {
+      let n = 0, inside = 0;
+      for (let v = j.vertexStart; v < j.vertexStart + j.vertexCount; v++) {
+        if (!pick(asset.mesh.positions[v * 3 + 1])) continue;
+        n++;
+        if (insidePart(asset, part(host), [0, 1, 2].map((k) => asset.mesh.positions[v * 3 + k]))) inside++;
+      }
+      return inside / n;
+    };
+    const low = share((y) => y <= lowCut, 'body_centaur_chassis');
+    const high = share((y) => y >= highCut, 'body_torso');
+    assert.ok(low >= 0.9, `${tier}: only ${(low * 100).toFixed(0)}% of the junction base is buried in the barrel`);
+    assert.ok(high >= 0.9, `${tier}: only ${(high * 100).toFixed(0)}% of the junction top is buried in the torso`);
+  }
+});
+
+test('R16 B: centaur tail carries a hair fan (radius >= 18% of the bone chain), not a thin spike', () => {
+  for (const tier of R16_TIERS) {
+    const { asset, part } = buildR16Centaur(tier);
+    const tail = part('tail_tail_main');
+    const bone = (id: string) => asset.skeleton.bones[asset.skeleton.idToIndex[id]];
+    const pts = [bone('tail_main/tail_base').head, bone('tail_main/tail_base').tail, bone('tail_main/tail_tip').tail];
+    const chain = Math.hypot(...[0, 1, 2].map((k) => pts[1][k] - pts[0][k])) + Math.hypot(...[0, 1, 2].map((k) => pts[2][k] - pts[1][k]));
+    const segDist = (p: number[], a: number[], b: number[]) => {
+      const ab = [0, 1, 2].map((k) => b[k] - a[k]);
+      const t = Math.max(0, Math.min(1, [0, 1, 2].reduce((s, k) => s + (p[k] - a[k]) * ab[k], 0) / [0, 1, 2].reduce((s, k) => s + ab[k] * ab[k], 0)));
+      return Math.hypot(...[0, 1, 2].map((k) => p[k] - (a[k] + ab[k] * t)));
+    };
+    let maxR = 0;
+    for (let v = tail.vertexStart; v < tail.vertexStart + tail.vertexCount; v++) {
+      const p = [0, 1, 2].map((k) => asset.mesh.positions[v * 3 + k]);
+      maxR = Math.max(maxR, Math.min(segDist(p, pts[0], pts[1]), segDist(p, pts[1], pts[2])));
+    }
+    assert.ok(maxR >= 0.18 * chain, `${tier}: tail radius ${(maxR / chain).toFixed(3)} of chain < 0.18`);
+  }
+});
+
+function facetedShare(asset: ReturnType<typeof buildCharacter>, part: { indexStart: number; indexCount: number }) {
+  const { positions: P, normals: N, indices } = asset.mesh;
+  let flat = 0;
+  const tris = part.indexCount / 3;
+  for (let t = part.indexStart; t < part.indexStart + part.indexCount; t += 3) {
+    const [a, b, c] = [indices[t], indices[t + 1], indices[t + 2]];
+    const e1 = [0, 1, 2].map((k) => P[b * 3 + k] - P[a * 3 + k]);
+    const e2 = [0, 1, 2].map((k) => P[c * 3 + k] - P[a * 3 + k]);
+    const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+    const len = Math.hypot(n[0], n[1], n[2]) || 1;
+    if ([a, b, c].every((v) => (N[v * 3] * n[0] + N[v * 3 + 1] * n[1] + N[v * 3 + 2] * n[2]) / len > 0.999)) flat++;
+  }
+  return flat / tris;
+}
+
+test('R16 C: >=80% of mechanical head_cranium triangles are flat-shaded, with no skin tone in vertex colour', () => {
+  for (const tier of R16_TIERS) {
+    for (const earStyle of ['mechanical', 'human', 'pointed'] as const) {
+      const { asset, part } = buildR16Head('mechanical', tier, (d) => {
+        d.facial.earStyle = earStyle;
+      });
+      const share = facetedShare(asset, part);
+      assert.ok(share >= 0.8, `${tier}/${earStyle}: faceted share ${(share * 100).toFixed(1)}% < 80%`);
+      const C = asset.mesh.colors;
+      for (let v = part.vertexStart; v < part.vertexStart + part.vertexCount; v++) {
+        assert.ok(Math.abs(C[v * 3] - C[v * 3 + 1]) < 1e-6 && Math.abs(C[v * 3 + 1] - C[v * 3 + 2]) < 1e-6, `${tier}/${earStyle}: tinted vertex ${v}`);
+      }
+    }
+    const automaton = buildCharacter(getPresetById('automaton-frame').create());
+    const head = automaton.mesh.parts.find((p) => p.id === 'head_cranium');
+    assert.ok(head && facetedShare(automaton, head) >= 0.8, `${tier}: automaton-frame head not faceted`);
+  }
+});
+
+test('R16 C: mechanical and reptilian heads emit no hair and lock the hair slot with a reason', () => {
+  for (const family of ['mechanical', 'reptilian'] as const) {
+    for (const tier of R16_TIERS) {
+      const { asset, def } = buildR16Head(family, tier, (d) => {
+        d.facial.hairStyle = 'long_wavy';
+        d.facial.bangsStyle = 'full';
+        d.facial.facialHair = 'short_beard';
+      });
+      assert.equal(asset.mesh.parts.filter((p) => p.id.startsWith('hair')).length, 0, `${family}/${tier}: hair parts emitted`);
+      assert.equal(asset.mesh.parts.filter((p) => p.id.startsWith('facial_hair')).length, 0, `${family}/${tier}: beard emitted`);
+      const locks = getHeadSlotLocks(def.style, family);
+      assert.equal(locks.hairLocked, true, `${family}: hair slot not locked`);
+      assert.equal(locks.facialHairLocked, true, `${family}: beard slot not locked`);
+      assert.ok(locks.hairReason, `${family}: locked without a reason`);
+    }
+  }
+  assert.equal(isHairBlockedByHeadFamily('feline'), false);
+  assert.equal(isHairBlockedByHeadFamily('orc'), false);
+  // Positive control: the same beard recipe does build on an organic head.
+  const human = buildR16Head('human', 'ps1-authentic', (d) => {
+    d.facial.facialHair = 'short_beard';
+  });
+  assert.ok(human.asset.mesh.parts.some((p) => p.id.startsWith('facial_hair')), 'human: beard missing (control)');
+});
+
+// R16 Fase D: distinção de família pelo perfil sagital (brief §3) e política de pelos por família.
+const R16_FAMILIES = ['human', 'elf', 'orc', 'bovine', 'feline', 'reptilian', 'skeletal', 'mechanical'] as const;
+
+/** Max z/rz of the head surface on the midline (ray cast +Z) at 16 heights in [-1, 1]·ry; no hit = 0. */
+function r16MidlineProfile(family: string, tier: string): number[] {
+  const { asset, cx, cz, cy } = buildR16Head(family, tier);
+  const { headRadiusY: ry, headRadiusZ: rz } = asset.morphology.metrics;
+  const P = asset.mesh.positions;
+  const I = asset.mesh.indices;
+  const heads = asset.mesh.parts.filter((p) => p.id.startsWith('head_'));
+  return Array.from({ length: 16 }, (_, k) => {
+    const qy = cy + (-1 + (k + 0.5) / 8) * ry;
+    let best = -Infinity;
+    for (const part of heads) {
+      for (let t = part.indexStart; t < part.indexStart + part.indexCount; t += 3) {
+        const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
+        const d = (P[b + 1] - P[c + 1]) * (P[a] - P[c]) + (P[c] - P[b]) * (P[a + 1] - P[c + 1]);
+        if (Math.abs(d) < 1e-12) continue;
+        const w0 = ((P[b + 1] - P[c + 1]) * (cx - P[c]) + (P[c] - P[b]) * (qy - P[c + 1])) / d;
+        const w1 = ((P[c + 1] - P[a + 1]) * (cx - P[c]) + (P[a] - P[c]) * (qy - P[c + 1])) / d;
+        const w2 = 1 - w0 - w1;
+        if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+        best = Math.max(best, w0 * P[a + 2] + w1 * P[b + 2] + w2 * P[c + 2]);
+      }
+    }
+    return best === -Infinity ? 0 : (best - cz) / rz;
+  });
+}
+
+test('R16 D: every pair of the 8 head families differs by L1 >= 0.6 in the 16-height midline profile', () => {
+  // 0.6 = A3 rubric band edge; L2 baseline had human-elf at 0.28 (mutation: restore the old elf table).
+  for (const tier of R16_TIERS) {
+    const prof = new Map(R16_FAMILIES.map((f) => [f, r16MidlineProfile(f, tier)]));
+    for (let i = 0; i < R16_FAMILIES.length; i++) {
+      for (let j = i + 1; j < R16_FAMILIES.length; j++) {
+        const a = prof.get(R16_FAMILIES[i])!;
+        const b = prof.get(R16_FAMILIES[j])!;
+        const l1 = a.reduce((sum, v, k) => sum + Math.abs(v - b[k]), 0);
+        assert.ok(l1 >= 0.6, `${tier}: ${R16_FAMILIES[i]}-${R16_FAMILIES[j]} L1 ${l1.toFixed(3)} < 0.6`);
+      }
+    }
+  }
+});
+
+test('R16 D: authoring clears hair and beard on mechanical/reptilian, recipe import keeps them untouched', () => {
+  for (const family of ['mechanical', 'reptilian'] as const) {
+    const def = CHARACTER_PRESETS[0].create();
+    def.facial.headFamily = family;
+    def.facial.hairStyle = 'long_wavy';
+    def.facial.facialHair = 'short_beard';
+    // R12: import validates, it does not silently rewrite explicit fields (geometry ignores them, UI locks them).
+    const imported = parseAndValidateRecipeJson(JSON.stringify(def));
+    assert.equal(imported.facial.hairStyle, 'long_wavy', `${family}: import rewrote hairStyle`);
+    assert.equal(imported.facial.facialHair, 'short_beard', `${family}: import rewrote facialHair`);
+    enforceHeadgearConstraints(def);
+    assert.equal(def.facial.hairStyle, 'none', `${family}: authoring kept hair`);
+    assert.equal(def.facial.facialHair, 'none', `${family}: authoring kept beard`);
+    for (let seed = 1; seed <= 24; seed++) {
+      const next = randomizeCharacter(def, seed, new Set(['facial.headFamily']));
+      assert.equal(next.facial.hairStyle, 'none', `${family}/seed ${seed}: randomize drew hair`);
+      assert.equal(next.facial.facialHair, 'none', `${family}/seed ${seed}: randomize drew a beard`);
+    }
+  }
+  const feline = CHARACTER_PRESETS[0].create();
+  feline.facial.headFamily = 'feline';
+  feline.facial.facialHair = 'short_beard';
+  enforceHeadgearConstraints(feline);
+  assert.equal(feline.facial.facialHair, 'short_beard', 'feline keeps its facial hair option');
+});
+
+test('R16 C: the visor slot is carved >=12% of rz behind the face where the painter puts the eyes', () => {
+  const loftOfLu = (lu: number) => (lu - 0.024) / 0.952;
+  for (const [eyeCount, eyeHeight] of [[2, -0.08], [2, 0], [2, 0.08], [3, 0]] as const) {
+    for (const tier of R16_TIERS) {
+      const { asset, part, cx, cz, cy, def } = buildR16Head('mechanical', tier, (d) => {
+        d.facial.eyeCount = eyeCount;
+        d.facial.eyeHeight = eyeHeight;
+      });
+      const { headRadiusX: rx, headRadiusY: ry, headRadiusZ: rz } = asset.morphology.metrics;
+      const [lv0, lv1] = computeMechanicalVisorBand(eyeCount, def.facial.eyeSpacing, eyeHeight, def.facial.eyeScale);
+      const ys0 = Math.max(-0.25, yOfFaceV(loftOfLu(lv0)));
+      const ys1 = Math.min(0.52, yOfFaceV(loftOfLu(lv1)));
+      const yc = (ys0 + ys1) / 2;
+      const half = 0.25 * (ys1 - ys0);
+      const P = asset.mesh.positions;
+      let faceZ = -Infinity;
+      for (let v = part.vertexStart; v < part.vertexStart + part.vertexCount; v++) {
+        if (Math.abs(P[v * 3] - cx) <= 0.1 * rx) faceZ = Math.max(faceZ, P[v * 3 + 2] - cz);
+      }
+      // Ray along +Z through the slot centre line (a few heights): front-most surface hit.
+      let slotZ = -Infinity;
+      const idx = asset.mesh.indices;
+      for (const t of [-1, 0, 1]) {
+        const qx = cx;
+        const qy = cy + (yc + t * half) * ry;
+        for (let i = part.indexStart; i < part.indexStart + part.indexCount; i += 3) {
+          const [a, b, c] = [idx[i], idx[i + 1], idx[i + 2]];
+          const d = (P[b * 3 + 1] - P[c * 3 + 1]) * (P[a * 3] - P[c * 3]) + (P[c * 3] - P[b * 3]) * (P[a * 3 + 1] - P[c * 3 + 1]);
+          if (Math.abs(d) < 1e-12) continue;
+          const w0 = ((P[b * 3 + 1] - P[c * 3 + 1]) * (qx - P[c * 3]) + (P[c * 3] - P[b * 3]) * (qy - P[c * 3 + 1])) / d;
+          const w1 = ((P[c * 3 + 1] - P[a * 3 + 1]) * (qx - P[c * 3]) + (P[a * 3] - P[c * 3]) * (qy - P[c * 3 + 1])) / d;
+          const w2 = 1 - w0 - w1;
+          if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+          slotZ = Math.max(slotZ, w0 * P[a * 3 + 2] + w1 * P[b * 3 + 2] + w2 * P[c * 3 + 2] - cz);
+        }
+      }
+      assert.ok(Number.isFinite(slotZ), `${eyeCount}/${eyeHeight}/${tier}: ray missed the hull inside the visor band`);
+      assert.ok((faceZ - slotZ) / rz >= 0.12, `${eyeCount}/${eyeHeight}/${tier}: slot depth ${((faceZ - slotZ) / rz).toFixed(3)} rz < 0.12`);
+    }
+  }
+});
+
+test('R16 C: a mechanical hull takes brightness, not hue, from the skin colour', () => {
+  const { asset } = buildR16Head('mechanical', 'ps1-authentic', (d) => {
+    d.visual.palette.skin = '#e0a080';
+    d.visual.palette.metal = '#808080';
+  });
+  const { width: size, rgba } = asset.atlas;
+  const r = ATLAS_REGIONS.face.rect;
+  let warm = 0;
+  let n = 0;
+  for (let y = Math.floor(r.v0 * size); y < Math.floor(r.v1 * size); y++) {
+    for (let x = Math.floor(r.u0 * size); x < Math.floor(r.u1 * size); x++) {
+      const i = (y * size + x) * 4;
+      if (rgba[i] - rgba[i + 2] > 30) warm++;
+      n++;
+    }
+  }
+  assert.ok(warm / n < 0.05, `${((warm / n) * 100).toFixed(1)}% of the face tile carries the skin hue`);
 });

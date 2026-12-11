@@ -198,3 +198,25 @@ export function computeFaceUvEyes(
 export function faceUvToLoft(lu: number, lv: number): { uFrac: number; vCoord: number } {
   return { uFrac: (lu - 0.024) / 0.952, vCoord: (lv - 0.024) / 0.952 };
 }
+
+/** Painter half-width (lu) of the mechanical face plate; the hull maps its plate columns onto it. */
+export const MECHANICAL_PLATE_HALF_LU = 0.238;
+
+/**
+ * Vertical band [lv0, lv1] of the mechanical visor slot: covers every painted sensor (same centers
+ * and radii as the atlas eye painter) plus a margin. Single owner for the carved slot and the dark band.
+ */
+export function computeMechanicalVisorBand(
+  eyeCount: number,
+  eyeSpacing: number,
+  eyeHeight: number,
+  eyeScale: number,
+): [number, number] {
+  const eyes = computeFaceUvEyes(eyeCount, 'mechanical', eyeSpacing, eyeHeight);
+  const half =
+    0.058 * clamp(eyeScale, 0.65, 1.6) * (eyeCount > 2 ? 0.78 : 1) * 1.03 + 0.016;
+  const lo = eyes.length ? Math.min(...eyes.map((e) => e[1])) : 0.545 + clamp(eyeHeight, -0.08, 0.08);
+  const hi = eyes.length ? Math.max(...eyes.map((e) => e[1])) : lo;
+  // 0.381/0.758 = lv of hull y −0.25/0.52 (FACE_V_STOPS): the slot geometry stops there too.
+  return [clamp(lo - half, 0.381, 0.6), clamp(hi + half, 0.5, 0.758)];
+}

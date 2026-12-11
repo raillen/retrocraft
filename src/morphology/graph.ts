@@ -45,7 +45,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
   const { baseHeadH } = resolveHeadHeightMeters(totalHeight, p.headsTall, p.headScale);
   const bodyAvailH = Math.max(totalHeight - baseHeadH, totalHeight * 0.46);
 
-  const legWeight = clamp(0.52 * p.legLength, 0.34, 0.62);
+  const legWeight = clamp(0.57 * p.legLength, 0.36, 0.66);
   const torsoWeight = 1 - legWeight;
   // Centaur: the "legs" are the horse body, so the human waist rides on the withers line (Dossier §20.7c).
   const isCentaurPlan = bodyPlan === 'centaur';
@@ -812,7 +812,7 @@ export function resolveMorphology(def: CharacterDefinition): ResolvedMorphology 
         ? [hipPos[0] + sign * 0.012, footH + legSpanY * 0.58, hipPos[2] + 0.095 * scaleH]
         : isDigitigrade
           ? [hipPos[0] + sign * 0.015, footH + legSpanY * 0.56, hipPos[2] + 0.08 * scaleH]
-          : [hipPos[0] + sign * 0.008, footH + legSpanY * 0.52, hipPos[2] + 0.024 * scaleH];
+          : [hipPos[0] + sign * 0.008, footH + legSpanY * 0.42, hipPos[2] + 0.024 * scaleH];
 
     const anklePos: Vec3 = centaurBody
       ? isHindLeg
