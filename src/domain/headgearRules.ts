@@ -183,6 +183,9 @@ export function enforceHeadgearConstraints(draft: CharacterDefinition): void {
     draft.facial.hairStyle = 'none';
     draft.facial.bangsStyle = 'none';
   }
+  if (isFacialHairBlockedByHeadFamily(draft.facial.headFamily)) {
+    draft.facial.facialHair = 'none';
+  }
   const footType = resolveEffectiveFootType(draft);
   if (!isFootwearAllowedForFootType(footType, draft.style.footwear)) {
     draft.style.footwear = 'none';

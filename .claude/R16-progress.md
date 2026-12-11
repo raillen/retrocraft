@@ -122,3 +122,46 @@ Limitações: sem colar/pistões de pescoço (`neckR` fora de `morph.metrics`); 
 no casco (design do atlas, não alterado); orelha orgânica em cabeça mecânica é opção do usuário e baixa o facetado do crânio para
 83–91 %; o teste de cor de vértice cinza já passava antes (só o teste de matiz do atlas discrimina); `garments.ts:2525` também
 compara `faceMask !== 'none'` com `undefined` (desloca o protetor nasal 0,06 rz) e não foi alterado para não mexer no knight.
+
+## Loop L3 — Fase D (perfis de família + política de cabelo/barba)
+Lote: `skull.ts` (tabela `elf` em perfil "grego": testa contínua ao dorso nasal, sem prateleira de sobrancelha, boca recuada,
+queixo fino projetado; tabela `feline`: queixo pequeno recuado, *stop* fundo entre os olhos, testa em domo); `heads.ts` (focinho
+felino `0,5 + 0,2·snoutLength` — a ponta sai a 1,10 rz no snoutLength 0, antes enterrada a 0,94; focinho reptiliano achatado
+0,26→0,19 ry); `headgearRules.ts` (`enforceHeadgearConstraints` também zera `facialHair` em mechanical/reptilian).
+Política R12 mantida: **importação preserva** campos explícitos (recipeValidation não muta), **geometria ignora**, **UI trava com
+motivo**, **autoria limpa** (randomize e troca de família na UI passam por `enforceHeadgearConstraints`).
+Tentativa revertida no mesmo loop: fenda inferior "almofadas de bigode" no focinho felino (`profileMod`) — sem efeito visível em
+ps1 (6 segmentos radiais), removida para não deixar código morto.
+Evidência: `shots/L3/*` + `shots/L3b/*` (132 cada), `L3_sheet_*`, `L3_fam_grid.png`, `L3_cmp_elf_feline.png`,
+`L3_cmp_elf_presets.png`, `L3b_snouts.png`, `L3b_naga.png`, `L3_cmp_beards.png`, `metrics/L3.log`, `metrics/L3c.log`;
+`npm run lint` pass; `npm test` 61/61 pass.
+
+Duas réguas de perfil (a A3 usa o **mínimo** das duas):
+- legada `tools/metrics.mts` (vértices |x|≤0,35 rx, bin vazio = −1): L2b human–elf 0,193 → L3 mínimo 0,669 (ps1 human–feline;
+  human–elf 0,671 nos 3 tiers).
+- nova `tools/profile.mts` = teste D (ray cast +Z em x = cx, 16 alturas fixas, sem hit = 0; idêntica nos 3 tiers porque a coluna
+  θ=0 e as estações existem em todo tier): antes human–elf 0,280, human–feline 0,577 → depois mínimo 0,841 (human–feline),
+  human–elf 0,868, orc–reptilian 1,337.
+
+Tris: nenhuma linha de preset mudou (`metrics/L2b.log` × `metrics/L3c.log` sem diff em tris, validade, determinismo, LBS e
+colisões). Elf e feline mantêm o número de estações; nenhum preset felino existe.
+
+Testes de gate novos (mutação registrada; restaurado → passa):
+- `R16 D: every pair of the 8 head families differs by L1 >= 0.6 in the 16-height midline profile` — M1 (tabela `elf` antiga):
+  falha com human–elf ≈ 0,280 < 0,6.
+- `R16 D: authoring clears hair and beard on mechanical/reptilian, recipe import keeps them untouched` — M2 (sem a limpeza de
+  `facialHair` em `enforceHeadgearConstraints`): falha; controle feline com barba mantém a barba.
+
+| Aspecto | L2 | L3 | Evidência |
+|---|---|---|---|
+| A1 | 4 | 4 | sem mudança de corpo |
+| A2 | 3 | 3 | perfil elfo/felino projeta nariz e queixo (`L3_fam_grid.png`, linha 2), mas órbita e boca seguem sem leitura em sólido → âncora 5 não atingida |
+| A3 | 3 | 9 | mín. das réguas 0,669 (≥0,6 → 8); +1 perfil: as 8 famílias distintas em `L3_fam_grid.png` linha 2; **sem** +1 frente: felino e réptil leem como o mesmo "nariz-bola" de frente e humano×elfo difere só no queixo |
+| A4 | 6 | 6 | sem mudança de corpo |
+| A5 | 8 | 8 | métricas idênticas a L2b |
+| A6 | 10 (prov.) | 6 | **correção de leitura do L2, não regressão do L3** (`L2b_*` ≡ `L3_*` nesses presets, `L3_cmp_beards.png`): barba curta flutua à frente da boca (anel 1 em z = 1,215 rz na linha da boca contra rosto 0,94 rz → ~0,27 rz; centaur-ranger, heroic-knight) = visual quebrado (−2); goatee do four-arm-monk enterrada (frente 0,92 rz < rosto orc 1,03 rz) = opção ignorada (−2). Causa única: a barba usa offsets fixos de `cz`, não `SkullSurface.frontZ` |
+| A7 | 7 | 7 | colisões `severe` inalteradas; lint/test pass |
+Sem regressão causada pelo lote. Ganho: A3 +6. Gates da Fase D: distinção L1 ≥0,6 em todos os pares ✓ (teste D); política de
+cabelo/barba em UI/randomize/recipeValidation/headgearRules ✓ (teste D de autoria + teste C de geometria).
+Limitações: focinho felino ainda lê como bola de frente; nariz largo/chato do orc (§2.3) não feito; barba ancorada à superfície
+fica para a auditoria A6.

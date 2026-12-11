@@ -2924,6 +2924,76 @@ test('R16 C: mechanical and reptilian heads emit no hair and lock the hair slot 
   assert.ok(human.asset.mesh.parts.some((p) => p.id.startsWith('facial_hair')), 'human: beard missing (control)');
 });
 
+// R16 Fase D: distinção de família pelo perfil sagital (brief §3) e política de pelos por família.
+const R16_FAMILIES = ['human', 'elf', 'orc', 'bovine', 'feline', 'reptilian', 'skeletal', 'mechanical'] as const;
+
+/** Max z/rz of the head surface on the midline (ray cast +Z) at 16 heights in [-1, 1]·ry; no hit = 0. */
+function r16MidlineProfile(family: string, tier: string): number[] {
+  const { asset, cx, cz, cy } = buildR16Head(family, tier);
+  const { headRadiusY: ry, headRadiusZ: rz } = asset.morphology.metrics;
+  const P = asset.mesh.positions;
+  const I = asset.mesh.indices;
+  const heads = asset.mesh.parts.filter((p) => p.id.startsWith('head_'));
+  return Array.from({ length: 16 }, (_, k) => {
+    const qy = cy + (-1 + (k + 0.5) / 8) * ry;
+    let best = -Infinity;
+    for (const part of heads) {
+      for (let t = part.indexStart; t < part.indexStart + part.indexCount; t += 3) {
+        const [a, b, c] = [I[t] * 3, I[t + 1] * 3, I[t + 2] * 3];
+        const d = (P[b + 1] - P[c + 1]) * (P[a] - P[c]) + (P[c] - P[b]) * (P[a + 1] - P[c + 1]);
+        if (Math.abs(d) < 1e-12) continue;
+        const w0 = ((P[b + 1] - P[c + 1]) * (cx - P[c]) + (P[c] - P[b]) * (qy - P[c + 1])) / d;
+        const w1 = ((P[c + 1] - P[a + 1]) * (cx - P[c]) + (P[a] - P[c]) * (qy - P[c + 1])) / d;
+        const w2 = 1 - w0 - w1;
+        if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+        best = Math.max(best, w0 * P[a + 2] + w1 * P[b + 2] + w2 * P[c + 2]);
+      }
+    }
+    return best === -Infinity ? 0 : (best - cz) / rz;
+  });
+}
+
+test('R16 D: every pair of the 8 head families differs by L1 >= 0.6 in the 16-height midline profile', () => {
+  // 0.6 = A3 rubric band edge; L2 baseline had human-elf at 0.28 (mutation: restore the old elf table).
+  for (const tier of R16_TIERS) {
+    const prof = new Map(R16_FAMILIES.map((f) => [f, r16MidlineProfile(f, tier)]));
+    for (let i = 0; i < R16_FAMILIES.length; i++) {
+      for (let j = i + 1; j < R16_FAMILIES.length; j++) {
+        const a = prof.get(R16_FAMILIES[i])!;
+        const b = prof.get(R16_FAMILIES[j])!;
+        const l1 = a.reduce((sum, v, k) => sum + Math.abs(v - b[k]), 0);
+        assert.ok(l1 >= 0.6, `${tier}: ${R16_FAMILIES[i]}-${R16_FAMILIES[j]} L1 ${l1.toFixed(3)} < 0.6`);
+      }
+    }
+  }
+});
+
+test('R16 D: authoring clears hair and beard on mechanical/reptilian, recipe import keeps them untouched', () => {
+  for (const family of ['mechanical', 'reptilian'] as const) {
+    const def = CHARACTER_PRESETS[0].create();
+    def.facial.headFamily = family;
+    def.facial.hairStyle = 'long_wavy';
+    def.facial.facialHair = 'short_beard';
+    // R12: import validates, it does not silently rewrite explicit fields (geometry ignores them, UI locks them).
+    const imported = parseAndValidateRecipeJson(JSON.stringify(def));
+    assert.equal(imported.facial.hairStyle, 'long_wavy', `${family}: import rewrote hairStyle`);
+    assert.equal(imported.facial.facialHair, 'short_beard', `${family}: import rewrote facialHair`);
+    enforceHeadgearConstraints(def);
+    assert.equal(def.facial.hairStyle, 'none', `${family}: authoring kept hair`);
+    assert.equal(def.facial.facialHair, 'none', `${family}: authoring kept beard`);
+    for (let seed = 1; seed <= 24; seed++) {
+      const next = randomizeCharacter(def, seed, new Set(['facial.headFamily']));
+      assert.equal(next.facial.hairStyle, 'none', `${family}/seed ${seed}: randomize drew hair`);
+      assert.equal(next.facial.facialHair, 'none', `${family}/seed ${seed}: randomize drew a beard`);
+    }
+  }
+  const feline = CHARACTER_PRESETS[0].create();
+  feline.facial.headFamily = 'feline';
+  feline.facial.facialHair = 'short_beard';
+  enforceHeadgearConstraints(feline);
+  assert.equal(feline.facial.facialHair, 'short_beard', 'feline keeps its facial hair option');
+});
+
 test('R16 C: the visor slot is carved >=12% of rz behind the face where the painter puts the eyes', () => {
   const loftOfLu = (lu: number) => (lu - 0.024) / 0.952;
   for (const [eyeCount, eyeHeight] of [[2, -0.08], [2, 0], [2, 0.08], [3, 0]] as const) {

@@ -116,13 +116,14 @@ export function buildHeadAndHairGeometry(
       (family === 'reptilian'
         ? 0.72 + f.snoutLength * 0.52
         : family === 'feline'
-          ? 0.34 + f.snoutLength * 0.32
+          ? 0.5 + f.snoutLength * 0.2
           : f.snoutLength * 0.52);
     const snoutY = cy - ry * (family === 'feline' ? 0.24 : 0.26);
     const snoutBaseZ = cz + rz * 0.6;
     const snoutW =
       rx * (family === 'feline' ? 0.4 : 0.46) * clamp(f.noseWidth ?? 1, 0.6, 1.5);
-    const snoutH = ry * (family === 'feline' ? 0.24 : 0.26);
+    // Réptil: focinho achatado dorsoventralmente (lê como réptil de frente, não como bola).
+    const snoutH = ry * (family === 'feline' ? 0.24 : family === 'reptilian' ? 0.19 : 0.26);
 
     const snoutRings: LoftRing[] = [
       {
